@@ -8,7 +8,7 @@ license.workspace = true
 clap.workspace = true
 rs2009-config = { path = "../rs2009-config" }
 rs2009-server = { path = "../rs2009-server" }
-serde_json.workspace = true
+rs2009-db = { path = "../rs2009-db" }
 thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true

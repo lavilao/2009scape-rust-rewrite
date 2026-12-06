@@ -1,6 +1,19 @@
+//! 2009Scape singleplayer launcher (Rust rewrite of `run-windows.cmd` /
+//! `run-linux.sh`).
+//!
+//! Launch sequence mirrored from the original launcher:
+//! 1. preflight: config validation, port availability, Java 8 check
+//! 2. first-run init: data directories + embedded SQLite database
+//!    (replaces the original mysqld --skip-grant-tables bootstrap)
+//! 3. cache sync: `data/cache` → `~/.runite_rs/runescape`
+//!    (replaces the robocopy step)
+//! 4. start the Rust game server (worldprops/default.json)
+//! 5. launch `client.jar` via Java 8 when present, otherwise run headless
+
 use clap::{Parser, Subcommand};
 use rs2009_config::{ClientConfig, WorldProps};
-use rs2009_server::{run_singleplayer_server, GrandExchangeDb, PlayerRights, PlayerSave};
+use rs2009_db::Db;
+use rs2009_server::run_singleplayer_server;
 use std::fs;
 use std::net::TcpListener;
 use std::path::{Path, PathBuf};
@@ -19,21 +32,28 @@ enum LauncherError {
     Config(#[from] rs2009_config::ConfigError),
     #[error("Server error: {0}")]
     Server(#[from] rs2009_server::ServerError),
-    #[error("JSON error: {0}")]
-    Json(#[from] serde_json::Error),
+    #[error("Database error: {0}")]
+    Db(#[from] rs2009_db::DbError),
     #[error("Port {0} is already in use; cannot start singleplayer server")]
     PortInUse(u16),
-    #[error("Installation path contains spaces ('{0}'); move 2009Scape to a space-free path")]
+    #[error("Installation path contains spaces ('{0}'); move 2009Scape to a space-free path or pass --allow-spaces-in-path")]
     SpaceInPath(String),
+    #[error("Java 8 not found via '{0}'; install a Java 8 JRE or pass --java-cmd")]
+    Java8Missing(String),
+    #[error("no such account '{0}'; log in once in-game first, then run grant-admin")]
+    NoSuchAccount(String),
+    #[error("environment variable HOME/USERPROFILE not set; cannot locate cache dir")]
+    NoHomeDir,
 }
 
 #[derive(Parser)]
 #[command(
     name = "rs2009-launcher",
     version,
-    about = "Rust rewrite of the 2009Scape Singleplayer launcher (launch.sh / launch.bat / run-linux.sh)"
+    about = "Rust rewrite of the 2009Scape Singleplayer launcher (run-windows.cmd / run-linux.sh)"
 )]
 struct Cli {
+    /// Game data directory containing config.json and worldprops/.
     #[arg(long, default_value = "game")]
     game_dir: PathBuf,
     #[command(subcommand)]
@@ -42,26 +62,30 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Commands {
-    /// Preflight checks, optional first-run initialization, and launch server + client.
+    /// Preflight checks + launch the Rust server and (if present) client.jar.
     Run {
-        #[arg(long, default_value_t = true)]
-        embedded_server: bool,
+        /// Skip the Java 8 precheck (headless / server-only usage).
+        #[arg(long)]
+        skip_java_check: bool,
         #[arg(long)]
         allow_spaces_in_path: bool,
+        /// Java command used to launch client.jar (must be Java 8).
         #[arg(long, default_value = "java")]
         java_cmd: String,
     },
-    /// Initializes singleplayer data directories, Grand Exchange store, and client cache path.
+    /// Initializes data directories and the embedded SQLite database.
     InitDb,
-    /// Resets local singleplayer save files and Grand Exchange database.
-    ResetDb,
-    /// Grants Administrator rights (rights = 2) to a local player save profile.
-    GrantAdmin {
-        #[arg(long)]
-        username: String,
+    /// Resets accounts, saves and the Grand Exchange book.
+    ResetDb {
+        #[arg(long, help = "Skip the confirmation prompt")]
+        yes: bool,
     },
-    /// Validates game/config.json and game/worldprops/default.conf.
+    /// Grants Administrator rights (rights = 2) to an account that has logged in.
+    GrantAdmin { username: String },
+    /// Validates config.json and worldprops (JSON or .conf).
     ValidateConfig,
+    /// Copies data/cache into ~/.runite_rs/runescape (robocopy step equivalent).
+    SyncCache,
 }
 
 #[tokio::main]
@@ -84,57 +108,87 @@ async fn dispatch(cli: Cli) -> Result<(), LauncherError> {
     match cli.command {
         Commands::ValidateConfig => {
             let (cfg, props) = load_configs(&cli.game_dir)?;
+            cfg.validate()?;
+            props.validate_xp_rate(props.default_xp_rate, false)?;
             println!(
-                "Configuration valid: world='{}' server_port={} js5_port={} xp_rate={:.1}x",
-                props.world_name, cfg.server_port, cfg.js5_port, props.default_xp_rate
+                "Configuration valid: world='{}' id={} game={} wl={} js5={} xp_rate={:.1}x use_auth={}",
+                props.world_name,
+                props.world_id,
+                cfg.server_port,
+                cfg.wl_port,
+                cfg.js5_port,
+                props.default_xp_rate,
+                props.use_auth
             );
             Ok(())
         }
         Commands::InitDb => {
             let (_, props) = load_configs(&cli.game_dir)?;
-            init_singleplayer_store(&cli.game_dir, &props)?;
-            println!("Initialized singleplayer data store and cache directory.");
+            let db = open_db(&cli.game_dir, &props)?;
+            init_store(&cli.game_dir, &props, &db)?;
+            println!("Initialized singleplayer data store (SQLite: {}).", db.path().display());
             Ok(())
         }
-        Commands::ResetDb => {
+        Commands::ResetDb { yes } => {
+            if !yes {
+                eprintln!("Refusing to reset without --yes (this deletes accounts and saves).");
+                return Ok(());
+            }
             let (_, props) = load_configs(&cli.game_dir)?;
-            let eco_dir = cli.game_dir.join(&props.grand_exchange_data_path);
-            let save_dir = cli.game_dir.join(&props.save_path);
-            if eco_dir.exists() {
-                fs::remove_dir_all(&eco_dir)?;
+            let db_path = db_path(&cli.game_dir, &props);
+            if db_path.exists() {
+                fs::remove_file(&db_path)?;
             }
-            if save_dir.exists() {
-                fs::remove_dir_all(&save_dir)?;
+            // stale WAL/SHM sidecars
+            for suffix in ["-wal", "-shm"] {
+                let side = PathBuf::from(format!("{}{}", db_path.display(), suffix));
+                if side.exists() {
+                    fs::remove_file(side)?;
+                }
             }
-            init_singleplayer_store(&cli.game_dir, &props)?;
+            let db = open_db(&cli.game_dir, &props)?;
+            init_store(&cli.game_dir, &props, &db)?;
             println!("Reset singleplayer database and player saves.");
             Ok(())
         }
         Commands::GrantAdmin { username } => {
             let (_, props) = load_configs(&cli.game_dir)?;
-            let save_dir = cli.game_dir.join(&props.save_path);
-            fs::create_dir_all(&save_dir)?;
-            let safe_name = username.trim().to_ascii_lowercase();
-            let profile_path = save_dir.join(format!("{safe_name}.json"));
-            let mut profile = if profile_path.exists() {
-                let raw = fs::read_to_string(&profile_path)?;
-                serde_json::from_str::<PlayerSave>(&raw)?
-            } else {
-                PlayerSave::new_default(&safe_name, &props)
-            };
-            profile.rights = PlayerRights::Administrator;
-            fs::write(&profile_path, serde_json::to_string_pretty(&profile)?)?;
-            println!("Granted Administrator rights (rights=2) to '{safe_name}'.");
+            let db = open_db(&cli.game_dir, &props)?;
+            grant_admin(&db, &username)?;
+            println!("Granted Administrator rights (rights=2) to '{}'.", username.trim());
             Ok(())
         }
-        Commands::Run {
-            embedded_server,
-            allow_spaces_in_path,
-            java_cmd,
-        } => {
-            run_singleplayer(&cli.game_dir, embedded_server, allow_spaces_in_path, &java_cmd).await
+        Commands::SyncCache => {
+            let (_, props) = load_configs(&cli.game_dir)?;
+            sync_cache(&cli.game_dir, &props)?;
+            println!("Cache synced to ~/.runite_rs/runescape.");
+            Ok(())
+        }
+        Commands::Run { skip_java_check, allow_spaces_in_path, java_cmd } => {
+            run_singleplayer(&cli.game_dir, skip_java_check, allow_spaces_in_path, &java_cmd)
+                .await
         }
     }
+}
+
+fn db_path(game_dir: &Path, props: &WorldProps) -> PathBuf {
+    // Upstream's database was named `global` (global.sql); keep the name.
+    game_dir.join(&props.data_path).join("global.db")
+}
+
+fn open_db(game_dir: &Path, props: &WorldProps) -> Result<Db, LauncherError> {
+    let path = db_path(game_dir, props);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let db = Db::open(&path)?;
+    if !path.exists() {
+        return Err(LauncherError::Io(std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            format!("database failed to create at {}", path.display()),
+        )));
+    }
+    Ok(db)
 }
 
 fn load_configs(game_dir: &Path) -> Result<(ClientConfig, WorldProps), LauncherError> {
@@ -145,7 +199,13 @@ fn load_configs(game_dir: &Path) -> Result<(ClientConfig, WorldProps), LauncherE
         ClientConfig::default()
     };
 
-    let props_path = game_dir.join("worldprops").join("default.conf");
+    // Dispatch JSON (real format) vs legacy .conf — WorldProps::load handles both.
+    let props_path = game_dir.join("worldprops").join("default.json");
+    let props_path = if props_path.exists() {
+        props_path
+    } else {
+        game_dir.join("worldprops").join("default.conf")
+    };
     let world_props = if props_path.exists() {
         WorldProps::load(&props_path)?
     } else {
@@ -165,33 +225,80 @@ fn ensure_port_free(port: u16) -> Result<(), LauncherError> {
     }
 }
 
-fn init_singleplayer_store(game_dir: &Path, props: &WorldProps) -> Result<(), LauncherError> {
-    let eco_dir = game_dir.join(&props.grand_exchange_data_path);
-    let save_dir = game_dir.join(&props.save_path);
-    let logs_dir = game_dir.join(&props.logs_path);
-    fs::create_dir_all(&eco_dir)?;
-    fs::create_dir_all(&save_dir)?;
-    fs::create_dir_all(&logs_dir)?;
+/// Creates data directories and seeds the database (idempotent).
+fn init_store(game_dir: &Path, props: &WorldProps, db: &Db) -> Result<(), LauncherError> {
+    fs::create_dir_all(game_dir.join(&props.save_path))?;
+    fs::create_dir_all(game_dir.join(&props.grand_exchange_data_path))?;
+    fs::create_dir_all(game_dir.join(&props.logs_path))?;
+    // Db::open already ran schema + seeds; touching it here verifies access.
+    let _ = db.path().to_path_buf();
+    Ok(())
+}
 
-    let ge_db_path = eco_dir.join("grandexchange.db");
-    if !ge_db_path.exists() {
-        let seeded = GrandExchangeDb::seeded_default();
-        fs::write(&ge_db_path, serde_json::to_string_pretty(&seeded)?)?;
+/// Grants rights=2 to an existing account.
+fn grant_admin(db: &Db, username: &str) -> Result<(), LauncherError> {
+    let name = username.trim();
+    let updated = rs2009_db::accounts::set_rights(db, name, rs2009_db::accounts::Rights::Admin)?;
+    if !updated {
+        return Err(LauncherError::NoSuchAccount(name.to_string()));
     }
+    Ok(())
+}
 
-    // Mirror run-linux.sh copy_cache step into ~/.runite_rs/runescape
-    if let Ok(home) = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")) {
-        let target_cache = PathBuf::from(home).join(".runite_rs").join("runescape");
-        fs::create_dir_all(&target_cache)?;
-        let source_cache = game_dir.join(&props.cache_path);
-        if source_cache.exists() {
-            for entry in fs::read_dir(source_cache)? {
-                let entry = entry?;
-                if entry.file_type()?.is_file() {
-                    let dest = target_cache.join(entry.file_name());
-                    fs::copy(entry.path(), dest)?;
-                }
+/// Java 8 precheck: `java -version` output must mention 1.8 (mirrors
+/// run-windows.cmd's JAVA_HOME check).
+fn check_java8(java_cmd: &str) -> Result<(), LauncherError> {
+    let output = std::process::Command::new(java_cmd)
+        .arg("-version")
+        .output()
+        .map_err(|_| LauncherError::Java8Missing(java_cmd.to_string()))?;
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    if text.contains("version \"1.8") || text.contains("version \"8") {
+        Ok(())
+    } else {
+        Err(LauncherError::Java8Missing(format!(
+            "{java_cmd} (found: {})",
+            text.lines().next().unwrap_or("unknown")
+        )))
+    }
+}
+
+/// Cache sync: copies files from the game cache dir into
+/// `~/.runite_rs/runescape` (robocopy equivalent, idempotent — copies when
+/// source is newer or missing at the destination).
+fn sync_cache(game_dir: &Path, props: &WorldProps) -> Result<(), LauncherError> {
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map_err(|_| LauncherError::NoHomeDir)?;
+    let target = PathBuf::from(home).join(".runite_rs").join("runescape");
+    fs::create_dir_all(&target)?;
+    let source = game_dir.join(&props.cache_path);
+    if !source.exists() {
+        info!(source = %source.display(), "no cache directory yet; skipping sync");
+        return Ok(());
+    }
+    for entry in fs::read_dir(&source)? {
+        let entry = entry?;
+        if !entry.file_type()?.is_file() {
+            continue;
+        }
+        let dest = target.join(entry.file_name());
+        let needs_copy = match (fs::metadata(entry.path()), fs::metadata(&dest)) {
+            (Ok(src), Ok(dst)) => {
+                src.modified().ok().zip(dst.modified().ok())
+                    .map(|(s, d)| s > d)
+                    .unwrap_or(true)
+                    || src.len() != dst.len()
             }
+            (Ok(_), Err(_)) => true,
+            _ => false,
+        };
+        if needs_copy {
+            fs::copy(entry.path(), &dest)?;
         }
     }
     Ok(())
@@ -199,7 +306,7 @@ fn init_singleplayer_store(game_dir: &Path, props: &WorldProps) -> Result<(), La
 
 async fn run_singleplayer(
     game_dir: &Path,
-    embedded_server: bool,
+    skip_java_check: bool,
     allow_spaces_in_path: bool,
     java_cmd: &str,
 ) -> Result<(), LauncherError> {
@@ -211,57 +318,138 @@ async fn run_singleplayer(
 
     let (client_cfg, props) = load_configs(game_dir)?;
     ensure_port_free(client_cfg.server_port)?;
+    ensure_port_free(client_cfg.wl_port)?;
     ensure_port_free(client_cfg.js5_port)?;
 
-    let ge_db_path = game_dir
-        .join(&props.grand_exchange_data_path)
-        .join("grandexchange.db");
-    if !ge_db_path.exists() {
-        info!("First run detected in {}; initializing local data structures", game_dir.display());
-        init_singleplayer_store(game_dir, &props)?;
+    let client_jar = game_dir.join("client.jar");
+    if client_jar.exists() && !skip_java_check {
+        check_java8(java_cmd)?;
     }
 
+    // First run: create store; then open the DB for the server.
+    let db = open_db(game_dir, &props)?;
+    init_store(game_dir, &props, &db)?;
+    sync_cache(game_dir, &props)?;
+
     let (tx, rx) = watch::channel(false);
+    let server_handle = tokio::spawn(run_singleplayer_server(
+        client_cfg.clone(),
+        props.clone(),
+        db,
+        rx,
+    ));
 
-    if embedded_server {
-        let server_handle = tokio::spawn(run_singleplayer_server(
-            client_cfg.clone(),
-            props.clone(),
-            game_dir.to_path_buf(),
-            rx,
-        ));
+    // Give the listeners a moment, then report.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    info!(
+        game = client_cfg.server_port,
+        wl = client_cfg.wl_port,
+        js5 = client_cfg.js5_port,
+        "2009Scape Rust singleplayer running"
+    );
 
-        // Optional RT4 client launch if client.jar exists alongside Rust server
-        let client_jar = game_dir.join("client.jar");
-        if client_jar.exists() {
-            tokio::time::sleep(Duration::from_millis(500)).await;
-            info!("Launching RT4 client.jar against Rust singleplayer server");
-            let mut child = Command::new(java_cmd)
-                .current_dir(game_dir)
-                .args(["-Xmx1G", "-Xms1G", "-Dsun.java2d.opengl=true", "-jar", "client.jar"])
-                .stdout(Stdio::inherit())
-                .stderr(Stdio::inherit())
-                .spawn()?;
-            let _ = child.wait().await;
-            let _ = tx.send(true);
-        } else {
-            info!("No client.jar found; running headless Rust world server until Ctrl+C");
-            tokio::signal::ctrl_c().await?;
-            let _ = tx.send(true);
-        }
-
-        if let Err(err) = server_handle.await {
-            warn!(error = %err, "Server task exited abnormally");
-        }
-    } else {
-        info!("Spawning legacy server.jar via Rust process supervisor");
-        let mut server = Command::new(java_cmd)
+    if client_jar.exists() {
+        info!("Launching client.jar against the Rust server");
+        let mut child = Command::new(java_cmd)
             .current_dir(game_dir)
-            .args(["-Xmx2G", "-Xms2G", "-jar", "server.jar"])
+            .args(["-Xmx1G", "-Xms1G", "-Dsun.java2d.opengl=true", "-jar", "client.jar"])
+            .stdout(Stdio::inherit())
+            .stderr(Stdio::inherit())
             .spawn()?;
+        let _ = child.wait().await;
+        let _ = tx.send(true);
+    } else {
+        info!("No client.jar found; running headless Rust server until Ctrl+C");
+        info!("(place the original client.jar into the game dir to enable the graphics client)");
         tokio::signal::ctrl_c().await?;
-        let _ = server.kill().await;
+        let _ = tx.send(true);
+    }
+
+    if let Err(err) = server_handle.await {
+        warn!(error = %err, "Server task exited abnormally");
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn db_path_follows_props_data_dir() {
+        let props = WorldProps::default();
+        let path = db_path(Path::new("game"), &props);
+        assert_eq!(path, PathBuf::from("game/data/global.db"));
+    }
+
+    #[test]
+    fn load_configs_prefers_json_worldprops() {
+        let dir = std::env::temp_dir().join(format!("rs2009launcher-{}", std::process::id()));
+        fs::create_dir_all(dir.join("worldprops")).unwrap();
+        fs::write(
+            dir.join("config.json"),
+            r#"{"ip_address":"localhost","server_port":43594,"wl_port":5555,"js5_port":43593}"#,
+        )
+        .unwrap();
+        fs::write(
+            dir.join("worldprops").join("default.json"),
+            r#"{"worldID": "1", "name": "2009Scape", "default_xp_rate": "5"}"#,
+        )
+        .unwrap();
+        let (cfg, props) = load_configs(&dir).unwrap();
+        assert_eq!(cfg.wl_port, 5555);
+        assert_eq!(props.world_id, 1);
+        assert_eq!(props.world_name, "2009Scape");
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn load_configs_falls_back_to_conf() {
+        let dir = std::env::temp_dir().join(format!("rs2009launcher2-{}", std::process::id()));
+        fs::create_dir_all(dir.join("worldprops")).unwrap();
+        fs::write(
+            dir.join("worldprops").join("default.conf"),
+            "[world]\nname = \"Legacy\"\nworld_id = \"2\"\n",
+        )
+        .unwrap();
+        let (_, props) = load_configs(&dir).unwrap();
+        assert_eq!(props.world_name, "Legacy");
+        assert_eq!(props.world_id, 2);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn init_db_and_grant_admin_flow() {
+        let dir = std::env::temp_dir().join(format!("rs2009launcher3-{}", std::process::id()));
+        let (_, props) = load_configs(&dir).unwrap_or((ClientConfig::default(), WorldProps::default()));
+        let props = WorldProps::default();
+        fs::create_dir_all(&dir).unwrap();
+        let db = open_db(&dir, &props).unwrap();
+        init_store(&dir, &props, &db).unwrap();
+
+        // seeded admin exists
+        grant_admin(&db, "2009Scape").unwrap();
+        // unknown account fails cleanly
+        assert!(grant_admin(&db, "ghost").is_err());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn cache_sync_is_idempotent() {
+        let dir = std::env::temp_dir().join(format!("rs2009launcher4-{}", std::process::id()));
+        let props = WorldProps::default();
+        let cache_src = dir.join(&props.cache_path);
+        fs::create_dir_all(&cache_src).unwrap();
+        fs::write(cache_src.join("main_file_cache.dat2"), b"fakecache").unwrap();
+        sync_cache(&dir, &props).unwrap();
+        // second sync must not fail
+        sync_cache(&dir, &props).unwrap();
+        // destination exists
+        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap();
+        assert!(PathBuf::from(&home)
+            .join(".runite_rs/runescape/main_file_cache.dat2")
+            .exists());
+        fs::remove_dir_all(&dir).ok();
+    }
 }

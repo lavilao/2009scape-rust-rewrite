@@ -172,6 +172,18 @@ pub fn touch_last_login(db: &Db, uid: i64) -> Result<(), DbError> {
     })
 }
 
+/// Updates an account's rights (launcher `grant-admin`).
+/// Returns false when the account does not exist.
+pub fn set_rights(db: &Db, username: &str, rights: Rights) -> Result<bool, DbError> {
+    db.with_conn(|conn| {
+        let updated = conn.execute(
+            "UPDATE members SET rights = ?1 WHERE username = ?2",
+            rusqlite::params![rights as i64, username],
+        )?;
+        Ok(updated > 0)
+    })
+}
+
 fn rights_to_enum(v: i64) -> Rights {
     match v {
         1 => Rights::Moderator,

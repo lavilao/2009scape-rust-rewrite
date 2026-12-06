@@ -580,8 +580,8 @@ version = "0.1.0"
 dependencies = [
  "clap",
  "rs2009-config",
+ "rs2009-db",
  "rs2009-server",
- "serde_json",
  "thiserror",
  "tokio",
  "tracing",
