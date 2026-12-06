@@ -189,7 +189,10 @@ impl Cache {
 pub type CacheHandle = Arc<Cache>;
 
 /// Per-connection JS5 flow: handshake [15][rev] -> [0], then request loop.
-pub async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
+///
+/// `cache_dir` points at the directory holding `main_file_cache.dat2` +
+/// `main_file_cache.idxN` (singleplayer layout: `<game>/data/cache`).
+pub async fn handle_connection(mut stream: TcpStream, cache_dir: &Path) -> std::io::Result<()> {
     // Wait for the handshake: [15][revision u32]
     let mut header = [0u8; 5];
     stream.read_exact(&mut header).await?;
@@ -207,7 +210,7 @@ pub async fn handle_connection(mut stream: TcpStream) -> std::io::Result<()> {
     stream.write_all(&[0]).await?;
 
     // Request loop: [priority u8][index u8][file u16]
-    let cache = Cache::open_optional("data/cache");
+    let cache = Cache::open_optional(cache_dir);
     loop {
         let mut req = [0u8; 4];
         match stream.read_exact(&mut req).await {

@@ -26,7 +26,15 @@ async fn boot_server() -> ServerGuard {
     let ports = listeners.local_ports();
     let db = Db::open_in_memory().expect("open db");
     let (tx, rx) = watch::channel(false);
-    let handle = tokio::spawn(run_with_listeners(listeners, WorldProps::default(), db, rx));
+    // No cache in test dirs: the JS5 server falls back to stub containers.
+    let cache_dir = std::env::temp_dir().join(format!("rs2009-it-cache-{}", std::process::id()));
+    let handle = tokio::spawn(run_with_listeners(
+        listeners,
+        WorldProps::default(),
+        db,
+        rx,
+        cache_dir,
+    ));
     ServerGuard {
         shutdown_tx: tx,
         handle,

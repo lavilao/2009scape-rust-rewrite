@@ -206,7 +206,17 @@ impl WorldProps {
 
     /// Parses the real historical `default.json` format.
     pub fn from_json_str(input: &str) -> Result<Self, ConfigError> {
-        let props: Self = serde_json::from_str(input)?;
+        let mut props: Self = serde_json::from_str(input)?;
+        // JSON paths use the upstream `@data/...` prefix (game-dir relative);
+        // expand it exactly like the .conf branch does.
+        let data_root = props.data_path.to_string_lossy().into_owned();
+        props.cache_path = expand_data_path(&props.cache_path.to_string_lossy(), &data_root);
+        props.save_path = expand_data_path(&props.save_path.to_string_lossy(), &data_root);
+        props.grand_exchange_data_path = expand_data_path(
+            &props.grand_exchange_data_path.to_string_lossy(),
+            &data_root,
+        );
+        props.logs_path = expand_data_path(&props.logs_path.to_string_lossy(), &data_root);
         props.validate_xp_rate(props.default_xp_rate, false)?;
         Ok(props)
     }
@@ -592,6 +602,26 @@ grand_exchange_data_path = "@data/eco"
             props.grand_exchange_data_path,
             PathBuf::from("game/data/eco")
         );
+    }
+
+    #[test]
+    fn json_worldprops_expand_at_data_paths() {
+        // The upstream default.json uses "@data/cache" etc.; the JSON branch
+        // must expand them exactly like the .conf branch (launcher regression).
+        let v = json!({
+            "worldID": "1",
+            "data_path": "data",
+            "cache_path": "@data/cache",
+            "save_path": "@data/players",
+            "grand_exchange_data_path": "@data/eco",
+            "logs_path": "@data/logs"
+        });
+        let text = serde_json::to_string(&v).unwrap();
+        let props = WorldProps::from_json_str(&text).expect("valid config");
+        assert_eq!(props.cache_path, PathBuf::from("data/cache"));
+        assert_eq!(props.save_path, PathBuf::from("data/players"));
+        assert_eq!(props.grand_exchange_data_path, PathBuf::from("data/eco"));
+        assert_eq!(props.logs_path, PathBuf::from("data/logs"));
     }
 
     #[test]

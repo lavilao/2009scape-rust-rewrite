@@ -26,7 +26,7 @@ pub mod world;
 
 use rs2009_config::{ClientConfig, WorldProps};
 use rs2009_db::Db;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
@@ -86,16 +86,20 @@ pub enum ServerError {
 /// Runs the whole server until `shutdown` flips to true.
 ///
 /// Binds the three listeners (game 43594, wl 5555, JS5 43593), builds the
-/// world and drives the 600 ms tick loop.
+/// world and drives the 600 ms tick loop. `game_dir` is the directory that
+/// contains `config.json` / `worldprops/`; the JS5 cache is resolved as
+/// `game_dir/cache_path` (singleplayer layout: `game/data/cache`).
 pub async fn run_singleplayer_server(
     client_cfg: ClientConfig,
     props: WorldProps,
     db: Db,
     shutdown: watch::Receiver<bool>,
+    game_dir: PathBuf,
 ) -> Result<(), ServerError> {
     client_cfg.validate()?;
     let listeners = net::Listeners::bind(&client_cfg).await?;
-    run_with_listeners(listeners, props, db, shutdown).await
+    let cache_dir = game_dir.join(&props.cache_path);
+    run_with_listeners(listeners, props, db, shutdown, cache_dir).await
 }
 
 /// Runs the server on pre-bound listeners (tests use ephemeral ports).
@@ -104,6 +108,7 @@ pub async fn run_with_listeners(
     props: WorldProps,
     db: Db,
     mut shutdown: watch::Receiver<bool>,
+    cache_dir: PathBuf,
 ) -> Result<(), ServerError> {
     let world = WorldState::new(props.clone(), db);
     let world: WorldStateHandle = Arc::new(RwLock::new(world));
@@ -120,6 +125,7 @@ pub async fn run_with_listeners(
         .register_world_row(wid, players)
         .map_err(ServerError::Db)?;
 
+    let cache_dir: Arc<Path> = Arc::from(cache_dir);
     let (game_port, wl_port, js5_port) = listeners.local_ports();
     info!(
         world = %props.world_name,
@@ -166,8 +172,9 @@ pub async fn run_with_listeners(
                 });
             }
             Ok((stream, peer)) = listeners.js5.accept() => {
+                let cache_dir = Arc::clone(&cache_dir);
                 tokio::spawn(async move {
-                    if let Err(err) = js5_fileserver::handle_connection(stream).await {
+                    if let Err(err) = js5_fileserver::handle_connection(stream, &cache_dir).await {
                         tracing::warn!(error = %err, %peer, "JS5 connection ended");
                     }
                 });

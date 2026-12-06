@@ -353,6 +353,7 @@ async fn run_singleplayer(
         props.clone(),
         db,
         rx,
+        game_dir.to_path_buf(),
     ));
 
     // Give the listeners a moment, then report.
