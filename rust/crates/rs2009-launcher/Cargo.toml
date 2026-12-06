@@ -1,0 +1,15 @@
+[package]
+name = "rs2009-launcher"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+clap.workspace = true
+rs2009-config = { path = "../rs2009-config" }
+rs2009-server = { path = "../rs2009-server" }
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
