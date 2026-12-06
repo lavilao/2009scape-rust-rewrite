@@ -1,6 +1,0 @@
-{
-  "name": "2009Scape Singleplayer in Rust",
-  "description": "Rust Cargo workspace rewrite of the 2009Scape Singleplayer launcher, configuration engine, RS2 530 protocol codec, and local world server, with an interactive web workbench and singleplayer simulator.",
-  "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
-}
