@@ -116,6 +116,20 @@ impl LoginBlock {
                 )))
             }
         };
+        // block body = the rest of the packet
+        let body = &bytes[r.position()..];
+        Self::decode_block(flag, body)
+    }
+
+    /// Parses only the block content (after `[flag][size]` were consumed
+    /// from the wire — used by the server's net layer).
+    pub fn decode_block(flag: u8, body: &[u8]) -> Result<Self, ProtocolError> {
+        if flag != OPCODE_LOGIN_NEW && flag != OPCODE_LOGIN_RECONNECT {
+            return Err(ProtocolError::InvalidPayload(format!(
+                "invalid login flag {flag} (expected 16 or 18)"
+            )));
+        }
+        let mut r = PacketReader::new(body);
         let revision = r.read_u32()?;
         let _unknown = r.read_u8()?;
         let _zero1 = r.read_u8()?;

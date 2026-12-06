@@ -55,6 +55,26 @@ impl Listeners {
         let js5 = TcpListener::bind(format!("0.0.0.0:{}", cfg.js5_port)).await?;
         Ok(Self { game, wl, js5 })
     }
+
+    /// Binds all three on ephemeral ports (tests).
+    pub async fn bind_ephemeral() -> std::io::Result<Self> {
+        let cfg = ClientConfig {
+            server_port: 0,
+            wl_port: 0,
+            js5_port: 0,
+            ..Default::default()
+        };
+        Self::bind(&cfg).await
+    }
+
+    /// Actual bound ports (game, world list, JS5).
+    pub fn local_ports(&self) -> (u16, u16, u16) {
+        (
+            self.game.local_addr().expect("game listener addr").port(),
+            self.wl.local_addr().expect("wl listener addr").port(),
+            self.js5.local_addr().expect("js5 listener addr").port(),
+        )
+    }
 }
 
 /// World list port: read `[255]`, answer the single-world list.
@@ -131,7 +151,7 @@ pub async fn handle_game_connection(mut stream: TcpStream, world: WorldStateHand
     };
     let mut block_bytes = vec![0u8; size];
     stream.read_exact(&mut block_bytes).await?;
-    let block = match rs2009_protocol::login::LoginBlock::decode(&block_bytes) {
+    let block = match rs2009_protocol::login::LoginBlock::decode_block(flag[0], &block_bytes) {
         Ok(block) => block,
         Err(err) => {
             warn!(error = %err, "undecodable login block");

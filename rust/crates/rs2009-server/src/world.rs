@@ -105,6 +105,10 @@ impl WorldState {
             Rights::Player if !use_auth && self.props.noauth_default_admin => Rights::Admin,
             r => r,
         };
+        // The wire rights must reflect the effective promotion, so rewrite
+        // the returned account's rights before it reaches the net layer.
+        let mut account = account;
+        account.rights = rights;
         let player = Player::from_save(
             account.uid,
             &account.username,
@@ -121,6 +125,11 @@ impl WorldState {
             format!("Welcome back, {}!", display_name)
         };
         self.players.insert(display_name.clone(), player);
+        let result = match result {
+            LoginResult::LoggedIn(_) => LoginResult::LoggedIn(account),
+            LoginResult::AutoCreated(_) => LoginResult::AutoCreated(account),
+            other => other,
+        };
         Ok((result, message))
     }
 

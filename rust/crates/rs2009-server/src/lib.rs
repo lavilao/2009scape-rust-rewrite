@@ -65,16 +65,26 @@ pub enum ServerError {
 
 /// Runs the whole server until `shutdown` flips to true.
 ///
-/// Opens the SQLite player database, builds the world, binds the three
-/// listeners (game, world list, JS5) and drives the 600 ms tick loop.
+/// Binds the three listeners (game 43594, wl 5555, JS5 43593), builds the
+/// world and drives the 600 ms tick loop.
 pub async fn run_singleplayer_server(
     client_cfg: ClientConfig,
     props: WorldProps,
     db: Db,
-    mut shutdown: watch::Receiver<bool>,
+    shutdown: watch::Receiver<bool>,
 ) -> Result<(), ServerError> {
     client_cfg.validate()?;
+    let listeners = net::Listeners::bind(&client_cfg).await?;
+    run_with_listeners(listeners, props, db, shutdown).await
+}
 
+/// Runs the server on pre-bound listeners (tests use ephemeral ports).
+pub async fn run_with_listeners(
+    listeners: net::Listeners,
+    props: WorldProps,
+    db: Db,
+    mut shutdown: watch::Receiver<bool>,
+) -> Result<(), ServerError> {
     let world = WorldState::new(props.clone(), db);
     let world: WorldStateHandle = Arc::new(RwLock::new(world));
 
@@ -90,13 +100,10 @@ pub async fn run_singleplayer_server(
         .register_world_row(wid, players)
         .map_err(ServerError::Db)?;
 
-    let listeners = net::Listeners::bind(&client_cfg).await?;
-
+    let (game_port, wl_port, js5_port) = listeners.local_ports();
     info!(
         world = %props.world_name,
-        game_port = client_cfg.server_port,
-        wl_port = client_cfg.wl_port,
-        js5_port = client_cfg.js5_port,
+        game_port, wl_port, js5_port,
         "2009Scape Rust singleplayer server listening"
     );
 
