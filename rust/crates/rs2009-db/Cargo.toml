@@ -1,0 +1,13 @@
+[package]
+name = "rs2009-db"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+bcrypt.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tracing.workspace = true

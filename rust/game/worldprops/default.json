@@ -1,0 +1,42 @@
+{
+  "logLevel": "silent",
+  "secretKey": "2009scape_development",
+  "writeLogs": true,
+  "msip": "127.0.0.1",
+  "preloadMap": false,
+  "useAuth": false,
+  "persistAccounts": false,
+  "noauthDefaultAdmin": true,
+  "worldID": "1",
+  "name": "2009Scape",
+  "nameGE": "Grand Exchange",
+  "activity": "2009Scape Classic.",
+  "members": true,
+  "enableBots": true,
+  "maxAdvBots": "100",
+  "revenantPopulation": "30",
+  "homeLocation": "3222,3218,0",
+  "newPlayerLocation": "2524,5002,0",
+  "xpRates": true,
+  "default_xp_rate": "5",
+  "ironman": true,
+  "runecrafting_formula_revision": "581",
+  "GameSettings": {
+    "customized_commands": true,
+    "display_world_list": true,
+    "disable_interphase": false
+  },
+  "ServerSettings": {
+    "wellness": "true",
+    "console_commands": "on"
+  },
+  "PluginToggles": {
+    "GrandExchange": true,
+    "AchievementDiary": true
+  },
+  "data_path": "data",
+  "cache_path": "@data/cache",
+  "save_path": "@data/players",
+  "grand_exchange_data_path": "@data/eco",
+  "logs_path": "@data/logs"
+}
