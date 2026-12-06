@@ -1,0 +1,218 @@
+//! Player save storage — the JSON blobs in `members.bank`, `.inventory`,
+//! `.equipment` plus skill XP mirrored into `highscores.xp_0..xp_23`.
+
+use super::{accounts::IronManMode, Db, DbError};
+use serde::{Deserialize, Serialize};
+
+/// One inventory/bank slot: item id + amount.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ItemStack {
+    pub id: u16,
+    pub amount: u32,
+}
+
+/// Appearance selection for the model (ids into the client style tables).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Appearance {
+    pub hair: i32,
+    pub torso: i32,
+    pub arms: i32,
+    pub legs: i32,
+    pub boots: i32,
+    pub gender: u8,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self { hair: 0, torso: 18, arms: 26, legs: 36, boots: 42, gender: 0 }
+    }
+}
+
+/// Position in the world.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Position {
+    pub x: u16,
+    pub y: u16,
+    pub plane: u8,
+}
+
+/// The serializable player save.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PlayerSave {
+    pub position: Position,
+    pub appearance: Appearance,
+    /// 24 skill levels (rev 530, index = skill id).
+    pub levels: [u8; 24],
+    /// 24 skill XP values.
+    pub xp: [i32; 24],
+    pub inventory: Vec<ItemStack>,
+    pub equipment: Vec<ItemStack>,
+    pub bank: Vec<ItemStack>,
+    /// Run energy 0..100.
+    pub run_energy: u8,
+}
+
+impl Default for PlayerSave {
+    fn default() -> Self {
+        let mut levels = [1u8; 24];
+        levels[3] = 10; // Hitpoints starts at 10
+        let mut xp = [0i32; 24];
+        xp[3] = 1154; // Hitpoints xp for level 10
+        Self {
+            position: Position { x: 3222, y: 3218, plane: 0 }, // Lumbridge home
+            appearance: Appearance::default(),
+            levels,
+            xp,
+            inventory: vec![
+                ItemStack { id: 1351, amount: 1 }, // bronze axe
+                ItemStack { id: 1265, amount: 1 }, // bronze pickaxe
+                ItemStack { id: 590, amount: 1 },  // tinderbox
+                ItemStack { id: 303, amount: 1 },  // small fishing net
+                ItemStack { id: 1205, amount: 1 }, // bronze dagger
+                ItemStack { id: 1277, amount: 1 }, // bronze sword
+                ItemStack { id: 1171, amount: 1 }, // wooden shield
+                ItemStack { id: 841, amount: 1 },  // shortbow
+                ItemStack { id: 882, amount: 25 }, // bronze arrows
+                ItemStack { id: 556, amount: 25 }, // air rune
+                ItemStack { id: 558, amount: 15 }, // mind rune
+                ItemStack { id: 562, amount: 15 }, // chaos rune? (starter kit approximation)
+                ItemStack { id: 995, amount: 25 }, // coins
+            ],
+            equipment: vec![],
+            bank: vec![],
+            run_energy: 100,
+        }
+    }
+}
+
+/// Loads a player's save, if any was stored.
+pub fn load_save(db: &Db, uid: i64) -> Result<Option<PlayerSave>, DbError> {
+    let row: Option<Option<String>> = db.with_conn(|conn| {
+        conn.query_row("SELECT bank FROM members WHERE UID = ?1", [uid], |r| {
+            r.get::<_, Option<String>>(0)
+        })
+        .optional()
+        .map_err(Into::into)
+    })?;
+    match row {
+        None => Ok(None),
+        Some(json_opt) => match json_opt {
+            Some(json) if !json.is_empty() => Ok(Some(serde_json::from_str(&json)?)),
+            _ => Ok(None),
+        },
+    }
+}
+
+/// Stores (or replaces) a player's save and mirrors XP into `highscores`.
+pub fn store_save(db: &Db, uid: i64, save: &PlayerSave) -> Result<(), DbError> {
+    let json = serde_json::to_string(save)?;
+    db.with_conn(|conn| {
+        conn.execute(
+            "UPDATE members SET bank = ?1 WHERE UID = ?2",
+            rusqlite::params![json, uid],
+        )?;
+        let total_xp: i64 = save.xp.iter().map(|&x| x as i64).sum();
+        let total_level: i64 = save.levels.iter().map(|&l| l as i64).sum();
+        conn.execute(
+            "UPDATE highscores SET total_level = ?1, total_xp = ?2,
+             xp_0=?3, xp_1=?4, xp_2=?5, xp_3=?6, xp_4=?7, xp_5=?8, xp_6=?9, xp_7=?10,
+             xp_8=?11, xp_9=?12, xp_10=?13, xp_11=?14, xp_12=?15, xp_13=?16, xp_14=?17,
+             xp_15=?18, xp_16=?19, xp_17=?20, xp_18=?21, xp_19=?22, xp_20=?23, xp_21=?24,
+             xp_22=?25, xp_23=?26
+             WHERE UID = ?27",
+            rusqlite::params![
+                total_level,
+                total_xp,
+                save.xp[0], save.xp[1], save.xp[2], save.xp[3],
+                save.xp[4], save.xp[5], save.xp[6], save.xp[7],
+                save.xp[8], save.xp[9], save.xp[10], save.xp[11],
+                save.xp[12], save.xp[13], save.xp[14], save.xp[15],
+                save.xp[16], save.xp[17], save.xp[18], save.xp[19],
+                save.xp[20], save.xp[21], save.xp[22], save.xp[23],
+                uid
+            ],
+        )?;
+        Ok(())
+    })
+}
+
+/// Reads the stored ironman mode for an account.
+pub fn ironman_mode(db: &Db, uid: i64) -> Result<IronManMode, DbError> {
+    let v: i64 = db.with_conn(|conn| {
+        Ok(conn.query_row(
+            "SELECT ironManMode FROM members WHERE UID = ?1",
+            [uid],
+            |r| r.get(0),
+        )?)
+    })?;
+    Ok(match v {
+        1 => IronManMode::IronMan,
+        2 => IronManMode::UltimateIronMan,
+        3 => IronManMode::HardcoreIronMan,
+        _ => IronManMode::None,
+    })
+}
+
+// rusqlite OptionalExtension
+use rusqlite::OptionalExtension;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{accounts::create_account, accounts::Rights, Db};
+
+    #[test]
+    fn save_round_trip() {
+        let db = Db::open_in_memory().unwrap();
+        let account = create_account(&db, "saver", "pw", Rights::Player, IronManMode::None)
+            .unwrap();
+        assert!(load_save(&db, account.uid).unwrap().is_none());
+
+        let mut save = PlayerSave::default();
+        save.position = Position { x: 3200, y: 3200, plane: 1 };
+        save.inventory.push(ItemStack { id: 995, amount: 1000 });
+        save.levels[2] = 50;
+        save.xp[2] = 101_333;
+        store_save(&db, account.uid, &save).unwrap();
+
+        let loaded = load_save(&db, account.uid).unwrap().unwrap();
+        assert_eq!(loaded, save);
+    }
+
+    #[test]
+    fn xp_mirrors_into_highscores() {
+        let db = Db::open_in_memory().unwrap();
+        let account = create_account(&db, "hs", "pw", Rights::Player, IronManMode::None)
+            .unwrap();
+        let mut save = PlayerSave::default();
+        save.xp[0] = 500;
+        save.xp[1] = 300;
+        save.levels[0] = 5;
+        save.levels[1] = 4;
+        store_save(&db, account.uid, &save).unwrap();
+
+        let (total_level, total_xp, xp0): (i64, i64, i64) = db
+            .with_conn(|c| {
+                Ok(c.query_row(
+                    "SELECT total_level, total_xp, xp_0 FROM highscores WHERE UID = ?1",
+                    [account.uid],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )?)
+            })
+            .unwrap();
+        // default save has levels summing to 23*1+10-1... compute from save
+        assert_eq!(xp0, 500);
+        assert_eq!(total_xp, save.xp.iter().map(|&x| x as i64).sum::<i64>());
+        assert_eq!(total_level, save.levels.iter().map(|&l| l as i64).sum::<i64>());
+    }
+
+    #[test]
+    fn default_save_starts_in_lumbridge() {
+        let save = PlayerSave::default();
+        assert_eq!(save.position.x, 3222);
+        assert_eq!(save.position.y, 3218);
+        assert_eq!(save.levels[3], 10, "hitpoints");
+        assert_eq!(save.run_energy, 100);
+        assert!(!save.inventory.is_empty(), "starter kit present");
+    }
+}
