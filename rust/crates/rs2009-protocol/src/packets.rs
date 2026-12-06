@@ -46,11 +46,12 @@ pub mod skill_id {
     pub const COUNT: usize = 24;
 }
 
-/// Builds a chat message frame: `[opcode][smart len][jagstr10]`.
+/// Builds a chat message frame: `[opcode][jagstr10]`.
+/// The frame's payload length is carried by the frame wrapper
+/// (`rs2009-server::net::send_frame`), not repeated inside the payload.
 pub fn encode_message(text: &str) -> Vec<u8> {
     let mut w = super::buffer::PacketWriter::new();
     w.write_u8(OPCODE_MESSAGE);
-    w.write_smart(text.len() as u16);
     w.write_jagstr10(text);
     w.into_bytes()
 }
@@ -93,12 +94,8 @@ mod tests {
 
     #[test]
     fn message_frame_layout() {
-        let bytes = encode_message("Welcome to 2009Scape.");
-        assert_eq!(bytes[0], OPCODE_MESSAGE);
-        // "Welcome to 2009Scape." = 21 chars -> smart 21 (1 byte)
-        assert_eq!(bytes[1], 21);
-        assert_eq!(&bytes[2..bytes.len() - 1], b"Welcome to 2009Scape.");
-        assert_eq!(*bytes.last().unwrap(), 10);
+        let bytes = encode_message("hi");
+        assert_eq!(bytes, vec![OPCODE_MESSAGE, b'h', b'i', 10]);
     }
 
     #[test]

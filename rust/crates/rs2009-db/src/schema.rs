@@ -2,7 +2,7 @@
 //! preserved. Types map MariaDB→SQLite: BIGINT/AUTO_INCREMENT → INTEGER
 //! PRIMARY KEY AUTOINCREMENT, LONGTEXT → TEXT.
 
-use super::{accounts::{hash_password, BCRYPT_COST}, DbError};
+use super::{accounts::hash_password, DbError};
 
 /// SQLite schema — port of the original MariaDB `global.sql`.
 pub const SCHEMA_SQL: &str = r#"

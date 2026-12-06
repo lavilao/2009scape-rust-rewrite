@@ -602,12 +602,14 @@ version = "0.1.0"
 dependencies = [
  "rand",
  "rs2009-config",
+ "rs2009-db",
  "rs2009-protocol",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]
