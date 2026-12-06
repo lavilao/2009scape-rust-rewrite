@@ -63,6 +63,23 @@ in code comments. Verified against real references:
 - maxHit formula `(level+9) * (bonus+64) / 640` with Java integer division,
   pinned by anchors (1 str → 1, 99 str → 10)
 
+## Download & run on your PC (prebuilt binaries)
+
+You do not need Rust installed. The **Build binaries** GitHub Actions workflow
+compiles release packages for **Windows x64**, **Linux x64** and **macOS arm64**:
+
+- **Releases** (recommended): https://github.com/lavilao/2009scape-rust-rewrite/releases
+  Every `v*` tag publishes a Release with `2009scape-rust-<platform>.zip` files
+  plus SHA256 checksums. Tag `v0.1.0` is the first published build.
+- **Any build from any commit**: the repo's **Actions** tab →
+  *Build binaries* → pick a run → download the artifact zip for your OS.
+
+Each zip contains `rs2009-launcher` (server + launcher), `rs2009-client`
+(headless smoke test), a one-click run script (`run-windows.cmd` /
+`run-linux.sh` / `run-macos.sh`), the `game/` config tree and
+`QUICKSTART.md` (bilingual English/Spanish). Unzip to a space-free path and
+double-click the run script; the SQLite database is created on first start.
+
 ## Playing offline
 
 ```bash

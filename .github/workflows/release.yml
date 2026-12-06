@@ -1,0 +1,116 @@
+name: Build binaries
+
+# Builds release binaries for Windows / Linux / macOS and packages them into
+# downloadable zips:
+#   - every run (push, PR on main, manual dispatch) -> Actions artifacts
+#   - pushing a `v*` tag (e.g. v0.1.0)             -> GitHub Release with the zips
+#
+# Zip layout (identical on every platform):
+#   rs2009-launcher(.exe)   server + launcher, entry point
+#   rs2009-client(.exe)     headless protocol smoke client
+#   run-windows.cmd / run-linux.sh / run-macos.sh
+#   game/config.json, game/worldprops/, game/data/   (runtime data, auto-created)
+#   QUICKSTART.md, LICENSE
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: build ${{ matrix.label }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            label: windows-x64
+            zip: 2009scape-rust-windows-x64
+            run_script: run-windows.cmd
+          - os: ubuntu-latest
+            label: linux-x64
+            zip: 2009scape-rust-linux-x64
+            run_script: run-linux.sh
+          - os: macos-latest
+            label: macos-arm64
+            zip: 2009scape-rust-macos-arm64
+            run_script: run-macos.sh
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo registry and build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: ${{ runner.os }}-release-${{ hashFiles('rust/**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-release-
+
+      - name: Build release binaries
+        run: cargo build --release --workspace
+        working-directory: rust
+
+      - name: Package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $stage = "${{ matrix.zip }}"
+          New-Item -ItemType Directory -Force -Path "$stage/game/worldprops", "dist" | Out-Null
+          Copy-Item rust/target/release/rs2009-launcher.exe $stage/
+          Copy-Item rust/target/release/rs2009-client.exe   $stage/
+          Copy-Item rust/game/config.json                    $stage/game/
+          Copy-Item rust/game/worldprops/*                   $stage/game/worldprops/
+          Copy-Item rust/packaging/QUICKSTART.md             $stage/
+          Copy-Item rust/packaging/${{ matrix.run_script }}  $stage/
+          Copy-Item rust/packaging/PLACE_CLIENT_JAR_HERE.txt $stage/game/
+          Copy-Item LICENSE                                  $stage/
+          Compress-Archive -Path $stage -DestinationPath "dist/${{ matrix.zip }}.zip" -Force
+          (Get-FileHash "dist/${{ matrix.zip }}.zip" -Algorithm SHA256).Hash `
+            | Out-File -Encoding ascii "dist/${{ matrix.zip }}.zip.sha256"
+          Get-ChildItem dist
+
+      - name: Package (Linux / macOS)
+        if: runner.os != 'Windows'
+        run: bash rust/packaging/package-unix.sh "${{ matrix.zip }}" "${{ matrix.run_script }}"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.zip }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 30
+
+  release:
+    name: publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all built packages
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+          generate_release_notes: true

@@ -1,0 +1,23 @@
+Place the original 2009Scape graphics client here
+==================================================
+
+1. client.jar
+   Put the original 2009Scape Singleplayer `client.jar` (Java 8) into this
+   `game/` folder. On the next `run` the launcher starts it against the Rust
+   server automatically. Without client.jar the launcher runs the server
+   headless (Ctrl+C to stop) — you can still connect and smoke-test with
+   `rs2009-client`.
+
+2. Cache (optional but recommended)
+   Put the original cache files — `main_file_cache.dat2` plus
+   `main_file_cache.idx0` ... `main_file_cache.idxN` — into
+   `game/data/cache/`. The launcher syncs them to `~/.runite_rs/runescape`
+   on every run (same step as the original robocopy/robocopy-equivalent).
+
+   Without a cache the server still runs; the JS5 file server only serves
+   the built-in fallback files.
+
+3. Accounts
+   With the default `useAuth: false`, the first login auto-creates the
+   account and promotes it to administrator. A seeded admin account also
+   exists: username `2009Scape`, password `2009scape`.
