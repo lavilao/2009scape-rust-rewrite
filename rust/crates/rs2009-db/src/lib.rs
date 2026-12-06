@@ -21,7 +21,7 @@ pub mod saves;
 pub mod schema;
 pub mod worlds;
 
-pub use accounts::{AuthOutcome, BCRYPT_COST, LoginResult};
+pub use accounts::{AuthOutcome, LoginResult, BCRYPT_COST};
 pub use ge::{GeOffer, GeOfferState, GeSide};
 pub use saves::PlayerSave;
 pub use worlds::WorldRegistration;
@@ -58,7 +58,10 @@ impl Db {
     /// Opens (and initializes) the database file at `path`.
     pub fn open(path: impl AsRef<Path>) -> Result<Self, DbError> {
         let conn = Connection::open(path.as_ref())?;
-        let db = Self { conn: std::sync::Mutex::new(conn), path: path.as_ref().to_path_buf() };
+        let db = Self {
+            conn: std::sync::Mutex::new(conn),
+            path: path.as_ref().to_path_buf(),
+        };
         db.init_schema()?;
         Ok(db)
     }
@@ -66,7 +69,10 @@ impl Db {
     /// In-memory database (tests and ephemeral runs).
     pub fn open_in_memory() -> Result<Self, DbError> {
         let conn = Connection::open_in_memory()?;
-        let db = Self { conn: std::sync::Mutex::new(conn), path: PathBuf::from(":memory:") };
+        let db = Self {
+            conn: std::sync::Mutex::new(conn),
+            path: PathBuf::from(":memory:"),
+        };
         db.init_schema()?;
         Ok(db)
     }
@@ -100,9 +106,7 @@ mod tests {
     fn opens_and_seeds_in_memory() {
         let db = Db::open_in_memory().unwrap();
         let count: i64 = db
-            .with_conn(|c| {
-                Ok(c.query_row("SELECT COUNT(*) FROM members", [], |r| r.get(0))?)
-            })
+            .with_conn(|c| Ok(c.query_row("SELECT COUNT(*) FROM members", [], |r| r.get(0))?))
             .unwrap();
         assert!(count >= 1, "seeded 2009Scape account missing");
     }

@@ -33,7 +33,10 @@ pub struct Js5Request {
 /// Parses a raw 4-byte JS5 request.
 pub fn decode_js5_request(bytes: &[u8]) -> Result<Js5Request, ProtocolError> {
     if bytes.len() < 4 {
-        return Err(ProtocolError::BufferUnderflow { needed: 4, available: bytes.len() });
+        return Err(ProtocolError::BufferUnderflow {
+            needed: 4,
+            available: bytes.len(),
+        });
     }
     Ok(Js5Request {
         priority: bytes[0],
@@ -84,7 +87,10 @@ pub fn encode_js5_response_chunked(
 /// Header is 7 bytes: `[index u8][file u16][compression u8][length u24]`.
 pub fn decode_js5_response(bytes: &[u8]) -> Result<(u8, u16, u8, Vec<u8>), ProtocolError> {
     if bytes.len() < 7 {
-        return Err(ProtocolError::BufferUnderflow { needed: 7, available: bytes.len() });
+        return Err(ProtocolError::BufferUnderflow {
+            needed: 7,
+            available: bytes.len(),
+        });
     }
     let index = bytes[0];
     let file = u16::from_be_bytes([bytes[1], bytes[2]]);
@@ -102,7 +108,14 @@ mod tests {
     fn request_round_trip() {
         let raw = encode_js5_request(1, 255, 0x1A2B);
         let req = decode_js5_request(&raw).unwrap();
-        assert_eq!(req, Js5Request { priority: 1, index: 255, file: 0x1A2B });
+        assert_eq!(
+            req,
+            Js5Request {
+                priority: 1,
+                index: 255,
+                file: 0x1A2B
+            }
+        );
     }
 
     #[test]
@@ -110,10 +123,7 @@ mod tests {
         let payload = [0xAA, 0xBB];
         let out = encode_js5_response(5, 0x0102, JS5_COMPRESSION_NONE, &payload);
         // header: index(1) + file(2) + compression(1) + u24 length(3)
-        assert_eq!(
-            out,
-            vec![5, 0x01, 0x02, 0x00, 0x00, 0x00, 0x02, 0xAA, 0xBB]
-        );
+        assert_eq!(out, vec![5, 0x01, 0x02, 0x00, 0x00, 0x00, 0x02, 0xAA, 0xBB]);
         let (idx, file, comp, decoded) = decode_js5_response(&out).unwrap();
         assert_eq!(idx, 5);
         assert_eq!(file, 0x0102);
@@ -129,7 +139,7 @@ mod tests {
         assert_eq!(out.len(), 7 + 1 + 512 + 1 + 488);
         assert_eq!(out[7], 0); // first chunk index
         assert_eq!(out[7 + 1 + 512], 1); // second chunk index
-        // payload integrity
+                                         // payload integrity
         assert_eq!(&out[8..8 + 512], &payload[..512]);
         assert_eq!(&out[8 + 512 + 1..], &payload[512..]);
     }

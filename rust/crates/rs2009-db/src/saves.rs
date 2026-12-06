@@ -24,7 +24,14 @@ pub struct Appearance {
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { hair: 0, torso: 18, arms: 26, legs: 36, boots: 42, gender: 0 }
+        Self {
+            hair: 0,
+            torso: 18,
+            arms: 26,
+            legs: 36,
+            boots: 42,
+            gender: 0,
+        }
     }
 }
 
@@ -59,24 +66,58 @@ impl Default for PlayerSave {
         let mut xp = [0i32; 24];
         xp[3] = 1154; // Hitpoints xp for level 10
         Self {
-            position: Position { x: 3222, y: 3218, plane: 0 }, // Lumbridge home
+            position: Position {
+                x: 3222,
+                y: 3218,
+                plane: 0,
+            }, // Lumbridge home
             appearance: Appearance::default(),
             levels,
             xp,
             inventory: vec![
-                ItemStack { id: 1351, amount: 1 }, // bronze axe
-                ItemStack { id: 1265, amount: 1 }, // bronze pickaxe
-                ItemStack { id: 590, amount: 1 },  // tinderbox
-                ItemStack { id: 303, amount: 1 },  // small fishing net
-                ItemStack { id: 1205, amount: 1 }, // bronze dagger
-                ItemStack { id: 1277, amount: 1 }, // bronze sword
-                ItemStack { id: 1171, amount: 1 }, // wooden shield
-                ItemStack { id: 841, amount: 1 },  // shortbow
-                ItemStack { id: 882, amount: 25 }, // bronze arrows
-                ItemStack { id: 556, amount: 25 }, // air rune
-                ItemStack { id: 558, amount: 15 }, // mind rune
-                ItemStack { id: 562, amount: 15 }, // chaos rune? (starter kit approximation)
-                ItemStack { id: 995, amount: 25 }, // coins
+                ItemStack {
+                    id: 1351,
+                    amount: 1,
+                }, // bronze axe
+                ItemStack {
+                    id: 1265,
+                    amount: 1,
+                }, // bronze pickaxe
+                ItemStack { id: 590, amount: 1 }, // tinderbox
+                ItemStack { id: 303, amount: 1 }, // small fishing net
+                ItemStack {
+                    id: 1205,
+                    amount: 1,
+                }, // bronze dagger
+                ItemStack {
+                    id: 1277,
+                    amount: 1,
+                }, // bronze sword
+                ItemStack {
+                    id: 1171,
+                    amount: 1,
+                }, // wooden shield
+                ItemStack { id: 841, amount: 1 }, // shortbow
+                ItemStack {
+                    id: 882,
+                    amount: 25,
+                }, // bronze arrows
+                ItemStack {
+                    id: 556,
+                    amount: 25,
+                }, // air rune
+                ItemStack {
+                    id: 558,
+                    amount: 15,
+                }, // mind rune
+                ItemStack {
+                    id: 562,
+                    amount: 15,
+                }, // chaos rune? (starter kit approximation)
+                ItemStack {
+                    id: 995,
+                    amount: 25,
+                }, // coins
             ],
             equipment: vec![],
             bank: vec![],
@@ -123,12 +164,30 @@ pub fn store_save(db: &Db, uid: i64, save: &PlayerSave) -> Result<(), DbError> {
             rusqlite::params![
                 total_level,
                 total_xp,
-                save.xp[0], save.xp[1], save.xp[2], save.xp[3],
-                save.xp[4], save.xp[5], save.xp[6], save.xp[7],
-                save.xp[8], save.xp[9], save.xp[10], save.xp[11],
-                save.xp[12], save.xp[13], save.xp[14], save.xp[15],
-                save.xp[16], save.xp[17], save.xp[18], save.xp[19],
-                save.xp[20], save.xp[21], save.xp[22], save.xp[23],
+                save.xp[0],
+                save.xp[1],
+                save.xp[2],
+                save.xp[3],
+                save.xp[4],
+                save.xp[5],
+                save.xp[6],
+                save.xp[7],
+                save.xp[8],
+                save.xp[9],
+                save.xp[10],
+                save.xp[11],
+                save.xp[12],
+                save.xp[13],
+                save.xp[14],
+                save.xp[15],
+                save.xp[16],
+                save.xp[17],
+                save.xp[18],
+                save.xp[19],
+                save.xp[20],
+                save.xp[21],
+                save.xp[22],
+                save.xp[23],
                 uid
             ],
         )?;
@@ -164,13 +223,20 @@ mod tests {
     #[test]
     fn save_round_trip() {
         let db = Db::open_in_memory().unwrap();
-        let account = create_account(&db, "saver", "pw", Rights::Player, IronManMode::None)
-            .unwrap();
+        let account =
+            create_account(&db, "saver", "pw", Rights::Player, IronManMode::None).unwrap();
         assert!(load_save(&db, account.uid).unwrap().is_none());
 
         let mut save = PlayerSave::default();
-        save.position = Position { x: 3200, y: 3200, plane: 1 };
-        save.inventory.push(ItemStack { id: 995, amount: 1000 });
+        save.position = Position {
+            x: 3200,
+            y: 3200,
+            plane: 1,
+        };
+        save.inventory.push(ItemStack {
+            id: 995,
+            amount: 1000,
+        });
         save.levels[2] = 50;
         save.xp[2] = 101_333;
         store_save(&db, account.uid, &save).unwrap();
@@ -182,8 +248,7 @@ mod tests {
     #[test]
     fn xp_mirrors_into_highscores() {
         let db = Db::open_in_memory().unwrap();
-        let account = create_account(&db, "hs", "pw", Rights::Player, IronManMode::None)
-            .unwrap();
+        let account = create_account(&db, "hs", "pw", Rights::Player, IronManMode::None).unwrap();
         let mut save = PlayerSave::default();
         save.xp[0] = 500;
         save.xp[1] = 300;
@@ -203,7 +268,10 @@ mod tests {
         // default save has levels summing to 23*1+10-1... compute from save
         assert_eq!(xp0, 500);
         assert_eq!(total_xp, save.xp.iter().map(|&x| x as i64).sum::<i64>());
-        assert_eq!(total_level, save.levels.iter().map(|&l| l as i64).sum::<i64>());
+        assert_eq!(
+            total_level,
+            save.levels.iter().map(|&l| l as i64).sum::<i64>()
+        );
     }
 
     #[test]

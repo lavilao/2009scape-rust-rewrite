@@ -58,7 +58,10 @@ impl Cache {
         if !dat2.exists() {
             return Err(CacheError::MissingCache(dat2.display().to_string()));
         }
-        Ok(Self { dat2, idx_dir: dir.to_path_buf() })
+        Ok(Self {
+            dat2,
+            idx_dir: dir.to_path_buf(),
+        })
     }
 
     /// Opens a cache, tolerating absence (logs and returns None).
@@ -156,7 +159,10 @@ impl Cache {
                 || compression == JS5_COMPRESSION_GZIP
         );
         if container.len() < 5 {
-            return Err(CacheError::InvalidStructure { index: request.index, file: request.file });
+            return Err(CacheError::InvalidStructure {
+                index: request.index,
+                file: request.file,
+            });
         }
         let compressed_len = ((container[1] as usize) << 24)
             | ((container[2] as usize) << 16)
@@ -164,10 +170,18 @@ impl Cache {
             | container[4] as usize;
         let end = 5 + compressed_len;
         if end > container.len() {
-            return Err(CacheError::InvalidStructure { index: request.index, file: request.file });
+            return Err(CacheError::InvalidStructure {
+                index: request.index,
+                file: request.file,
+            });
         }
         let body = &container[5..end];
-        Ok(encode_js5_response_chunked(request.index, request.file, compression, body))
+        Ok(encode_js5_response_chunked(
+            request.index,
+            request.file,
+            compression,
+            body,
+        ))
     }
 }
 
@@ -302,7 +316,11 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         build_synthetic_cache(&dir);
         let cache = Cache::open(&dir).unwrap();
-        let request = Js5Request { priority: 1, index: 5, file: 3 };
+        let request = Js5Request {
+            priority: 1,
+            index: 5,
+            file: 3,
+        };
         let bytes = cache.serve(&request).unwrap();
         // response: header(7) + chunk idx(1) + body(10 data bytes)
         assert_eq!(bytes.len(), 7 + 1 + 10);
@@ -333,7 +351,10 @@ mod tests {
         build_synthetic_cache(&dir);
         let cache = Cache::open(&dir).unwrap();
         let err = cache.read_container(5, 99).unwrap_err();
-        assert!(matches!(err, CacheError::InvalidStructure { index: 5, file: 99 }));
+        assert!(matches!(
+            err,
+            CacheError::InvalidStructure { index: 5, file: 99 }
+        ));
         fs::remove_dir_all(&dir).ok();
     }
 }

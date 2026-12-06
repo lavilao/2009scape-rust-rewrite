@@ -212,8 +212,8 @@ mod tests {
     #[test]
     fn create_then_verify_round_trip() {
         let db = Db::open_in_memory().unwrap();
-        let account = create_account(&db, "player1", "hunter2", Rights::Player, IronManMode::None)
-            .unwrap();
+        let account =
+            create_account(&db, "player1", "hunter2", Rights::Player, IronManMode::None).unwrap();
         assert!(matches!(
             verify_login(&db, "player1", "hunter2").unwrap(),
             AuthOutcome::Ok(_)
@@ -266,14 +266,20 @@ mod tests {
         assert!(matches!(result, LoginResult::LoggedIn(_)));
         // wrong password -> failed
         let result = login_or_create(&db, "newbie", "nope", false).unwrap();
-        assert!(matches!(result, LoginResult::Failed(AuthOutcome::BadPassword)));
+        assert!(matches!(
+            result,
+            LoginResult::Failed(AuthOutcome::BadPassword)
+        ));
     }
 
     #[test]
     fn use_auth_true_rejects_unknown() {
         let db = Db::open_in_memory().unwrap();
         let result = login_or_create(&db, "ghost", "pw", true).unwrap();
-        assert!(matches!(result, LoginResult::Failed(AuthOutcome::NoSuchUser)));
+        assert!(matches!(
+            result,
+            LoginResult::Failed(AuthOutcome::NoSuchUser)
+        ));
     }
 
     #[test]

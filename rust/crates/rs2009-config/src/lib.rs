@@ -35,7 +35,11 @@ pub enum ConfigError {
     #[error("Invalid coordinate triple '{0}': expected 'x,y,plane'")]
     InvalidCoord(String),
     #[error("XP rate {rate} exceeds 2009Scape maximum ({max}) for {mode}")]
-    InvalidXpRate { rate: f64, max: f64, mode: &'static str },
+    InvalidXpRate {
+        rate: f64,
+        max: f64,
+        mode: &'static str,
+    },
     #[error("Port configuration invalid: {0}")]
     InvalidPort(String),
     #[error("Unsupported config format for {0}: expected JSON object or INI .conf")]
@@ -150,7 +154,14 @@ mod tests {
     #[test]
     fn parses_coordinate_triples() {
         let c = TileCoord::parse("3222,3218,0").unwrap();
-        assert_eq!(c, TileCoord { x: 3222, y: 3218, plane: 0 });
+        assert_eq!(
+            c,
+            TileCoord {
+                x: 3222,
+                y: 3218,
+                plane: 0
+            }
+        );
         assert_eq!(c.to_string_parts(), "3222,3218,0");
         assert!(TileCoord::parse("3222,3218").is_err());
         assert!(TileCoord::parse("a,b,c").is_err());

@@ -49,7 +49,10 @@ pub struct MovementQueue {
 
 impl Default for MovementQueue {
     fn default() -> Self {
-        Self { steps: Vec::new(), running: false }
+        Self {
+            steps: Vec::new(),
+            running: false,
+        }
     }
 }
 
@@ -108,26 +111,67 @@ mod tests {
     #[test]
     fn queues_adjacent_steps() {
         let mut q = MovementQueue::default();
-        let from = Position { x: 3222, y: 3218, plane: 0 };
-        let target = Position { x: 3232, y: 3220, plane: 0 };
+        let from = Position {
+            x: 3222,
+            y: 3218,
+            plane: 0,
+        };
+        let target = Position {
+            x: 3232,
+            y: 3220,
+            plane: 0,
+        };
         let first = q.queue_step_towards(from, target).unwrap();
-        assert_eq!(first, Position { x: 3223, y: 3219, plane: 0 });
+        assert_eq!(
+            first,
+            Position {
+                x: 3223,
+                y: 3219,
+                plane: 0
+            }
+        );
         assert_eq!(q.len(), 1);
     }
 
     #[test]
     fn no_step_when_at_target() {
         let mut q = MovementQueue::default();
-        let p = Position { x: 3222, y: 3218, plane: 0 };
+        let p = Position {
+            x: 3222,
+            y: 3218,
+            plane: 0,
+        };
         assert!(q.queue_step_towards(p, p).is_none());
     }
 
     #[test]
     fn pop_drains_queue() {
         let mut q = MovementQueue::default();
-        let from = Position { x: 0, y: 0, plane: 0 };
-        q.queue_step_towards(from, Position { x: 5, y: 0, plane: 0 });
-        q.queue_step_towards(Position { x: 1, y: 0, plane: 0 }, Position { x: 5, y: 0, plane: 0 });
+        let from = Position {
+            x: 0,
+            y: 0,
+            plane: 0,
+        };
+        q.queue_step_towards(
+            from,
+            Position {
+                x: 5,
+                y: 0,
+                plane: 0,
+            },
+        );
+        q.queue_step_towards(
+            Position {
+                x: 1,
+                y: 0,
+                plane: 0,
+            },
+            Position {
+                x: 5,
+                y: 0,
+                plane: 0,
+            },
+        );
         assert_eq!(q.len(), 2);
         assert!(q.pop_step().is_some());
         assert!(q.pop_step().is_some());
@@ -138,7 +182,10 @@ mod tests {
     impl TileMap for BlockedAt3223Map {
         fn flags(&self, x: u16, _y: u16, _p: u8) -> TileFlags {
             if x == 3223 {
-                TileFlags { blocked: true, ..Default::default() }
+                TileFlags {
+                    blocked: true,
+                    ..Default::default()
+                }
             } else {
                 TileFlags::default()
             }
@@ -148,11 +195,23 @@ mod tests {
     #[test]
     fn blocked_tile_rejects_step() {
         let map = BlockedAt3223Map;
-        let current = Position { x: 3222, y: 3218, plane: 0 };
-        let blocked = Position { x: 3223, y: 3218, plane: 0 };
+        let current = Position {
+            x: 3222,
+            y: 3218,
+            plane: 0,
+        };
+        let blocked = Position {
+            x: 3223,
+            y: 3218,
+            plane: 0,
+        };
         let result = apply_step(&map, current, blocked);
         assert_eq!(result, current, "blocked step keeps player in place");
-        let open = Position { x: 3221, y: 3218, plane: 0 };
+        let open = Position {
+            x: 3221,
+            y: 3218,
+            plane: 0,
+        };
         let result = apply_step(&map, current, open);
         assert_eq!(result, open);
     }
@@ -160,8 +219,16 @@ mod tests {
     #[test]
     fn open_world_passes_everything() {
         let map = OpenWorldMap;
-        let current = Position { x: 0, y: 0, plane: 0 };
-        let anywhere = Position { x: 9999, y: 9999, plane: 0 };
+        let current = Position {
+            x: 0,
+            y: 0,
+            plane: 0,
+        };
+        let anywhere = Position {
+            x: 9999,
+            y: 9999,
+            plane: 0,
+        };
         assert_eq!(apply_step(&map, current, anywhere), anywhere);
     }
 }

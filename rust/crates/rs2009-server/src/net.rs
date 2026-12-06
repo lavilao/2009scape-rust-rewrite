@@ -78,7 +78,10 @@ impl Listeners {
 }
 
 /// World list port: read `[255]`, answer the single-world list.
-pub async fn handle_wl_connection(mut stream: TcpStream, world: WorldStateHandle) -> Result<(), NetError> {
+pub async fn handle_wl_connection(
+    mut stream: TcpStream,
+    world: WorldStateHandle,
+) -> Result<(), NetError> {
     let mut buf = [0u8; 1];
     match stream.read_exact(&mut buf).await {
         Ok(_) => {}
@@ -91,7 +94,12 @@ pub async fn handle_wl_connection(mut stream: TcpStream, world: WorldStateHandle
     }
     let (world_id, activity, members, players) = {
         let w = world.read().await;
-        (w.props.world_id, w.props.activity.clone(), w.props.members, w.player_count())
+        (
+            w.props.world_id,
+            w.props.activity.clone(),
+            w.props.members,
+            w.player_count(),
+        )
     };
     let bytes = encode_singleplayer_world_list(world_id, &activity, members, players as u16);
     stream.write_all(&bytes).await?;
@@ -99,7 +107,10 @@ pub async fn handle_wl_connection(mut stream: TcpStream, world: WorldStateHandle
 }
 
 /// Game port: handshake → seed → login block → session loop.
-pub async fn handle_game_connection(mut stream: TcpStream, world: WorldStateHandle) -> Result<(), NetError> {
+pub async fn handle_game_connection(
+    mut stream: TcpStream,
+    world: WorldStateHandle,
+) -> Result<(), NetError> {
     // ---- step 1: handshake [14][name_hash]
     let mut header = [0u8; 2];
     match stream.read_exact(&mut header).await {
@@ -116,7 +127,12 @@ pub async fn handle_game_connection(mut stream: TcpStream, world: WorldStateHand
         HandshakeFrame::WorldListQuery => {
             let (world_id, activity, members, players) = {
                 let w = world.read().await;
-                (w.props.world_id, w.props.activity.clone(), w.props.members, w.player_count())
+                (
+                    w.props.world_id,
+                    w.props.activity.clone(),
+                    w.props.members,
+                    w.player_count(),
+                )
             };
             let bytes =
                 encode_singleplayer_world_list(world_id, &activity, members, players as u16);
@@ -127,7 +143,9 @@ pub async fn handle_game_connection(mut stream: TcpStream, world: WorldStateHand
 
     // ---- step 2: exchange session keys [0][server_seed]
     let server_seed: u64 = rand::thread_rng().gen();
-    stream.write_all(&encode_server_seed_reply(server_seed)).await?;
+    stream
+        .write_all(&encode_server_seed_reply(server_seed))
+        .await?;
 
     // ---- step 3: login block [flag][size][block]
     let mut flag = [0u8; 1];
@@ -145,7 +163,9 @@ pub async fn handle_game_connection(mut stream: TcpStream, world: WorldStateHand
         }
         other => {
             warn!(flag = other, "invalid login flag");
-            stream.write_all(&encode_login_failure(response_code::INVALID_USERNAME)).await?;
+            stream
+                .write_all(&encode_login_failure(response_code::INVALID_USERNAME))
+                .await?;
             return Ok(());
         }
     };
@@ -155,20 +175,26 @@ pub async fn handle_game_connection(mut stream: TcpStream, world: WorldStateHand
         Ok(block) => block,
         Err(err) => {
             warn!(error = %err, "undecodable login block");
-            stream.write_all(&encode_login_failure(response_code::INVALID_USERNAME)).await?;
+            stream
+                .write_all(&encode_login_failure(response_code::INVALID_USERNAME))
+                .await?;
             return Ok(());
         }
     };
     // client must echo our server seed
     if block.server_key != server_seed {
         warn!("server seed mismatch; dropping login");
-        stream.write_all(&encode_login_failure(response_code::LOGIN_SERVER_OFFLINE)).await?;
+        stream
+            .write_all(&encode_login_failure(response_code::LOGIN_SERVER_OFFLINE))
+            .await?;
         return Ok(());
     }
     let attempt = LoginAttempt { block };
     if let Err(err) = attempt.validate() {
         warn!(error = %err, "invalid login attempt");
-        stream.write_all(&encode_login_failure(response_code::INVALID_USERNAME)).await?;
+        stream
+            .write_all(&encode_login_failure(response_code::INVALID_USERNAME))
+            .await?;
         return Ok(());
     }
 
@@ -182,7 +208,10 @@ pub async fn handle_game_connection(mut stream: TcpStream, world: WorldStateHand
         LoginResult::LoggedIn(a) => a.clone(),
         LoginResult::AutoCreated(a) => a.clone(),
         LoginResult::Failed(_) => {
-            let missing = matches!(result, LoginResult::Failed(rs2009_db::accounts::AuthOutcome::NoSuchUser));
+            let missing = matches!(
+                result,
+                LoginResult::Failed(rs2009_db::accounts::AuthOutcome::NoSuchUser)
+            );
             stream
                 .write_all(&encode_login_failure(failure_code_for(missing)))
                 .await?;
@@ -196,7 +225,9 @@ pub async fn handle_game_connection(mut stream: TcpStream, world: WorldStateHand
         rs2009_db::accounts::Rights::Moderator => 1,
         rs2009_db::accounts::Rights::Player => 0,
     };
-    stream.write_all(&encode_login_success(rights_byte, 0)).await?;
+    stream
+        .write_all(&encode_login_success(rights_byte, 0))
+        .await?;
 
     let session = LoginSession {
         username: account.username.clone(),
@@ -210,8 +241,18 @@ pub async fn handle_game_connection(mut stream: TcpStream, world: WorldStateHand
     info!(username = %session.username, "player logged in");
 
     // ---- step 6: initial packets (welcome, skills, run energy), ISAAC-encoded
-    send_frame(&mut stream, &mut encode_cipher, &packets::encode_message(&message)).await?;
-    send_frame(&mut stream, &mut encode_cipher, &packets::encode_run_energy(100)).await?;
+    send_frame(
+        &mut stream,
+        &mut encode_cipher,
+        &packets::encode_message(&message),
+    )
+    .await?;
+    send_frame(
+        &mut stream,
+        &mut encode_cipher,
+        &packets::encode_run_energy(100),
+    )
+    .await?;
     for skill in 0..SKILL_COUNT {
         let (level, xp) = {
             let w = world.read().await;
@@ -219,7 +260,10 @@ pub async fn handle_game_connection(mut stream: TcpStream, world: WorldStateHand
                 .players
                 .get(&session.username)
                 .expect("player just logged in");
-            (player.skills.levels()[skill], player.skills.xp[skill] as i32)
+            (
+                player.skills.levels()[skill],
+                player.skills.xp[skill] as i32,
+            )
         };
         send_frame(
             &mut stream,
@@ -307,8 +351,7 @@ pub async fn send_frame(
 
 /// Convenience used by tests/smoke: decode a whole world-list response buffer.
 pub fn parse_world_list(bytes: &[u8]) -> Result<rs2009_protocol::WorldEntry, NetError> {
-    let (_, entry) = decode_singleplayer_world_list(bytes)
-        .map_err(NetError::from)?;
+    let (_, entry) = decode_singleplayer_world_list(bytes).map_err(NetError::from)?;
     Ok(entry)
 }
 
@@ -350,8 +393,7 @@ mod tests {
 
     #[test]
     fn world_list_parse_helper() {
-        let bytes =
-            encode_singleplayer_world_list(1, "2009Scape Classic.", true, 2);
+        let bytes = encode_singleplayer_world_list(1, "2009Scape Classic.", true, 2);
         let entry = parse_world_list(&bytes).unwrap();
         assert_eq!(entry.players, 2);
     }

@@ -14,21 +14,21 @@ use std::collections::BTreeMap;
 /// Default guide prices seeded like upstream's singleplayer edition.
 pub fn seeded_guide_prices() -> BTreeMap<u16, u32> {
     BTreeMap::from([
-        (1511, 24),           // Logs
-        (436, 55),            // Copper ore
-        (438, 5),             // Tin ore
-        (317, 18),            // Raw shrimps
-        (556, 12),            // Air rune
-        (558, 13),            // Mind rune
-        (995, 1),             // Coins
-        (2138, 30),           // Raw chicken
-        (4151, 1_650_000),    // Abyssal whip
-        (1163, 24_640),       // Rune full helm
-        (1165, 18_720),       // Mithril full helm
-        (841, 26),            // Shortbow
-        (882, 2),             // Bronze arrow
-        (1351, 16),           // Bronze axe
-        (1265, 2),            // Bronze pickaxe
+        (1511, 24),        // Logs
+        (436, 55),         // Copper ore
+        (438, 5),          // Tin ore
+        (317, 18),         // Raw shrimps
+        (556, 12),         // Air rune
+        (558, 13),         // Mind rune
+        (995, 1),          // Coins
+        (2138, 30),        // Raw chicken
+        (4151, 1_650_000), // Abyssal whip
+        (1163, 24_640),    // Rune full helm
+        (1165, 18_720),    // Mithril full helm
+        (841, 26),         // Shortbow
+        (882, 2),          // Bronze arrow
+        (1351, 16),        // Bronze axe
+        (1265, 2),         // Bronze pickaxe
     ])
 }
 
@@ -82,7 +82,10 @@ impl ItemBook {
             GeSide::Buy => &mut self.buys,
             GeSide::Sell => &mut self.sells,
         };
-        let pos = book.iter().position(|o| worse_than(o, &order)).unwrap_or(book.len());
+        let pos = book
+            .iter()
+            .position(|o| worse_than(o, &order))
+            .unwrap_or(book.len());
         book.insert(pos, order);
     }
 
@@ -170,7 +173,13 @@ impl GrandExchange {
         unit_price: u32,
         autostock: bool,
     ) -> Vec<Trade> {
-        let mut order = Order { offer_id: 0, uid, amount, filled: 0, unit_price };
+        let mut order = Order {
+            offer_id: 0,
+            uid,
+            amount,
+            filled: 0,
+            unit_price,
+        };
         let mut trades = self.book(item_id).match_against(side, &order);
         for trade in &mut trades {
             trade.item_id = item_id;
@@ -272,11 +281,23 @@ mod tests {
         let mut ge = GrandExchange::new(0);
         ge.books.entry(1511u16).or_default().insert(
             GeSide::Sell,
-            Order { offer_id: 1, uid: 10, amount: 10, filled: 0, unit_price: 30 },
+            Order {
+                offer_id: 1,
+                uid: 10,
+                amount: 10,
+                filled: 0,
+                unit_price: 30,
+            },
         );
         ge.books.entry(1511u16).or_default().insert(
             GeSide::Sell,
-            Order { offer_id: 2, uid: 11, amount: 10, filled: 0, unit_price: 24 },
+            Order {
+                offer_id: 2,
+                uid: 11,
+                amount: 10,
+                filled: 0,
+                unit_price: 24,
+            },
         );
         let trades = ge.place_order(1, 1511, GeSide::Buy, 5, 30, false);
         assert_eq!(trades.len(), 1);
@@ -304,16 +325,31 @@ mod tests {
         let mut ge = GrandExchange::new(0);
         ge.books.entry(436u16).or_default().insert(
             GeSide::Sell,
-            Order { offer_id: 1, uid: 10, amount: 2, filled: 0, unit_price: 55 },
+            Order {
+                offer_id: 1,
+                uid: 10,
+                amount: 2,
+                filled: 0,
+                unit_price: 55,
+            },
         );
         ge.books.entry(436u16).or_default().insert(
             GeSide::Sell,
-            Order { offer_id: 2, uid: 11, amount: 2, filled: 0, unit_price: 55 },
+            Order {
+                offer_id: 2,
+                uid: 11,
+                amount: 2,
+                filled: 0,
+                unit_price: 55,
+            },
         );
         let trades = ge.place_order(1, 436, GeSide::Buy, 3, 55, false);
         // one trade per maker: uid 10 fills 2, uid 11 fills 1
         assert_eq!(trades.len(), 2);
-        assert_eq!(trades[0].seller_uid, 10, "earlier order first at same price");
+        assert_eq!(
+            trades[0].seller_uid, 10,
+            "earlier order first at same price"
+        );
         assert_eq!(trades[0].amount, 2, "only the first maker's stock");
         assert_eq!(trades[1].seller_uid, 11);
         assert_eq!(trades[1].amount, 1);
@@ -333,7 +369,11 @@ mod tests {
         assert_eq!(trades[0].unit_price, 24, "guide price");
         assert_eq!(trades[0].amount, 4);
         // nothing left on the book
-        assert!(ge.books.get(&1511).map(|b| b.buys.is_empty()).unwrap_or(true));
+        assert!(ge
+            .books
+            .get(&1511)
+            .map(|b| b.buys.is_empty())
+            .unwrap_or(true));
     }
 
     #[test]
@@ -351,7 +391,10 @@ mod tests {
         let trades = ge.place_order(1, 4151, GeSide::Sell, 1, 1_600_000, true);
         assert_eq!(trades.len(), 1);
         assert_eq!(trades[0].buyer_uid, 777);
-        assert_eq!(trades[0].unit_price, 1_650_000, "guide price paid to seller");
+        assert_eq!(
+            trades[0].unit_price, 1_650_000,
+            "guide price paid to seller"
+        );
     }
 
     #[test]
@@ -359,7 +402,13 @@ mod tests {
         let mut ge = GrandExchange::new(0);
         ge.books.entry(556u16).or_default().insert(
             GeSide::Buy,
-            Order { offer_id: 42, uid: 5, amount: 100, filled: 0, unit_price: 12 },
+            Order {
+                offer_id: 42,
+                uid: 5,
+                amount: 100,
+                filled: 0,
+                unit_price: 12,
+            },
         );
         assert!(ge.cancel(556, 42));
         assert!(!ge.cancel(556, 42));

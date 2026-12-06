@@ -27,7 +27,11 @@ async fn boot_server() -> ServerGuard {
     let db = Db::open_in_memory().expect("open db");
     let (tx, rx) = watch::channel(false);
     let handle = tokio::spawn(run_with_listeners(listeners, WorldProps::default(), db, rx));
-    ServerGuard { shutdown_tx: tx, handle, ports }
+    ServerGuard {
+        shutdown_tx: tx,
+        handle,
+        ports,
+    }
 }
 
 #[tokio::test]
@@ -61,7 +65,10 @@ async fn login_flow_auto_creates_and_welcomes() {
         .expect("login flow");
     // noauth_default_admin promotes the first player to admin (rights=2)
     assert_eq!(summary.rights, 2);
-    assert!(summary.welcome_message.contains("itester"), "welcome names the player");
+    assert!(
+        summary.welcome_message.contains("itester"),
+        "welcome names the player"
+    );
     assert_eq!(summary.run_energy, 100);
     assert!(summary.skills_seen >= 24, "all 24 skill packets arrive");
 }

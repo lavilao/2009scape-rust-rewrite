@@ -209,7 +209,11 @@ mod tests {
 
     #[test]
     fn tile_coord_export_import() {
-        let t = TileCoord { x: 2524, y: 5002, plane: 0 };
+        let t = TileCoord {
+            x: 2524,
+            y: 5002,
+            plane: 0,
+        };
         assert_eq!(t.to_string_parts(), "2524,5002,0");
     }
 }

@@ -342,12 +342,7 @@ mod tests {
         let s = block.session_seed();
         assert_eq!(
             [(s >> 32) as u32, s as u32, (s >> 32) as u32, s as u32],
-            [
-                ((s ^ 0) >> 32) as u32,
-                s as u32,
-                (s >> 32) as u32,
-                s as u32
-            ]
+            [((s ^ 0) >> 32) as u32, s as u32, (s >> 32) as u32, s as u32]
         );
     }
 

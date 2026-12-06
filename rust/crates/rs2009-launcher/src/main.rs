@@ -92,8 +92,7 @@ enum Commands {
 async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
@@ -126,7 +125,10 @@ async fn dispatch(cli: Cli) -> Result<(), LauncherError> {
             let (_, props) = load_configs(&cli.game_dir)?;
             let db = open_db(&cli.game_dir, &props)?;
             init_store(&cli.game_dir, &props, &db)?;
-            println!("Initialized singleplayer data store (SQLite: {}).", db.path().display());
+            println!(
+                "Initialized singleplayer data store (SQLite: {}).",
+                db.path().display()
+            );
             Ok(())
         }
         Commands::ResetDb { yes } => {
@@ -155,7 +157,10 @@ async fn dispatch(cli: Cli) -> Result<(), LauncherError> {
             let (_, props) = load_configs(&cli.game_dir)?;
             let db = open_db(&cli.game_dir, &props)?;
             grant_admin(&db, &username)?;
-            println!("Granted Administrator rights (rights=2) to '{}'.", username.trim());
+            println!(
+                "Granted Administrator rights (rights=2) to '{}'.",
+                username.trim()
+            );
             Ok(())
         }
         Commands::SyncCache => {
@@ -164,9 +169,18 @@ async fn dispatch(cli: Cli) -> Result<(), LauncherError> {
             println!("Cache synced to ~/.runite_rs/runescape.");
             Ok(())
         }
-        Commands::Run { skip_java_check, allow_spaces_in_path, java_cmd } => {
-            run_singleplayer(&cli.game_dir, skip_java_check, allow_spaces_in_path, &java_cmd)
-                .await
+        Commands::Run {
+            skip_java_check,
+            allow_spaces_in_path,
+            java_cmd,
+        } => {
+            run_singleplayer(
+                &cli.game_dir,
+                skip_java_check,
+                allow_spaces_in_path,
+                &java_cmd,
+            )
+            .await
         }
     }
 }
@@ -289,7 +303,9 @@ fn sync_cache(game_dir: &Path, props: &WorldProps) -> Result<(), LauncherError> 
         let dest = target.join(entry.file_name());
         let needs_copy = match (fs::metadata(entry.path()), fs::metadata(&dest)) {
             (Ok(src), Ok(dst)) => {
-                src.modified().ok().zip(dst.modified().ok())
+                src.modified()
+                    .ok()
+                    .zip(dst.modified().ok())
                     .map(|(s, d)| s > d)
                     .unwrap_or(true)
                     || src.len() != dst.len()
@@ -352,7 +368,13 @@ async fn run_singleplayer(
         info!("Launching client.jar against the Rust server");
         let mut child = Command::new(java_cmd)
             .current_dir(game_dir)
-            .args(["-Xmx1G", "-Xms1G", "-Dsun.java2d.opengl=true", "-jar", "client.jar"])
+            .args([
+                "-Xmx1G",
+                "-Xms1G",
+                "-Dsun.java2d.opengl=true",
+                "-jar",
+                "client.jar",
+            ])
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit())
             .spawn()?;
@@ -422,7 +444,8 @@ mod tests {
     #[test]
     fn init_db_and_grant_admin_flow() {
         let dir = std::env::temp_dir().join(format!("rs2009launcher3-{}", std::process::id()));
-        let (_, props) = load_configs(&dir).unwrap_or((ClientConfig::default(), WorldProps::default()));
+        let (_, props) =
+            load_configs(&dir).unwrap_or((ClientConfig::default(), WorldProps::default()));
         let props = WorldProps::default();
         fs::create_dir_all(&dir).unwrap();
         let db = open_db(&dir, &props).unwrap();
@@ -446,7 +469,9 @@ mod tests {
         // second sync must not fail
         sync_cache(&dir, &props).unwrap();
         // destination exists
-        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap();
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap();
         assert!(PathBuf::from(&home)
             .join(".runite_rs/runescape/main_file_cache.dat2")
             .exists());

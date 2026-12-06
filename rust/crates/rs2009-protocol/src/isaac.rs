@@ -56,7 +56,12 @@ impl IsaacCipher {
             (session_seed >> 32) as u32,
             session_seed as u32,
         ];
-        Self::new([a.wrapping_add(50), b.wrapping_add(50), c.wrapping_add(50), d.wrapping_add(50)])
+        Self::new([
+            a.wrapping_add(50),
+            b.wrapping_add(50),
+            c.wrapping_add(50),
+            d.wrapping_add(50),
+        ])
     }
 
     pub fn next_u32(&mut self) -> u32 {
@@ -129,14 +134,30 @@ impl IsaacCipher {
 }
 
 fn mix(s: &mut [u32; 8]) {
-    s[0] ^= s[1] << 11; s[3] = s[3].wrapping_add(s[0]); s[1] = s[1].wrapping_add(s[2]);
-    s[1] ^= s[2] >> 2;  s[4] = s[4].wrapping_add(s[1]); s[2] = s[2].wrapping_add(s[3]);
-    s[2] ^= s[3] << 8;  s[5] = s[5].wrapping_add(s[2]); s[3] = s[3].wrapping_add(s[4]);
-    s[3] ^= s[4] >> 16; s[6] = s[6].wrapping_add(s[3]); s[4] = s[4].wrapping_add(s[5]);
-    s[4] ^= s[5] << 10; s[7] = s[7].wrapping_add(s[4]); s[5] = s[5].wrapping_add(s[6]);
-    s[5] ^= s[6] >> 4;  s[0] = s[0].wrapping_add(s[5]); s[6] = s[6].wrapping_add(s[7]);
-    s[6] ^= s[7] << 8;  s[1] = s[1].wrapping_add(s[6]); s[7] = s[7].wrapping_add(s[0]);
-    s[7] ^= s[0] >> 9;  s[2] = s[2].wrapping_add(s[7]); s[0] = s[0].wrapping_add(s[1]);
+    s[0] ^= s[1] << 11;
+    s[3] = s[3].wrapping_add(s[0]);
+    s[1] = s[1].wrapping_add(s[2]);
+    s[1] ^= s[2] >> 2;
+    s[4] = s[4].wrapping_add(s[1]);
+    s[2] = s[2].wrapping_add(s[3]);
+    s[2] ^= s[3] << 8;
+    s[5] = s[5].wrapping_add(s[2]);
+    s[3] = s[3].wrapping_add(s[4]);
+    s[3] ^= s[4] >> 16;
+    s[6] = s[6].wrapping_add(s[3]);
+    s[4] = s[4].wrapping_add(s[5]);
+    s[4] ^= s[5] << 10;
+    s[7] = s[7].wrapping_add(s[4]);
+    s[5] = s[5].wrapping_add(s[6]);
+    s[5] ^= s[6] >> 4;
+    s[0] = s[0].wrapping_add(s[5]);
+    s[6] = s[6].wrapping_add(s[7]);
+    s[6] ^= s[7] << 8;
+    s[1] = s[1].wrapping_add(s[6]);
+    s[7] = s[7].wrapping_add(s[0]);
+    s[7] ^= s[0] >> 9;
+    s[2] = s[2].wrapping_add(s[7]);
+    s[0] = s[0].wrapping_add(s[1]);
 }
 
 #[cfg(test)]

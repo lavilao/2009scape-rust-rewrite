@@ -35,8 +35,7 @@ struct Cli {
 async fn main() {
     tracing_subscriber::fmt()
         .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "info".into()),
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
         )
         .init();
 
@@ -47,14 +46,29 @@ async fn main() {
         cli.host.clone()
     };
 
-    match smoke(&host, cli.game_port, cli.wl_port, cli.js5_port, &cli.username, &cli.password).await {
+    match smoke(
+        &host,
+        cli.game_port,
+        cli.wl_port,
+        cli.js5_port,
+        &cli.username,
+        &cli.password,
+    )
+    .await
+    {
         Ok(summary) => {
             println!("JS5 responses ok: {}", summary.js5_files_ok);
             println!(
                 "World: id={} activity='{}' address='{}' players={}",
-                summary.world.id, summary.world.activity, summary.world.address, summary.world.players
+                summary.world.id,
+                summary.world.activity,
+                summary.world.address,
+                summary.world.players
             );
-            println!("Login: rights={} flagged={}", summary.login_rights, summary.login_flagged);
+            println!(
+                "Login: rights={} flagged={}",
+                summary.login_rights, summary.login_flagged
+            );
             println!("Welcome: '{}'", summary.welcome_message);
             println!("Run energy: {}", summary.run_energy);
             println!("Skill packets: {}", summary.skills_seen);

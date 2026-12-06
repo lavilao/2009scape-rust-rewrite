@@ -96,10 +96,11 @@ pub fn seed(conn: &rusqlite::Connection) -> Result<(), DbError> {
     )?;
 
     // 2009Scape admin account (rights = 2), only when the table is fresh
-    let exists: i64 =
-        conn.query_row("SELECT COUNT(*) FROM members WHERE username = '2009Scape'", [], |r| {
-            r.get(0)
-        })?;
+    let exists: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM members WHERE username = '2009Scape'",
+        [],
+        |r| r.get(0),
+    )?;
     if exists == 0 {
         let hash = hash_password("2009scape")?;
         conn.execute(
@@ -142,9 +143,11 @@ mod tests {
             .unwrap();
         assert_eq!(rights, 2);
         let (country, revision): (i64, i64) = conn
-            .query_row("SELECT country, revision FROM worlds WHERE id = 1", [], |r| {
-                Ok((r.get(0)?, r.get(1)?))
-            })
+            .query_row(
+                "SELECT country, revision FROM worlds WHERE id = 1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .unwrap();
         assert_eq!(country, 22);
         assert_eq!(revision, 530);
@@ -156,11 +159,16 @@ mod tests {
         conn.execute_batch(SCHEMA_SQL).unwrap();
         seed(&conn).unwrap();
         let hash: String = conn
-            .query_row("SELECT password FROM members WHERE username = '2009Scape'", [], |r| {
-                r.get(0)
-            })
+            .query_row(
+                "SELECT password FROM members WHERE username = '2009Scape'",
+                [],
+                |r| r.get(0),
+            )
             .unwrap();
-        assert!(hash.starts_with("$2a$12$"), "bcrypt prefix expected, got {hash}");
+        assert!(
+            hash.starts_with("$2a$12$"),
+            "bcrypt prefix expected, got {hash}"
+        );
         assert!(bcrypt::verify("2009scape", &hash).unwrap());
     }
 }

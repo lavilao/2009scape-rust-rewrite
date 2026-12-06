@@ -61,9 +61,7 @@ pub fn encode_singleplayer_world_list(
 }
 
 /// Decodes a single-world world-list response (client-side verification).
-pub fn decode_singleplayer_world_list(
-    bytes: &[u8],
-) -> Result<(u8, WorldEntry), ProtocolError> {
+pub fn decode_singleplayer_world_list(bytes: &[u8]) -> Result<(u8, WorldEntry), ProtocolError> {
     let mut r = PacketReader::new(bytes);
     let status = r.read_u8()?;
     let _len = r.read_u16()? as usize;

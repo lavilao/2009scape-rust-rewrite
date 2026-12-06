@@ -1,8 +1,8 @@
 //! Player model — the live in-memory counterpart of `rs2009_db::PlayerSave`.
 
 use crate::skills::SkillSet;
-use rs2009_db::saves::{Appearance, ItemStack, PlayerSave, Position};
 use rs2009_db::accounts::{IronManMode, Rights};
+use rs2009_db::saves::{Appearance, ItemStack, PlayerSave, Position};
 
 /// A logged-in player.
 #[derive(Debug, Clone)]
@@ -98,7 +98,11 @@ mod tests {
     #[test]
     fn round_trips_through_save() {
         let mut s = save();
-        s.position = Position { x: 3000, y: 3000, plane: 2 };
+        s.position = Position {
+            x: 3000,
+            y: 3000,
+            plane: 2,
+        };
         s.run_energy = 55;
         let p = Player::from_save(1, "tester", Rights::Player, IronManMode::None, &s, 0);
         assert_eq!(p.position.plane, 2);

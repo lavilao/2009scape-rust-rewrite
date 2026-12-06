@@ -18,9 +18,7 @@
 use rs2009_protocol::buffer::PacketReader;
 use rs2009_protocol::isaac::IsaacCipher;
 use rs2009_protocol::js5::{decode_js5_request, Js5Request, JS5_CHUNK_SIZE};
-use rs2009_protocol::login::{
-    LoginBlock, LoginBlockBuilder, HandshakeFrame,
-};
+use rs2009_protocol::login::{HandshakeFrame, LoginBlock, LoginBlockBuilder};
 use rs2009_protocol::packets;
 use rs2009_protocol::{
     decode_handshake, decode_singleplayer_world_list, WorldEntry, CLIENT_REVISION,
@@ -60,11 +58,7 @@ pub struct SmokeSummary {
 
 /// JS5 flow: handshake, then request `count` files (index/file pairs from
 /// the reference table area). Returns the number of well-framed responses.
-pub async fn run_js5_flow(
-    host: &str,
-    js5_port: u16,
-    count: usize,
-) -> Result<usize, ClientError> {
+pub async fn run_js5_flow(host: &str, js5_port: u16, count: usize) -> Result<usize, ClientError> {
     let mut stream = TcpStream::connect((host, js5_port)).await?;
     // handshake [15][revision u32]
     let mut handshake = vec![15u8];
@@ -73,13 +67,20 @@ pub async fn run_js5_flow(
     let mut status = [0u8; 1];
     stream.read_exact(&mut status).await?;
     if status[0] != 0 {
-        return Err(ClientError::BadJs5(format!("handshake status {}", status[0])));
+        return Err(ClientError::BadJs5(format!(
+            "handshake status {}",
+            status[0]
+        )));
     }
 
     let mut ok = 0;
     for i in 0..count {
         // request index (i % 4), file i
-        let request = Js5Request { priority: 1, index: (i % 4) as u8, file: i as u16 };
+        let request = Js5Request {
+            priority: 1,
+            index: (i % 4) as u8,
+            file: i as u16,
+        };
         let raw = {
             let f = request.file.to_be_bytes();
             [request.priority, request.index, f[0], f[1]]
@@ -323,11 +324,7 @@ pub fn handshake_frame_is_js5(bytes: &[u8]) -> Result<bool, ClientError> {
 
 /// Verifies a decoded login block against a builder (test helper used by
 /// the integration flow).
-pub fn block_matches(
-    block: &LoginBlock,
-    username: &str,
-    password: &str,
-) -> bool {
+pub fn block_matches(block: &LoginBlock, username: &str, password: &str) -> bool {
     block.username == username && block.password == password
 }
 

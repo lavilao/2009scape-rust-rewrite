@@ -10,10 +10,8 @@
 //!    `session_seed = server_seed ^ client_key`.
 
 use rs2009_protocol::isaac::IsaacCipher;
-use rs2009_protocol::login::{
-    response_code, LoginBlock, LOGIN_CRC_COUNT,
-};
-use rs2009_protocol::{ProtocolError};
+use rs2009_protocol::login::{response_code, LoginBlock, LOGIN_CRC_COUNT};
+use rs2009_protocol::ProtocolError;
 
 /// The server's view of a completed login session.
 #[derive(Debug, Clone)]
@@ -101,7 +99,9 @@ mod tests {
         let mut builder = LoginBlockBuilder::new(username, password, SERVER_SEED);
         builder.client_key = 0x0102_0304_0506_0708;
         let bytes = builder.encode();
-        LoginAttempt { block: LoginBlock::decode(&bytes).unwrap() }
+        LoginAttempt {
+            block: LoginBlock::decode(&bytes).unwrap(),
+        }
     }
 
     #[test]

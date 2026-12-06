@@ -17,7 +17,10 @@ pub struct PacketWriter {
 
 impl PacketWriter {
     pub fn new() -> Self {
-        Self { buf: Vec::new(), bit_pos: None }
+        Self {
+            buf: Vec::new(),
+            bit_pos: None,
+        }
     }
 
     pub fn len(&self) -> usize {
@@ -54,7 +57,8 @@ impl PacketWriter {
 
     pub fn write_u24(&mut self, value: u32) {
         let v = value & 0x00FF_FFFF;
-        self.buf.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
+        self.buf
+            .extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8]);
     }
 
     pub fn write_u32(&mut self, value: u32) {
@@ -81,7 +85,8 @@ impl PacketWriter {
 
     pub fn write_u24_le(&mut self, value: u32) {
         let v = value & 0x00FF_FFFF;
-        self.buf.extend_from_slice(&[v as u8, (v >> 8) as u8, (v >> 16) as u8]);
+        self.buf
+            .extend_from_slice(&[v as u8, (v >> 8) as u8, (v >> 16) as u8]);
     }
 
     pub fn write_u32_le(&mut self, value: u32) {
@@ -173,7 +178,9 @@ impl PacketWriter {
 
     /// Writes `num_bits` (1..=32) of `value` at the current bit position.
     pub fn write_bits(&mut self, value: u32, num_bits: u8) {
-        let pos = self.bit_pos.expect("call start_bit_access before write_bits");
+        let pos = self
+            .bit_pos
+            .expect("call start_bit_access before write_bits");
         debug_assert!((1..=32).contains(&num_bits));
         let byte_count = ((pos + num_bits as usize) + 7) / 8;
         while self.buf.len() < byte_count {
@@ -196,7 +203,10 @@ impl PacketWriter {
 
     /// Ends bit mode, aligning to the next byte boundary.
     pub fn finish_bit_access(&mut self) {
-        let pos = self.bit_pos.take().expect("finish_bit_access without start");
+        let pos = self
+            .bit_pos
+            .take()
+            .expect("finish_bit_access without start");
         let byte_len = (pos + 7) / 8;
         self.buf.truncate(byte_len);
     }
@@ -220,7 +230,11 @@ pub struct PacketReader<'a> {
 
 impl<'a> PacketReader<'a> {
     pub fn new(buf: &'a [u8]) -> Self {
-        Self { buf, pos: 0, bit_pos: None }
+        Self {
+            buf,
+            pos: 0,
+            bit_pos: None,
+        }
     }
 
     pub fn remaining(&self) -> usize {
@@ -233,7 +247,10 @@ impl<'a> PacketReader<'a> {
 
     fn take(&mut self, n: usize) -> Result<&'a [u8], ProtocolError> {
         if self.remaining() < n {
-            return Err(ProtocolError::BufferUnderflow { needed: n, available: self.remaining() });
+            return Err(ProtocolError::BufferUnderflow {
+                needed: n,
+                available: self.remaining(),
+            });
         }
         let slice = &self.buf[self.pos..self.pos + n];
         self.pos += n;
@@ -277,7 +294,9 @@ impl<'a> PacketReader<'a> {
 
     pub fn read_u64(&mut self) -> Result<u64, ProtocolError> {
         let b = self.take(8)?;
-        Ok(u64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]))
+        Ok(u64::from_be_bytes([
+            b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7],
+        ]))
     }
 
     pub fn read_u16_le(&mut self) -> Result<u16, ProtocolError> {
@@ -366,7 +385,9 @@ impl<'a> PacketReader<'a> {
             self.pos += 1;
         }
         if self.pos >= self.buf.len() {
-            return Err(ProtocolError::InvalidPayload("unterminated jagstr10".into()));
+            return Err(ProtocolError::InvalidPayload(
+                "unterminated jagstr10".into(),
+            ));
         }
         let s = String::from_utf8_lossy(&self.buf[start..self.pos]).into_owned();
         self.pos += 1;
@@ -381,9 +402,9 @@ impl<'a> PacketReader<'a> {
 
     /// Reads `num_bits` (1..=32) at the current bit position.
     pub fn read_bits(&mut self, num_bits: u8) -> Result<u32, ProtocolError> {
-        let pos = self
-            .bit_pos
-            .ok_or_else(|| ProtocolError::InvalidPayload("read_bits without start_bit_access".into()))?;
+        let pos = self.bit_pos.ok_or_else(|| {
+            ProtocolError::InvalidPayload("read_bits without start_bit_access".into())
+        })?;
         debug_assert!((1..=32).contains(&num_bits));
         let end = pos + num_bits as usize;
         if end > self.buf.len() * 8 {

@@ -27,16 +27,96 @@ pub struct NpcSpawn {
 /// classic 317-era ids that the singleplayer edition reuses.
 pub fn lumbridge_npc_spawns() -> Vec<NpcSpawn> {
     vec![
-        NpcSpawn { npc_id: 0, position: Position { x: 3225, y: 3244, plane: 0 }, wander_radius: 3 }, // Hans
-        NpcSpawn { npc_id: 1, position: Position { x: 3218, y: 3242, plane: 0 }, wander_radius: 4 }, // Man
-        NpcSpawn { npc_id: 2, position: Position { x: 3235, y: 3237, plane: 0 }, wander_radius: 4 }, // Man (Lumbridge east)
-        NpcSpawn { npc_id: 3, position: Position { x: 3222, y: 3225, plane: 0 }, wander_radius: 5 }, // Woman
-        NpcSpawn { npc_id: 4, position: Position { x: 3223, y: 3229, plane: 0 }, wander_radius: 4 }, // Woman
-        NpcSpawn { npc_id: 5, position: Position { x: 3231, y: 3206, plane: 0 }, wander_radius: 5 }, // Sheep
-        NpcSpawn { npc_id: 6, position: Position { x: 3238, y: 3209, plane: 0 }, wander_radius: 6 }, // Sheep
-        NpcSpawn { npc_id: 7, position: Position { x: 3204, y: 3232, plane: 0 }, wander_radius: 4 }, // Farmer
-        NpcSpawn { npc_id: 8, position: Position { x: 3212, y: 3252, plane: 0 }, wander_radius: 3 }, // Cook (castle kitchen area)
-        NpcSpawn { npc_id: 9, position: Position { x: 3221, y: 3232, plane: 0 }, wander_radius: 3 }, // Guard
+        NpcSpawn {
+            npc_id: 0,
+            position: Position {
+                x: 3225,
+                y: 3244,
+                plane: 0,
+            },
+            wander_radius: 3,
+        }, // Hans
+        NpcSpawn {
+            npc_id: 1,
+            position: Position {
+                x: 3218,
+                y: 3242,
+                plane: 0,
+            },
+            wander_radius: 4,
+        }, // Man
+        NpcSpawn {
+            npc_id: 2,
+            position: Position {
+                x: 3235,
+                y: 3237,
+                plane: 0,
+            },
+            wander_radius: 4,
+        }, // Man (Lumbridge east)
+        NpcSpawn {
+            npc_id: 3,
+            position: Position {
+                x: 3222,
+                y: 3225,
+                plane: 0,
+            },
+            wander_radius: 5,
+        }, // Woman
+        NpcSpawn {
+            npc_id: 4,
+            position: Position {
+                x: 3223,
+                y: 3229,
+                plane: 0,
+            },
+            wander_radius: 4,
+        }, // Woman
+        NpcSpawn {
+            npc_id: 5,
+            position: Position {
+                x: 3231,
+                y: 3206,
+                plane: 0,
+            },
+            wander_radius: 5,
+        }, // Sheep
+        NpcSpawn {
+            npc_id: 6,
+            position: Position {
+                x: 3238,
+                y: 3209,
+                plane: 0,
+            },
+            wander_radius: 6,
+        }, // Sheep
+        NpcSpawn {
+            npc_id: 7,
+            position: Position {
+                x: 3204,
+                y: 3232,
+                plane: 0,
+            },
+            wander_radius: 4,
+        }, // Farmer
+        NpcSpawn {
+            npc_id: 8,
+            position: Position {
+                x: 3212,
+                y: 3252,
+                plane: 0,
+            },
+            wander_radius: 3,
+        }, // Cook (castle kitchen area)
+        NpcSpawn {
+            npc_id: 9,
+            position: Position {
+                x: 3221,
+                y: 3232,
+                plane: 0,
+            },
+            wander_radius: 3,
+        }, // Guard
     ]
 }
 
@@ -54,8 +134,19 @@ pub struct WorldState {
 impl WorldState {
     pub fn new(props: WorldProps, db: Db) -> Self {
         let ge = GrandExchange::new(0);
-        let npcs = if props.enable_bots { lumbridge_npc_spawns() } else { Vec::new() };
-        Self { props, db, tick_count: 0, players: HashMap::new(), npcs, ge }
+        let npcs = if props.enable_bots {
+            lumbridge_npc_spawns()
+        } else {
+            Vec::new()
+        };
+        Self {
+            props,
+            db,
+            tick_count: 0,
+            players: HashMap::new(),
+            npcs,
+            ge,
+        }
     }
 
     // ---- ticking -----------------------------------------------------------
@@ -90,14 +181,12 @@ impl WorldState {
             LoginResult::AutoCreated(a) => a.clone(),
             LoginResult::Failed(_) => unreachable!(),
         };
-        rs2009_db::accounts::touch_last_login(&self.db, account.uid)
-            .map_err(ServerError::Db)?;
-        let save = match rs2009_db::saves::load_save(&self.db, account.uid)
-            .map_err(ServerError::Db)?
-        {
-            Some(save) => save,
-            None => rs2009_db::saves::PlayerSave::default(),
-        };
+        rs2009_db::accounts::touch_last_login(&self.db, account.uid).map_err(ServerError::Db)?;
+        let save =
+            match rs2009_db::saves::load_save(&self.db, account.uid).map_err(ServerError::Db)? {
+                Some(save) => save,
+                None => rs2009_db::saves::PlayerSave::default(),
+            };
         // Singleplayer convenience: noauth_default_admin promotes the first player.
         let rights = match account.rights {
             Rights::Admin => Rights::Admin,
@@ -139,8 +228,7 @@ impl WorldState {
             return Ok(());
         };
         let save = player.to_save();
-        rs2009_db::saves::store_save(&self.db, player.uid, &save)
-            .map_err(ServerError::Db)?;
+        rs2009_db::saves::store_save(&self.db, player.uid, &save).map_err(ServerError::Db)?;
         Ok(())
     }
 
@@ -148,8 +236,7 @@ impl WorldState {
     pub fn save_all(&self) -> Result<(), ServerError> {
         for player in self.players.values() {
             let save = player.to_save();
-            rs2009_db::saves::store_save(&self.db, player.uid, &save)
-                .map_err(ServerError::Db)?;
+            rs2009_db::saves::store_save(&self.db, player.uid, &save).map_err(ServerError::Db)?;
         }
         Ok(())
     }
@@ -178,7 +265,11 @@ impl WorldState {
         skill: usize,
         base_xp: f64,
     ) -> Option<SkillGain> {
-        let rate = if self.props.xp_rates_enabled { self.props.default_xp_rate } else { 1.0 };
+        let rate = if self.props.xp_rates_enabled {
+            self.props.default_xp_rate
+        } else {
+            1.0
+        };
         let player = self.players.get_mut(username)?;
         Some(player.skills.add_xp(skill, base_xp, rate))
     }
@@ -195,7 +286,9 @@ impl WorldState {
         unit_price: u32,
     ) -> Option<Vec<crate::ge::Trade>> {
         let uid = self.players.get(username)?.uid;
-        let trades = self.ge.place_order(uid, item_id, side, amount, unit_price, true);
+        let trades = self
+            .ge
+            .place_order(uid, item_id, side, amount, unit_price, true);
         // Persist the order as a completed offer row (simplest honest model:
         // trades execute instantly against book/autostock).
         for trade in &trades {
@@ -219,7 +312,11 @@ impl WorldState {
     // ---- persistence helpers ---------------------------------------------------
 
     /// Registers this world in the db `worlds` table (upstream row shape).
-    pub fn register_world_row(&self, world_id: u16, players: u32) -> Result<(), rs2009_db::DbError> {
+    pub fn register_world_row(
+        &self,
+        world_id: u16,
+        players: u32,
+    ) -> Result<(), rs2009_db::DbError> {
         rs2009_db::worlds::register_world(
             &self.db,
             &rs2009_db::WorldRegistration {
@@ -311,7 +408,9 @@ mod tests {
     fn ge_order_via_world() {
         let mut world = test_world();
         world.login_player("trader", "pw").unwrap();
-        let trades = world.ge_place_order("trader", 1511, GeSide::Buy, 3, 24).unwrap();
+        let trades = world
+            .ge_place_order("trader", 1511, GeSide::Buy, 3, 24)
+            .unwrap();
         assert_eq!(trades.len(), 1, "autostock fills at guide price");
         assert_eq!(trades[0].amount, 3);
     }

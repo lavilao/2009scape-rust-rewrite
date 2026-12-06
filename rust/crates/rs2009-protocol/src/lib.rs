@@ -25,9 +25,7 @@ pub mod worldlist;
 pub use buffer::{PacketReader, PacketWriter};
 pub use isaac::IsaacCipher;
 pub use js5::{decode_js5_request, encode_js5_response, Js5Request};
-pub use login::{
-    decode_handshake, LoginBlock, LoginBlockBuilder, HandshakeFrame,
-};
+pub use login::{decode_handshake, HandshakeFrame, LoginBlock, LoginBlockBuilder};
 pub use worldlist::{decode_singleplayer_world_list, encode_singleplayer_world_list, WorldEntry};
 
 use thiserror::Error;
@@ -73,6 +71,9 @@ mod tests {
         let mut w = PacketWriter::new();
         w.write_u8(OPCODE_LOGIN_HANDSHAKE);
         w.write_u8(0x6b); // name hash of "test"
-        assert_eq!(decode_handshake(w.as_bytes()).unwrap(), HandshakeFrame::LoginChallenge);
+        assert_eq!(
+            decode_handshake(w.as_bytes()).unwrap(),
+            HandshakeFrame::LoginChallenge
+        );
     }
 }

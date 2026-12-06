@@ -108,7 +108,12 @@ pub struct SkillGain {
 
 impl SkillGain {
     fn none(skill: usize) -> Self {
-        Self { skill, xp_gained: 0, level_up: false, new_level: 0 }
+        Self {
+            skill,
+            xp_gained: 0,
+            level_up: false,
+            new_level: 0,
+        }
     }
 }
 

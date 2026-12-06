@@ -53,7 +53,14 @@ pub fn insert_offer(
         conn.execute(
             "INSERT INTO ge_offers (UID, item_id, side, amount, unit_price, filled, state)
              VALUES (?1, ?2, ?3, ?4, ?5, 0, ?6)",
-            rusqlite::params![uid, item_id, side as i64, amount, unit_price, GeOfferState::Pending as i64],
+            rusqlite::params![
+                uid,
+                item_id,
+                side as i64,
+                amount,
+                unit_price,
+                GeOfferState::Pending as i64
+            ],
         )?;
         Ok(conn.last_insert_rowid())
     })?;
@@ -102,7 +109,11 @@ pub fn open_offers_for_item(db: &Db, item_id: u16, side: GeSide) -> Result<Vec<G
                         id: r.get(0)?,
                         uid: r.get(1)?,
                         item_id: r.get::<_, i64>(2)? as u16,
-                        side: if r.get::<_, i64>(3)? == 0 { GeSide::Buy } else { GeSide::Sell },
+                        side: if r.get::<_, i64>(3)? == 0 {
+                            GeSide::Buy
+                        } else {
+                            GeSide::Sell
+                        },
                         amount: r.get::<_, i64>(4)? as u32,
                         unit_price: r.get::<_, i64>(5)? as u32,
                         filled: r.get::<_, i64>(6)? as u32,
@@ -133,7 +144,11 @@ pub fn offers_for_player(db: &Db, uid: i64) -> Result<Vec<GeOffer>, DbError> {
                     id: r.get(0)?,
                     uid: r.get(1)?,
                     item_id: r.get::<_, i64>(2)? as u16,
-                    side: if r.get::<_, i64>(3)? == 0 { GeSide::Buy } else { GeSide::Sell },
+                    side: if r.get::<_, i64>(3)? == 0 {
+                        GeSide::Buy
+                    } else {
+                        GeSide::Sell
+                    },
                     amount: r.get::<_, i64>(4)? as u32,
                     unit_price: r.get::<_, i64>(5)? as u32,
                     filled: r.get::<_, i64>(6)? as u32,
@@ -157,7 +172,9 @@ mod tests {
     use crate::Db;
 
     fn test_account(db: &Db) -> i64 {
-        create_account(db, "geuser", "pw", Rights::Player, IronManMode::None).unwrap().uid
+        create_account(db, "geuser", "pw", Rights::Player, IronManMode::None)
+            .unwrap()
+            .uid
     }
 
     #[test]

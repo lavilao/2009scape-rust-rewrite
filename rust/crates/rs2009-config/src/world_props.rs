@@ -11,7 +11,10 @@
 //! * **INI `.conf`** — the older `[section] key = value` format, kept for
 //!   compatibility.
 
-use crate::{de_f64_from_any, de_tile_from_any, de_u16_from_any, de_usize_from_any, ConfigError, TileCoord, MAX_XP_RATE_HCIM, MAX_XP_RATE_NORMAL};
+use crate::{
+    de_f64_from_any, de_tile_from_any, de_u16_from_any, de_usize_from_any, ConfigError, TileCoord,
+    MAX_XP_RATE_HCIM, MAX_XP_RATE_NORMAL,
+};
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
@@ -121,7 +124,10 @@ pub struct WorldProps {
     pub default_xp_rate: f64,
     #[serde(alias = "ironman")]
     pub ironman_enabled: bool,
-    #[serde(alias = "runecraftingFormulaRevision", deserialize_with = "de_u16_from_any")]
+    #[serde(
+        alias = "runecraftingFormulaRevision",
+        deserialize_with = "de_u16_from_any"
+    )]
     pub runecrafting_formula_revision: u16,
     /// `GameSettings` group from the real JSON file.
     #[serde(alias = "GameSettings")]
@@ -155,8 +161,16 @@ impl Default for WorldProps {
             world_id: 1,
             members: true,
             activity: "2009Scape Classic.".to_string(),
-            new_player_location: TileCoord { x: 2524, y: 5002, plane: 0 },
-            home_location: TileCoord { x: 3222, y: 3218, plane: 0 },
+            new_player_location: TileCoord {
+                x: 2524,
+                y: 5002,
+                plane: 0,
+            },
+            home_location: TileCoord {
+                x: 3222,
+                y: 3218,
+                plane: 0,
+            },
             enable_bots: true,
             max_adv_bots: 100,
             revenant_population: 30,
@@ -307,11 +321,15 @@ impl WorldProps {
             .unwrap_or_else(|| "data".to_string());
         props.data_path = PathBuf::from(&data_root);
         props.cache_path = expand_data_path(
-            map.get("paths.cache_path").map(String::as_str).unwrap_or("@data/cache"),
+            map.get("paths.cache_path")
+                .map(String::as_str)
+                .unwrap_or("@data/cache"),
             &data_root,
         );
         props.save_path = expand_data_path(
-            map.get("paths.save_path").map(String::as_str).unwrap_or("@data/players"),
+            map.get("paths.save_path")
+                .map(String::as_str)
+                .unwrap_or("@data/players"),
             &data_root,
         );
         props.grand_exchange_data_path = expand_data_path(
@@ -321,7 +339,9 @@ impl WorldProps {
             &data_root,
         );
         props.logs_path = expand_data_path(
-            map.get("paths.logs_path").map(String::as_str).unwrap_or("@data/logs"),
+            map.get("paths.logs_path")
+                .map(String::as_str)
+                .unwrap_or("@data/logs"),
             &data_root,
         );
 
@@ -333,12 +353,20 @@ impl WorldProps {
     /// maximum supported XP rate is 5.0 for normal players and 10.0 for
     /// Hardcore Ironman.
     pub fn validate_xp_rate(&self, rate: f64, is_hcim: bool) -> Result<(), ConfigError> {
-        let max = if is_hcim { MAX_XP_RATE_HCIM } else { MAX_XP_RATE_NORMAL };
+        let max = if is_hcim {
+            MAX_XP_RATE_HCIM
+        } else {
+            MAX_XP_RATE_NORMAL
+        };
         if rate <= 0.0 || rate > max {
             return Err(ConfigError::InvalidXpRate {
                 rate,
                 max,
-                mode: if is_hcim { "Hardcore Ironman" } else { "Standard" },
+                mode: if is_hcim {
+                    "Hardcore Ironman"
+                } else {
+                    "Standard"
+                },
             });
         }
         Ok(())
@@ -444,8 +472,22 @@ mod tests {
         assert_eq!(props.revenant_population, 30);
         assert_eq!(props.default_xp_rate, 5.0);
         assert_eq!(props.runecrafting_formula_revision, 581);
-        assert_eq!(props.home_location, TileCoord { x: 3222, y: 3218, plane: 0 });
-        assert_eq!(props.new_player_location, TileCoord { x: 2524, y: 5002, plane: 0 });
+        assert_eq!(
+            props.home_location,
+            TileCoord {
+                x: 3222,
+                y: 3218,
+                plane: 0
+            }
+        );
+        assert_eq!(
+            props.new_player_location,
+            TileCoord {
+                x: 2524,
+                y: 5002,
+                plane: 0
+            }
+        );
         assert!(props.validate_xp_rate(5.0, false).is_ok());
         assert!(props.validate_xp_rate(10.0, true).is_ok());
         assert!(props.validate_xp_rate(10.0, false).is_err());
@@ -454,13 +496,43 @@ mod tests {
     #[test]
     fn parses_flag_groups_with_mixed_value_types() {
         let props = WorldProps::from_json_str(REAL_JSON_SAMPLE).unwrap();
-        assert!(props.game_settings.entries.get("customized_commands").copied().unwrap());
-        assert!(!props.game_settings.entries.get("disable_interphase").copied().unwrap());
+        assert!(props
+            .game_settings
+            .entries
+            .get("customized_commands")
+            .copied()
+            .unwrap());
+        assert!(!props
+            .game_settings
+            .entries
+            .get("disable_interphase")
+            .copied()
+            .unwrap());
         // stringified booleans inside ServerSettings
-        assert!(props.server_settings.entries.get("wellness").copied().unwrap());
-        assert!(props.server_settings.entries.get("console_commands").copied().unwrap());
-        assert!(props.plugin_toggles.entries.get("GrandExchange").copied().unwrap());
-        assert!(!props.plugin_toggles.entries.get("AchievementDiary").copied().unwrap());
+        assert!(props
+            .server_settings
+            .entries
+            .get("wellness")
+            .copied()
+            .unwrap());
+        assert!(props
+            .server_settings
+            .entries
+            .get("console_commands")
+            .copied()
+            .unwrap());
+        assert!(props
+            .plugin_toggles
+            .entries
+            .get("GrandExchange")
+            .copied()
+            .unwrap());
+        assert!(!props
+            .plugin_toggles
+            .entries
+            .get("AchievementDiary")
+            .copied()
+            .unwrap());
     }
 
     #[test]
@@ -516,7 +588,10 @@ grand_exchange_data_path = "@data/eco"
         let props = WorldProps::from_conf_str(sample).expect("valid config");
         assert_eq!(props.new_player_location.x, 2524);
         assert_eq!(props.home_location.y, 3218);
-        assert_eq!(props.grand_exchange_data_path, PathBuf::from("game/data/eco"));
+        assert_eq!(
+            props.grand_exchange_data_path,
+            PathBuf::from("game/data/eco")
+        );
     }
 
     #[test]
@@ -527,7 +602,14 @@ grand_exchange_data_path = "@data/eco"
         let props = WorldProps::load(game_dir.join("worldprops/default.json"))
             .expect("shipped default.json must parse");
         assert_eq!(props.world_id, 1);
-        assert_eq!(props.home_location, TileCoord { x: 3222, y: 3218, plane: 0 });
+        assert_eq!(
+            props.home_location,
+            TileCoord {
+                x: 3222,
+                y: 3218,
+                plane: 0
+            }
+        );
         let props_conf = WorldProps::load(game_dir.join("worldprops/default.conf"))
             .expect("shipped default.conf must parse");
         assert_eq!(props_conf.world_id, 1);

@@ -43,10 +43,30 @@ pub const MAX_SKILL_XP: u32 = 200_000_000;
 pub const SKILL_COUNT: usize = 24;
 
 pub const SKILL_NAMES: [&str; SKILL_COUNT] = [
-    "Attack", "Defence", "Strength", "Hitpoints", "Ranged", "Prayer", "Magic", "Cooking",
-    "Woodcutting", "Fletching", "Fishing", "Firemaking", "Crafting", "Smithing", "Mining",
-    "Herblore", "Agility", "Thieving", "Slayer", "Farming", "Runecrafting", "Hunter",
-    "Construction", "Summoning",
+    "Attack",
+    "Defence",
+    "Strength",
+    "Hitpoints",
+    "Ranged",
+    "Prayer",
+    "Magic",
+    "Cooking",
+    "Woodcutting",
+    "Fletching",
+    "Fishing",
+    "Firemaking",
+    "Crafting",
+    "Smithing",
+    "Mining",
+    "Herblore",
+    "Agility",
+    "Thieving",
+    "Slayer",
+    "Farming",
+    "Runecrafting",
+    "Hunter",
+    "Construction",
+    "Summoning",
 ];
 
 #[derive(Debug, Error)]
