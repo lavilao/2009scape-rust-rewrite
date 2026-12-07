@@ -2,33 +2,109 @@
 
 A Rust rewrite of the [2009Scape Singleplayer Edition](https://gitlab.com/2009scape/singleplayer):
 the full **game client + server + database** stack so you can play 2009Scape
-offline on your PC without Java servers or MySQL.
+offline on your PC — no Java, no MySQL, no GPU drivers.
 
-## Status
+```
+┌────────────┐   43594 game      ┌──────────────┐
+│  rs2009-   │◄─────────────────►│   rs2009-    │
+│  client    │   5555 worldlist  │   server     │──► SQLite (accounts, saves,
+│ (Rust GUI) │   43593 JS5 cache │ (600ms ticks)│    highscores, GE)
+└────────────┘                   └──────┬───────┘
+                                        └──► 530 cache (real Lumbridge map,
+                                             terrain + wall collisions)
+```
 
-**What works today (116 tests green):**
+## Play / Jugar — 3 steps
 
-| Piece | State |
+1. **Download** a zip for your OS from
+   [Releases](https://github.com/lavilao/2009scape-rust-rewrite/releases)
+   (or the *Build binaries* workflow artifact under the repo's **Actions**
+   tab if no Release is published yet). Descarga el zip de tu sistema.
+2. **Unzip** into a folder **without spaces** in its path
+   (e.g. `C:\Games\2009scape-rust`). Descomprime en una ruta sin espacios.
+3. **Run**: double-click `run-windows.cmd`, or `./run-linux.sh` /
+   `./run-macos.sh` in a terminal. Ejecuta el script de tu sistema.
+
+That is all: the server boots, the native client window opens on the real
+Lumbridge map, and your SQLite save lives inside `game/data/global.db`.
+No Java anywhere (see [QUICKSTART](rust/packaging/QUICKSTART.md) for the
+optional original Java client).
+
+**If your zip has no cache** (the download step can fail in CI), the game
+still runs on the procedural world; get the real map with:
+
+```bash
+./rs2009-launcher fetch-cache     # ~90 MB from the upstream distribution
+```
+
+### Accounts / Cuentas
+
+- Default `useAuth: false`: the **first login with any username/password
+  auto-creates the account and makes it admin** (`noauthDefaultAdmin`).
+  La primera cuenta que entra se crea sola y queda como administradora.
+- Seeded admin: user `2009Scape`, password `2009scape`.
+- Promote later accounts: `rs2009-launcher grant-admin <name>` (after they
+  have logged in once).
+
+### Controls / Controles
+
+| Input | Action |
 | --- | --- |
-| Game server (Rust) | 600 ms tick engine, login flow with ISAAC session keys, JS5 cache file server, world list, players, movement, melee combat formulas, skill XP, Grand Exchange order book, account persistence |
-| Database (Rust + embedded SQLite) | Port of the original MariaDB `global.sql` — accounts with bcrypt `$2a$12$` passwords, player saves, highscores (24 skills), GE offers, world rows. **No mysqld needed.** |
-| Launcher (Rust) | Mirrors `run-windows.cmd`: preflight checks, Java 8 detection, cache sync to `~/.runite_rs/runescape`, starts the server, launches `client.jar` |
-| Headless client (Rust) | Protocol smoke client used in CI: JS5 handshake + file requests, world list, full login/logout round trip |
-| Config (Rust) | Parses the real historical `config.json` (ports 43594/5555/43593) and `worldprops/default.json` (stringified numbers, `GameSettings`/`ServerSettings`/`PluginToggles`), plus the older `.conf` INI format |
+| Left click | Walk (A* pathfinding around walls) · attack an NPC · pick up a drop · chop/mine/fish |
+| Shift + click | Run to the target (uses run energy) |
+| Right click (item panel) | Drop an inventory item |
+| Mouse wheel · arrows / WASD | Zoom · pan the camera |
+| Enter | Chat, or `::pos` `::energy` `::npcs` `::home` commands |
+| I | Toggle inventory + equipment (click equips, right-click drops) |
 
-**What is deliberately not in this repo yet:**
+## What works (206 tests green)
 
-- **Graphics client.** Reimplementing the RuneScape client renderer is a
-  multi-year effort. Until a Rust client exists, the launcher boots the
-  *original* `client.jar` (Java 8) against this Rust server — that is the
-  playable path today.
-- **RSA login encryption.** The client's RSA login block needs the private
-  key pair baked into the original client. This server uses the documented
-  plain-text mode (fine for offline single-player); the RSA hook point is
-  reserved in the protocol crate.
-- **Full map/definition data.** Tile-flag pathfinding hooks, item bonuses,
-  and NPC behaviors are stubbed with real interfaces; content data lands
-  with the map system.
+| Piece | State | Issue |
+| --- | --- | --- |
+| Server | 600 ms tick engine, ISAAC login, JS5 fileserver, world list, movement (run energy), melee combat with real maxHit, XP + level-ups, NPC spawns/wander/retaliate/respawn | [#29](https://github.com/lavilao/2009scape-rust-rewrite/issues/29), [#30](https://github.com/lavilao/2009scape-rust-rewrite/issues/30) |
+| Ground items | NPC drop tables, loot on the ground, click to pick up, 5-minute despawn | [#31](https://github.com/lavilao/2009scape-rust-rewrite/issues/31) |
+| Item system | 11,958 definitions from the upstream `item_configs.json`, inventory + equipment on the wire, equip/unequip/drop, level requirements, strength bonuses feeding maxHit | [#32](https://github.com/lavilao/2009scape-rust-rewrite/issues/32) |
+| Trainable skills | Woodcutting (tree/oak), mining (copper/tin), fishing (net) — tools, level gates, depletion/regrow, level-up messages | [#33](https://github.com/lavilao/2009scape-rust-rewrite/issues/33) |
+| Real map + pathfinding | XTEA-decrypted 530 cache: terrain **and** `l`-file walls/corners; A* with corner clipping — you cannot walk through the Lumbridge castle | [#34](https://github.com/lavilao/2009scape-rust-rewrite/issues/34) |
+| Native client | winit window, software framebuffer (no GPU/OpenGL), login screen, world render from cache with procedural fallback, HUD (chat, position, energy, FPS), NPC/ground-item/object overlays, inventory panel | [#24](https://github.com/lavilao/2009scape-rust-rewrite/issues/24)–[#28](https://github.com/lavilao/2009scape-rust-rewrite/issues/28) |
+| Launcher | `run / init-db / reset-db / grant-admin / validate-config / sync-cache / fetch-cache`; boots the native client (Java client stays opt-in via `client.jar`) | [#35](https://github.com/lavilao/2009scape-rust-rewrite/issues/35) |
+| Database | SQLite port of the MariaDB `global.sql`: bcrypt accounts, saves, 24-skill highscores, GE offers, world rows — no mysqld | [#3](https://github.com/lavilao/2009scape-rust-rewrite/issues/3) |
+| Grand Exchange | Order book (price-time priority, autostock for singleplayer) | [#4](https://github.com/lavilao/2009scape-rust-rewrite/issues/4) |
+
+## What is still ahead
+
+- **3D rendering** — the client renders a top-down 2D view of the real map
+  (terrain colors, walls, blips); the 3D model renderer is the long-term goal.
+- **Bank & shops UI**, prayer/magic/ranged combat, cooking/firemaking on the
+  skilling backbone, doors that open.
+- **RSA login mode** — the offline plain-text mode is the default; the RSA
+  hook point is reserved in the protocol crate.
+- **Music/sound**, minimap, interfaces (IF definitions).
+
+## Build from source
+
+```bash
+cd rust
+cargo build --release
+./target/release/rs2009-launcher --game-dir game fetch-cache   # optional, real map
+./target/release/rs2009-launcher --game-dir game run           # server + client
+```
+
+Ports come from `game/config.json`: game **43594**, world list **5555**,
+JS5 **43593** (the real singleplayer defaults).
+
+## Development
+
+```bash
+cd rust
+cargo test --workspace        # 206 tests incl. live client↔server e2e:
+                              # login → walk → ::pos → kill a Man → loot →
+                              # equip → chop a tree for logs + XP → logout
+cargo fmt --all -- --check
+cargo clippy --workspace
+```
+
+The e2e test doubles as the feature demo (`rust/crates/rs2009-client/tests/integration.rs`).
 
 ## Architecture
 
@@ -38,97 +114,36 @@ rust/
 │   ├── rs2009-config/    # config.json + worldprops (JSON & INI) parsing
 │   ├── rs2009-protocol/  # RS2 530-family wire protocol: buffers (BE/LE/ME,
 │   │                     #   smart types, bit access), ISAAC (+50 rule),
-│   │                     #   JS5, login blocks, world list, opcodes
+│   │                     #   JS5, login blocks, world list, game packets,
+│   │                     #   cache reader (XTEA, terrain, locs)
 │   ├── rs2009-db/        # SQLite port of global.sql; bcrypt auth, saves, GE
 │   ├── rs2009-server/    # tick engine, net, login service, JS5 fileserver,
-│   │                     #   world/combat/skills/movement, GE order book
+│   │                     #   world/combat/skills/skilling/movement (A*),
+│   │                     #   items, ground items, GE order book
 │   ├── rs2009-launcher/  # CLI: run / init-db / reset-db / grant-admin /
-│   │                     #   validate-config / sync-cache
-│   └── rs2009-client/    # headless protocol smoke client (CI e2e tests)
-└── game/                 # real config.json + worldprops/ samples
+│   │                     #   validate-config / sync-cache / fetch-cache
+│   └── rs2009-client/    # native graphical client (winit + softbuffer)
+│                         #   + headless smoke paths for CI e2e
+└── game/                 # real config.json, worldprops/, data/
+                          #   (item_configs.json, xteas.json, cache/ opt.)
 ```
 
 ### Protocol line (honesty note)
 
 The rev 530 client's exact wire layout is not fully documented publicly.
 Where a layout could not be verified against upstream bytes, this rewrite
-follows the **documented 508 family** (which 530 descends from) and says so
-in code comments. Verified against real references:
+follows the **documented 508 family** and extends it with explicit
+Rust-native gameplay opcodes (both ends are ours). Verified against real
+references:
 
-- ISAAC session derivation (`session_seed = server_seed ^ client_key`,
-  decode ints `[hi, lo, hi, lo]`, encode ints `+50`) — matches Hyperion's
-  `RS2LoginDecoder` bit-for-bit
-- Cache format (`main_file_cache.dat2` + `.idxN`): 6-byte index records,
-  520-byte sectors with 8-byte headers `[file u16][chunk u16][next u24][idx u8]`
+- ISAAC session derivation (`session_seed = server_seed ^ client_key`) —
+  matches Hyperion's `RS2LoginDecoder` bit-for-bit
+- Cache format: 6-byte index records, 520-byte sectors, XTEA region
+  decryption (upstream `XTEACryption`), the nested-loop `l`-file loc
+  format (upstream `LandscapeParser`) and the wall-bit clipping layout
+  (upstream `ChunkFlags`)
 - maxHit formula `(level+9) * (bonus+64) / 640` with Java integer division,
   pinned by anchors (1 str → 1, 99 str → 10)
-
-## Download & run on your PC (prebuilt binaries)
-
-You do not need Rust installed. The **Build binaries** GitHub Actions workflow
-compiles release packages for **Windows x64**, **Linux x64** and **macOS arm64**:
-
-- **Releases** (recommended): https://github.com/lavilao/2009scape-rust-rewrite/releases
-  Every `v*` tag publishes a Release with `2009scape-rust-<platform>.zip` files
-  plus SHA256 checksums. Tag `v0.1.0` is the first published build.
-- **Any build from any commit**: the repo's **Actions** tab →
-  *Build binaries* → pick a run → download the artifact zip for your OS.
-
-Each zip contains `rs2009-launcher` (server + launcher), `rs2009-client`
-(headless smoke test), a one-click run script (`run-windows.cmd` /
-`run-linux.sh` / `run-macos.sh`), the `game/` config tree and
-`QUICKSTART.md` (bilingual English/Spanish). Unzip to a space-free path and
-double-click the run script; the SQLite database is created on first start.
-
-## Playing offline
-
-```bash
-# build
-cd rust && cargo build --release
-
-# validate configs, initialize the SQLite database, sync the cache
-./target/release/rs2009-launcher --game-dir game validate-config
-./target/release/rs2009-launcher --game-dir game init-db
-./target/release/rs2009-launcher --game-dir game sync-cache
-
-# run (add the original client.jar into the game dir for the graphics client)
-./target/release/rs2009-launcher --game-dir game run
-```
-
-Ports come from `game/config.json`: game **43594**, world list **5555**,
-JS5 **43593** (the real singleplayer defaults).
-
-Accounts: with `useAuth: false` (default), the first login auto-creates the
-account and promotes it to admin (`noauthDefaultAdmin: true`). The seeded
-`2009Scape` account uses password `2009scape` (rights 2). `grant-admin`
-promotes any account that has logged in at least once.
-
-## Development
-
-```bash
-cd rust
-cargo test --workspace     # 116 tests, includes client-vs-server e2e
-cargo fmt --all -- --check
-cargo clippy --workspace
-```
-
-## Roadmap
-
-Tracked as GitHub issues:
-
-1. ~~rs2009-config v2~~ (#1)
-2. ~~rs2009-protocol v2~~ (#2)
-3. ~~rs2009-db crate~~ (#3)
-4. ~~rs2009-server v2~~ (#4)
-5. ~~rs2009-launcher v2~~ (#5)
-6. ~~headless rs2009-client~~ (#6)
-7. ~~remove TypeScript workbench~~ (#7)
-8. CI workflow (#8)
-9. README + LICENSE (#9)
-
-Next up (new issues to open): item/NPC definition tables, map region
-loading with tile flags, more packet handlers (inventory, bank, interfaces),
-RSA login mode option, Rust graphics client research.
 
 ## License
 
