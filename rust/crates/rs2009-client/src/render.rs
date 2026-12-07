@@ -1,25 +1,38 @@
 //! Software framebuffer + font rasterization (no GPU required).
 //!
-//! The whole client renders into a plain `Vec<u32>` of `0x00RRGGBB` pixels
-//! which `softbuffer` blits to the OS window — the same code path runs in
-//! headless unit tests.
+//! The whole client renders into a plain `Vec<u32>` of `0xAARRGGBB` pixels
+//! which `softbuffer` blits to the OS window (softbuffer ignores the alpha
+//! byte) — the same code path runs in headless unit tests. In GPU mode the
+//! alpha channel is what lets the wgpu backend composite this HUD over the
+//! 3D world (see `render_gpu` and ADR 001).
 
 use std::collections::HashMap;
 
-/// Packs RGB channels into the framebuffer pixel format `0x00RRGGBB`.
+/// Packs RGBA channels into the framebuffer pixel format `0xFFRRGGBB`.
+/// Opaque by default; `blend_rect`/glyph blending maintain real coverage.
 pub const fn pack(r: u8, g: u8, b: u8) -> u32 {
-    ((r as u32) << 16) | ((g as u32) << 8) | b as u32
+    0xFF_00_00_00 | ((r as u32) << 16) | ((g as u32) << 8) | b as u32
 }
 
-pub const BLACK: u32 = 0x00_00_00;
-pub const WHITE: u32 = 0xFF_FF_FF;
-pub const GOLD: u32 = 0xFF_FF_00;
-pub const RED: u32 = 0xFF_00_00;
-pub const GREEN: u32 = 0x00_AA_00;
-pub const DARK: u32 = 0x18_18_18;
-pub const GRAY: u32 = 0x88_88_88;
+/// Packs RGB + an explicit alpha (coverage) value into `0xAARRGGBB`.
+pub const fn pack_a(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | b as u32
+}
+
+/// Extracts the alpha byte of a framebuffer pixel.
+pub const fn alpha_of(px: u32) -> u8 {
+    ((px >> 24) & 0xFF) as u8
+}
+
+pub const BLACK: u32 = 0xFF_00_00_00;
+pub const WHITE: u32 = 0xFF_FF_FF_FF;
+pub const GOLD: u32 = 0xFF_FF_FF_00;
+pub const RED: u32 = 0xFF_FF_00_00;
+pub const GREEN: u32 = 0xFF_00_AA_00;
+pub const DARK: u32 = 0xFF_18_18_18;
+pub const GRAY: u32 = 0xFF_88_88_88;
 /// Ground-item blips and labels.
-pub const CYAN: u32 = 0x66_FF_FF;
+pub const CYAN: u32 = 0xFF_66_FF_FF;
 
 /// An owned RGB framebuffer.
 #[derive(Debug, Clone)]
@@ -48,6 +61,31 @@ impl Screen {
         self.buf.fill(color);
     }
 
+    /// Fills the buffer with fully transparent pixels (GPU mode: the 3D
+    /// world shows through wherever the HUD does not paint).
+    pub fn clear_transparent(&mut self) {
+        self.buf.fill(0);
+    }
+
+    /// Source-over compositing of one pixel with an explicit coverage value.
+    fn blend_px(&mut self, idx: usize, color: u32, a: u32) {
+        let dst = self.buf[idx];
+        let dst_a = (dst >> 24) & 0xFF;
+        let out_a = a + dst_a * (255 - a) / 255;
+        if out_a == 0 {
+            self.buf[idx] = 0;
+            return;
+        }
+        let (r, g, b) = ((color >> 16) & 0xFF, (color >> 8) & 0xFF, color & 0xFF);
+        let (dr, dg, db) = ((dst >> 16) & 0xFF, (dst >> 8) & 0xFF, dst & 0xFF);
+        self.buf[idx] = pack_a(
+            ((r * a + dr * dst_a * (255 - a) / 255) / out_a) as u8,
+            ((g * a + dg * dst_a * (255 - a) / 255) / out_a) as u8,
+            ((b * a + db * dst_a * (255 - a) / 255) / out_a) as u8,
+            out_a as u8,
+        );
+    }
+
     pub fn px(&mut self, x: i32, y: i32, color: u32) {
         if x >= 0 && y >= 0 && (x as usize) < self.width && (y as usize) < self.height {
             self.buf[y as usize * self.width + x as usize] = color;
@@ -67,6 +105,8 @@ impl Screen {
     }
 
     /// Alpha blend (0 = transparent, 255 = opaque) of `color` over the rect.
+    /// Proper source-over: composites onto whatever coverage is already
+    /// there (opaque HUD background or transparent GPU-mode pixels).
     pub fn blend_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: u32, alpha: u8) {
         let x0 = x.max(0);
         let y0 = y.max(0);
@@ -75,22 +115,10 @@ impl Screen {
         if alpha == 0 || x1 <= x0 || y1 <= y0 {
             return;
         }
-        let a = alpha as u32;
-        let cr = ((color >> 16) & 0xFF) * a;
-        let cg = ((color >> 8) & 0xFF) * a;
-        let cb = (color & 0xFF) * a;
         for yy in y0..y1 {
             for xx in x0..x1 {
                 let idx = yy as usize * self.width + xx as usize;
-                let dst = self.buf[idx];
-                let dr = ((dst >> 16) & 0xFF) * (255 - a);
-                let dg = ((dst >> 8) & 0xFF) * (255 - a);
-                let db = (dst & 0xFF) * (255 - a);
-                self.buf[idx] = pack(
-                    (((cr + dr) / 255) & 0xFF) as u8,
-                    (((cg + dg) / 255) & 0xFF) as u8,
-                    (((cb + db) / 255) & 0xFF) as u8,
-                );
+                self.blend_px(idx, color, alpha as u32);
             }
         }
     }
@@ -209,11 +237,6 @@ impl Font {
                 continue;
             }
             let g = self.glyph(ch, px, bold).clone();
-            let (cr, cg, cb) = (
-                ((color >> 16) & 0xFF) as u32,
-                ((color >> 8) & 0xFF) as u32,
-                (color & 0xFF) as u32,
-            );
             for gy in 0..g.height as i32 {
                 for gx in 0..g.width as i32 {
                     let cov = g.coverage[(gy * g.width as i32 + gx) as usize] as u32;
@@ -228,15 +251,7 @@ impl Font {
                         && (sy as usize) < screen.height
                     {
                         let idx = sy as usize * screen.width + sx as usize;
-                        let dst = screen.buf[idx];
-                        let dr = ((dst >> 16) & 0xFF) as u32;
-                        let dg = ((dst >> 8) & 0xFF) as u32;
-                        let db = (dst & 0xFF) as u32;
-                        screen.buf[idx] = pack(
-                            (((cr * cov + dr * (255 - cov)) / 255) & 0xFF) as u8,
-                            (((cg * cov + dg * (255 - cov)) / 255) & 0xFF) as u8,
-                            (((cb * cov + db * (255 - cov)) / 255) & 0xFF) as u8,
-                        );
+                        screen.blend_px(idx, color, cov);
                     }
                 }
             }
@@ -296,9 +311,37 @@ mod tests {
         s.clear(WHITE);
         s.blend_rect(0, 0, 4, 4, BLACK, 128);
         let px = s.buf[0];
-        // 50% blend between white and black = 0x7F7F7F-ish
+        // 50% blend between white and black = 0x7F7F7F-ish, opaque
         let r = (px >> 16) & 0xFF;
         assert!((120..136).contains(&r), "r={r}");
+        assert_eq!(alpha_of(px), 255, "blend over opaque stays opaque");
+    }
+
+    #[test]
+    fn alpha_channel_survives_transparent_clear() {
+        let mut s = Screen::new(4, 4);
+        s.clear_transparent();
+        assert_eq!(alpha_of(s.buf[0]), 0);
+        // a 50% translucent bar over nothing = 50% coverage, same rgb
+        s.blend_rect(0, 0, 4, 4, WHITE, 128);
+        assert_eq!(alpha_of(s.buf[0]), 128);
+        let r = (s.buf[0] >> 16) & 0xFF;
+        assert_eq!(r, 255, "rgb not dimmed by coverage over empty bg");
+        // opaque write covers it fully
+        s.fill_rect(0, 0, 4, 4, RED);
+        assert_eq!(s.buf[0], RED);
+    }
+
+    #[test]
+    fn font_coverage_composites() {
+        let mut s = Screen::new(200, 40);
+        s.clear_transparent();
+        let mut f = Font::embedded();
+        f.draw(&mut s, 2, 2, 20, GOLD, true, "A");
+        // some coverage in (0, 255] and the rgb remains gold where painted
+        let painted: Vec<u32> = s.buf.iter().copied().filter(|p| *p != 0).collect();
+        assert!(!painted.is_empty());
+        assert!(painted.iter().all(|p| *p == GOLD || alpha_of(*p) < 255));
     }
 
     #[test]

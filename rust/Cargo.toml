@@ -31,6 +31,9 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 fontdue = "0.9"
 softbuffer = "0.4"
 winit = "0.30"
+wgpu = "31"
+pollster = "0.4"
+bytemuck = { version = "1", features = ["derive"] }
 
 # internal crates
 rs2009-config = { path = "crates/rs2009-config" }

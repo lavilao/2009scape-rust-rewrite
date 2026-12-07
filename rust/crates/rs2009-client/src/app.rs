@@ -4,8 +4,10 @@
 //! Window/GUI glue lives here; everything testable lives in the other
 //! modules so the crate stays testable headless.
 
+use crate::camera3::Camera3;
 use crate::game::{Command, GameState, SessionEvent};
 use crate::render::{Font, Screen, BLACK, DARK, GOLD, GRAY, WHITE};
+use crate::render_gpu::GpuRenderer;
 use crate::session::SessionHandle;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
@@ -22,6 +24,28 @@ pub enum ClientState {
     Login,
     Connecting,
     Playing,
+}
+
+/// Backend selection for the client window (ADR 001: wgpu GPU with
+/// `softbuffer` software fallback; CI/headless runs always use software).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum RendererChoice {
+    #[default]
+    Auto,
+    Gpu,
+    Software,
+}
+
+impl std::str::FromStr for RendererChoice {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "gpu" => Ok(Self::Gpu),
+            "sw" | "software" => Ok(Self::Software),
+            _ => Err(format!("unknown renderer '{s}' (auto|gpu|sw)")),
+        }
+    }
 }
 
 /// Login form state (username/password/status), UI-testable.
@@ -86,6 +110,9 @@ pub struct App {
     pub window: Option<std::sync::Arc<Window>>,
     context: Option<softbuffer::Context<std::sync::Arc<Window>>>,
     surface: Option<softbuffer::Surface<std::sync::Arc<Window>, std::sync::Arc<Window>>>,
+    /// wgpu backend; `None` while running (or falling back) on software.
+    gpu: Option<GpuRenderer>,
+    pub renderer: RendererChoice,
     pub host: String,
     pub port: u16,
     pub cache_dir: Option<std::path::PathBuf>,
@@ -100,6 +127,7 @@ impl App {
         password: String,
         cache_dir: Option<std::path::PathBuf>,
         world_name: String,
+        renderer: RendererChoice,
     ) -> Self {
         Self {
             state: ClientState::Login,
@@ -120,6 +148,8 @@ impl App {
             window: None,
             context: None,
             surface: None,
+            gpu: None,
+            renderer,
             host,
             port,
             cache_dir,
@@ -206,6 +236,36 @@ impl App {
         }
         if dx != 0.0 || dy != 0.0 {
             game.camera.pan(dx, dy);
+        }
+    }
+
+    /// Creates the softbuffer context+surface lazily (GPU mode skips it
+    /// until/unless the GPU path fails at runtime).
+    fn ensure_software_surface(&mut self) {
+        if self.surface.is_some() || self.context.is_some() {
+            return;
+        }
+        let Some(window) = self.window.clone() else {
+            return;
+        };
+        match softbuffer::Context::new(window.clone())
+            .map_err(|err| err.to_string())
+            .and_then(|context| {
+                softbuffer::Surface::new(&context, window.clone())
+                    .map(|surface| (context, surface))
+                    .map_err(|err| err.to_string())
+            }) {
+            Ok((context, mut surface)) => {
+                let size = window.inner_size();
+                let _ = surface.resize(
+                    std::num::NonZeroU32::new(size.width.max(1)).expect("w>0"),
+                    std::num::NonZeroU32::new(size.height.max(1)).expect("h>0"),
+                );
+                self.context = Some(context);
+                self.surface = Some(surface);
+                tracing::info!("renderer: software (softbuffer) active");
+            }
+            Err(err) => tracing::warn!(%err, "softbuffer surface creation failed"),
         }
     }
 
@@ -398,21 +458,29 @@ impl ApplicationHandler for App {
             .with_inner_size(LogicalSize::new(1024.0, 768.0))
             .with_resizable(true);
         let window = std::sync::Arc::new(event_loop.create_window(attrs).expect("create window"));
-        let context = softbuffer::Context::new(window.clone()).expect("softbuffer context");
-        let mut surface =
-            softbuffer::Surface::new(&context, window.clone()).expect("softbuffer surface");
         let size = window.inner_size();
-        surface
-            .resize(
-                std::num::NonZeroU32::new(size.width).expect("w>0"),
-                std::num::NonZeroU32::new(size.height).expect("h>0"),
-            )
-            .expect("resize surface");
         self.screen
             .resize(size.width as usize, size.height as usize);
         self.window = Some(window);
-        self.context = Some(context);
-        self.surface = Some(surface);
+
+        if self.renderer != RendererChoice::Software {
+            match GpuRenderer::new(self.window.clone().expect("window just set")) {
+                Some(gpu) => {
+                    tracing::info!("renderer: wgpu GPU backend active");
+                    self.gpu = Some(gpu);
+                }
+                None => {
+                    if self.renderer == RendererChoice::Gpu {
+                        tracing::warn!("--renderer gpu requested but no usable adapter; falling back to software");
+                    } else {
+                        tracing::info!("no GPU adapter; using the software renderer");
+                    }
+                }
+            }
+        }
+        if self.gpu.is_none() {
+            self.ensure_software_surface();
+        }
     }
 
     fn window_event(
@@ -432,6 +500,9 @@ impl ApplicationHandler for App {
                             std::num::NonZeroU32::new(size.width).unwrap(),
                             std::num::NonZeroU32::new(size.height).unwrap(),
                         );
+                    }
+                    if let Some(gpu) = &mut self.gpu {
+                        gpu.resize(size.width, size.height);
                     }
                 }
             }
@@ -506,7 +577,24 @@ impl ApplicationHandler for App {
                 self.poll_session();
                 self.pan_camera();
                 self.draw();
-                if let Some(surface) = &mut self.surface {
+                if let Some(gpu) = self.gpu.as_mut() {
+                    let aspect = self.screen.width as f32 / self.screen.height as f32;
+                    let cam = Camera3::default();
+                    gpu.set_camera(&cam.view_proj(aspect));
+                    gpu.upload_hud(&self.screen.buf, self.screen.width, self.screen.height);
+                    let mut lost = false;
+                    if let Err(err) = gpu.render() {
+                        tracing::warn!(
+                            ?err,
+                            "GPU frame failed; switching to the software renderer"
+                        );
+                        lost = true;
+                    }
+                    if lost {
+                        self.gpu = None;
+                        self.ensure_software_surface();
+                    }
+                } else if let Some(surface) = &mut self.surface {
                     if let Ok(mut buffer) = surface.buffer_mut() {
                         for (dst, src) in buffer.iter_mut().zip(self.screen.buf.iter()) {
                             *dst = *src;

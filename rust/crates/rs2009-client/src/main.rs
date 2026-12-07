@@ -2,7 +2,7 @@
 //! screen and plays against the local Rust server.
 
 use clap::Parser;
-use rs2009_client::app::App;
+use rs2009_client::app::{App, RendererChoice};
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
 use winit::event_loop::EventLoop;
@@ -32,6 +32,9 @@ struct Cli {
     /// Cache directory for the real map (default: game/data/cache).
     #[arg(long, default_value = "game/data/cache")]
     cache_dir: PathBuf,
+    /// Renderer backend: auto (GPU if available), gpu, sw (software).
+    #[arg(long, default_value = "auto")]
+    renderer: RendererChoice,
 }
 
 fn main() {
@@ -61,6 +64,7 @@ fn main() {
         cli.password,
         cache_dir,
         cli.world,
+        cli.renderer,
     );
     event_loop.run_app(&mut app);
 }

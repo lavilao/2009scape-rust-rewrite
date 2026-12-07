@@ -13,8 +13,10 @@
 //! (`IsaacCipher::encode_cipher`) — the mirrors of the server's pair.
 
 pub mod app;
+pub mod camera3;
 pub mod game;
 pub mod render;
+pub mod render_gpu;
 pub mod session;
 pub mod smoke;
 pub mod world;
