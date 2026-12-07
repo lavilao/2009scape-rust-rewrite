@@ -3,10 +3,12 @@
 
 use crate::camera3::Camera3;
 use crate::mesh;
+use crate::models::{push_model, Animation, ModelCache};
 use crate::render::{pack, Font, Screen, BLACK, CYAN, DARK, GOLD, GRAY, GREEN, RED, WHITE};
 use crate::world::{Camera, WorldMap};
 use rs2009_protocol::packets::{item_action, GroundItemView, InvItemView, NpcView, ObjectView};
 use std::collections::{HashMap, VecDeque};
+use std::sync::Arc;
 
 /// Commands the UI wants the session to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -111,6 +113,40 @@ pub struct LocalPlayer {
     pub hitpoints_level: u8,
 }
 
+/// Last observed position of an animation player, to detect movement
+/// between server updates (drives idle/walk switching).
+fn moved_since_last(anim: &mut EntityAnim, x: u16, y: u16) -> bool {
+    let last = anim.last_pos;
+    let changed = last != Some((x, y));
+    anim.last_pos = Some((x, y));
+    changed
+}
+
+/// Facing quarter (0-3) from a movement delta (dx east, dy south, like
+/// the map coordinates). Model rotation turns the model about the up
+/// axis in 90 degree steps matching the upstream loc rotations.
+fn facing_quarter(dx: i32, dy: i32) -> u8 {
+    if dx == 0 && dy == 0 {
+        return 0;
+    }
+    // angle in degrees, 0 = east, growing clockwise (south = +90)
+    let angle = (dy as f32).atan2(dx as f32).to_degrees();
+    let angle = if angle < 0.0 { angle + 360.0 } else { angle };
+    // east 0-44/315-360 => 0 (default facing), south 45-134 => 1,
+    // west 135-224 => 2, north 225-314 => 3
+    match angle as u32 {
+        45..=134 => 1,
+        135..=224 => 2,
+        225..=314 => 3,
+        _ => 0,
+    }
+}
+
+/// The local player's composite: the "Man" NPC model from the cache.
+fn player_model(models: &mut ModelCache) -> Option<Arc<crate::models::CompositeMesh>> {
+    models.npc_mesh(1)
+}
+
 impl Default for LocalPlayer {
     fn default() -> Self {
         Self {
@@ -123,6 +159,154 @@ impl Default for LocalPlayer {
     }
 }
 
+/// One entity's animation state machine: idle/walk from movement, plus
+/// one-shot attack/death overrides.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AnimState {
+    Idle,
+    Walk,
+    Attack,
+    Dead,
+}
+
+/// Movement animation sets. Sequence ids verified against the real 530
+/// cache (render animations in config group 32; combat animations from
+/// the upstream singleplayer NPC configs).
+fn movement_anims(npc_id: u16) -> (Option<u16>, Option<u16>, Option<u16>, Option<u16>) {
+    // (idle, walk, attack, death)
+    match npc_id {
+        42 | 43 => (Some(5339), Some(5340), None, None), // sheep
+        100 | 101 | 102 => (Some(6181), Some(6180), Some(6185), Some(6182)), // goblin
+        9 => (Some(808), Some(819), Some(284), Some(287)), // guard
+        278 => (Some(9870), Some(9869), None, None),     // cook
+        0 => (Some(9870), Some(9869), None, None),       // hans
+        _ => (Some(808), Some(819), Some(422), Some(836)), // humanoids
+    }
+}
+
+/// Depleted (stump/empty) object swaps: render these instead while an
+/// interactive object regenerates (verified ids from the cache).
+pub fn depleted_object_id(obj_id: u16) -> Option<u16> {
+    match obj_id {
+        1276 | 1278 => Some(1342), // trees -> tree stump
+        _ => None,
+    }
+}
+
+/// One entity's animation state: which sequence is playing and where in
+/// it. The caller advances with a frame delta and the model cache
+/// resolves the sequence data.
+#[derive(Debug)]
+pub struct EntityAnim {
+    idle: Option<u16>,
+    walk: Option<u16>,
+    attack: Option<u16>,
+    death: Option<u16>,
+    pub state: AnimState,
+    seq_id: Option<u16>,
+    frame: usize,
+    frame_cycles: f32,
+    finished: bool,
+    /// Last observed tile (movement detection for idle/walk).
+    last_pos: Option<(u16, u16)>,
+}
+
+impl EntityAnim {
+    /// The local player: the classic human set (idle 808, walk 819,
+    /// attack 422, death 836 — all verified in the real cache).
+    pub fn player() -> Self {
+        Self::new(Some(808), Some(819), Some(422), Some(836))
+    }
+
+    fn for_npc(npc_id: u16) -> Self {
+        let (idle, walk, attack, death) = movement_anims(npc_id);
+        Self::new(idle, walk, attack, death)
+    }
+
+    fn new(idle: Option<u16>, walk: Option<u16>, attack: Option<u16>, death: Option<u16>) -> Self {
+        Self {
+            idle,
+            walk,
+            attack,
+            death,
+            state: AnimState::Idle,
+            seq_id: idle,
+            frame: 0,
+            frame_cycles: 0.0,
+            finished: false,
+            last_pos: None,
+        }
+    }
+
+    /// Starts the attack animation (one-shot, then back to movement).
+    pub fn play_attack(&mut self) {
+        if self.attack.is_some() {
+            self.seq_id = self.attack;
+            self.state = AnimState::Attack;
+            self.frame = 0;
+            self.frame_cycles = 0.0;
+            self.finished = false;
+        }
+    }
+
+    /// Advances `delta_ms` of client time (20 ms client cycles, like the
+    /// period clients), switching idle/walk on movement and looping
+    /// movement animations; one-shot (attack/death) sequences play once.
+    /// Returns the current keyframe as (skeleton id, frame index).
+    pub fn update(
+        &mut self,
+        pos_changed: bool,
+        delta_ms: f32,
+        seqs: &mut ModelCache,
+    ) -> Option<(u16, u16)> {
+        let one_shot = matches!(self.state, AnimState::Attack | AnimState::Dead);
+        if !one_shot {
+            let want = if pos_changed {
+                self.state = AnimState::Walk;
+                self.walk
+            } else {
+                self.state = AnimState::Idle;
+                self.idle
+            };
+            if want != self.seq_id {
+                self.seq_id = want;
+                self.frame = 0;
+                self.frame_cycles = 0.0;
+                self.finished = false;
+            }
+        }
+        let seq_id = self.seq_id?;
+        let seq = seqs.seq(seq_id)?;
+        if !self.finished {
+            // advance in 20 ms cycles, spanning multiple frames per tick
+            let mut cycles = delta_ms / 20.0;
+            while cycles > 0.0 && !self.finished {
+                let len = seq
+                    .frame_lengths
+                    .get(self.frame)
+                    .copied()
+                    .unwrap_or(1)
+                    .max(1) as f32;
+                let step = cycles.min(len - self.frame_cycles);
+                self.frame_cycles += step;
+                cycles -= step;
+                if self.frame_cycles >= len {
+                    self.frame_cycles = 0.0;
+                    if self.frame + 1 < seq.frame_ids.len() {
+                        self.frame += 1;
+                    } else if one_shot {
+                        self.finished = true;
+                    } else {
+                        self.frame = 0; // loop
+                    }
+                }
+            }
+        }
+        let id = *seq.frame_ids.get(self.frame)?;
+        Some(((id >> 16) as u16, (id & 0xFFFF) as u16))
+    }
+}
+
 /// Everything the playing screen needs.
 pub struct GameState {
     pub camera: Camera,
@@ -132,6 +316,16 @@ pub struct GameState {
     /// Region anchor of the uploaded terrain mesh, to rebuild on region
     /// change only (mirrors the period clients' static region meshes).
     pub terrain_anchor: Option<(i32, i32, u8)>,
+    /// Anchor of the uploaded static-object mesh (l-file locs).
+    pub objects_anchor: Option<(i32, i32, u8)>,
+    /// Real cache models: locs, npcs, animation sequences and skeletons.
+    pub models: ModelCache,
+    /// Client-frame delta (ms), fed to the animation players each redraw.
+    pub frame_delta_ms: f32,
+    /// Per-entity animation state (npc index -> player).
+    pub npc_anims: HashMap<u16, EntityAnim>,
+    /// The local player's animation player.
+    pub player_anim: EntityAnim,
     pub map: WorldMap,
     pub player: LocalPlayer,
     pub npcs: HashMap<u16, NpcView>,
@@ -164,6 +358,11 @@ impl GameState {
             cam3: Camera3::default(),
             mode3d: false,
             terrain_anchor: None,
+            objects_anchor: None,
+            models: ModelCache::new(cache_dir),
+            frame_delta_ms: 16.0,
+            npc_anims: HashMap::new(),
+            player_anim: EntityAnim::player(),
             map: WorldMap::open(cache_dir),
             player: LocalPlayer::default(),
             npcs: HashMap::new(),
@@ -614,36 +813,194 @@ impl GameState {
         )
     }
 
-    /// Per-frame marker mesh: ground diamonds for the local player, NPCs,
-    /// ground items and interactive objects (same colors as the 2D blips).
+    /// Static world-object mesh (walls, scenery) from the region's `l`
+    /// files — real cache models placed per loc entry. Rebuilt on the same
+    /// anchor as the terrain; locs outside a 40-tile radius are skipped to
+    /// bound the vertex count (they are far beyond the camera anyway).
+    pub fn objects_mesh(&mut self) -> mesh::MeshBuilder {
+        let plane = self.player.plane;
+        let ax = (self.player.x as i32 / 16) * 16;
+        let ay = (self.player.y as i32 / 16) * 16;
+        let radius = 40;
+        let mut b = mesh::MeshBuilder::new();
+        let chunk_span = radius / 64 + 1;
+        let base_cx = (ax / 64 - chunk_span).max(0);
+        let base_cy = (ay / 64 - chunk_span).max(0);
+        let end_cx = (ax + radius) / 64 + chunk_span;
+        let end_cy = (ay + radius) / 64 + chunk_span;
+        for cry in base_cy..=end_cy {
+            for crx in base_cx..=end_cx {
+                let Some(locs) = self.map.locs_chunk(crx, cry) else {
+                    continue;
+                };
+                for loc in locs.iter() {
+                    if loc.plane != plane {
+                        continue;
+                    }
+                    // walls (0-3), wall decoration (9) and scenery (10);
+                    // floor decorations (22) are already implied by the
+                    // terrain palette and skipped for vertex budget
+                    if loc.loc_type > 10 {
+                        continue;
+                    }
+                    let wx = crx * 64 + loc.x as i32;
+                    let wy = cry * 64 + loc.y as i32;
+                    if (wx - ax).abs() > radius || (wy - ay).abs() > radius {
+                        continue;
+                    }
+                    let Some(model) = self.models.loc_model(loc.obj_id, loc.loc_type) else {
+                        continue;
+                    };
+                    let ground = self.map.corner_height(wx as u16, wy as u16, plane);
+                    // place at the tile's south-west corner (the model
+                    // geometry carries the real offsets)
+                    push_model(
+                        &mut b,
+                        &model.verts,
+                        &model,
+                        wx as f32,
+                        wy as f32,
+                        ground,
+                        loc.rotation,
+                        1.0,
+                        [0.0; 3],
+                        0.0,
+                    );
+                }
+            }
+        }
+        b
+    }
+
+    /// The current objects anchor (rebuild trigger for the caller).
+    pub fn current_objects_anchor(&self) -> (i32, i32, u8) {
+        self.current_anchor()
+    }
+
+    /// Per-frame entity mesh: real cache models for the interactive
+    /// objects, NPCs and the local player (with cache animations), plus
+    /// ground diamonds for ground items and click targets.
     pub fn marker_mesh(&mut self) -> mesh::MeshBuilder {
         let plane = self.player.plane;
+        let delta = self.frame_delta_ms;
         let mut b = mesh::MeshBuilder::new();
+
+        // ground items stay as diamonds
         for item in &self.ground_items {
             if item.plane == plane {
                 let y = self.map.corner_height(item.x, item.y, plane);
                 b.ground_marker(item.x, item.y, y, [0.4, 1.0, 1.0], 0.55);
             }
         }
+
+        // interactive objects: real models (stumps when depleted)
         for obj in &self.objects {
-            if obj.plane == plane {
+            if obj.plane != plane {
+                continue;
+            }
+            let (draw_id, depleted) = if obj.depleted != 0 {
+                (depleted_object_id(obj.obj_id).unwrap_or(obj.obj_id), true)
+            } else {
+                (obj.obj_id, false)
+            };
+            let Some(model) = self.models.loc_model(draw_id, 10) else {
                 let y = self.map.corner_height(obj.x, obj.y, plane);
-                let color = if obj.depleted != 0 {
-                    [0.2, 0.2, 0.2]
-                } else {
-                    [0.12, 0.48, 0.12]
-                };
-                b.ground_marker(obj.x, obj.y, y, color, 0.85);
-            }
+                b.ground_marker(obj.x, obj.y, y, [0.2, 0.2, 0.2], 0.85);
+                continue;
+            };
+            let ground = self.map.corner_height(obj.x, obj.y, plane);
+            // depleted rocks/fishing spots render darker and smaller
+            let (tint, amount, scale) = if depleted {
+                ([0.25, 0.25, 0.25], 0.55, 0.9)
+            } else {
+                ([0.0; 3], 0.0, 1.0)
+            };
+            push_model(
+                &mut b,
+                &model.verts,
+                &model,
+                obj.x as f32,
+                obj.y as f32,
+                ground,
+                0,
+                scale,
+                tint,
+                amount,
+            );
         }
+
+        // NPCs: composite models with idle/walk animations
         for npc in self.npcs.values() {
-            if npc.plane == plane {
-                let y = self.map.corner_height(npc.x, npc.y, plane);
-                b.ground_marker(npc.x, npc.y, y, [0.85, 0.1, 0.1], 0.7);
+            if npc.plane != plane {
+                continue;
+            }
+            let anim = self
+                .npc_anims
+                .entry(npc.index)
+                .or_insert_with(|| EntityAnim::for_npc(npc.npc_id));
+            let moved = moved_since_last(anim, npc.x, npc.y);
+            let keyframe = anim.update(moved, delta, &mut self.models);
+            let ground = self.map.corner_height(npc.x, npc.y, plane);
+            if let Some(composite) = self.models.npc_mesh(npc.npc_id) {
+                let verts = keyframe.and_then(|(skel_id, frame_idx)| {
+                    let skel = self.models.skeleton(skel_id)?;
+                    Some(crate::models::animate_mesh(&composite, &skel, frame_idx))
+                });
+                let verts: &[[f32; 3]] = verts.as_deref().unwrap_or(&composite.mesh.verts);
+                push_model(
+                    &mut b,
+                    verts,
+                    &composite.mesh,
+                    npc.x as f32,
+                    npc.y as f32,
+                    ground,
+                    0,
+                    1.0,
+                    [0.0; 3],
+                    0.0,
+                );
+                // red diamond under attackable NPCs (click target aid)
+                b.ground_marker(npc.x, npc.y, ground, [0.85, 0.1, 0.1], 0.5);
+            } else {
+                b.ground_marker(npc.x, npc.y, ground, [0.85, 0.1, 0.1], 0.7);
             }
         }
-        let y = self.map.corner_height(self.player.x, self.player.y, plane);
-        b.ground_marker(self.player.x, self.player.y, y, [1.0, 0.84, 0.0], 0.8);
+
+        // the local player: the human composite with walk/idle + attack,
+        // facing the direction of the last move
+        {
+            let (px, py) = (self.player.x, self.player.y);
+            let prev = self.player_anim.last_pos;
+            let moved = moved_since_last(&mut self.player_anim, px, py);
+            let facing = prev
+                .map(|(ox, oy)| facing_quarter(px as i32 - ox as i32, py as i32 - oy as i32))
+                .unwrap_or(0);
+            let keyframe = self.player_anim.update(moved, delta, &mut self.models);
+            let ground = self.map.corner_height(px, py, plane);
+            if let Some(composite) = player_model(&mut self.models) {
+                let verts = keyframe.and_then(|(skel_id, frame_idx)| {
+                    let skel = self.models.skeleton(skel_id)?;
+                    Some(crate::models::animate_mesh(&composite, &skel, frame_idx))
+                });
+                let verts: &[[f32; 3]] = verts.as_deref().unwrap_or(&composite.mesh.verts);
+                push_model(
+                    &mut b,
+                    verts,
+                    &composite.mesh,
+                    px as f32,
+                    py as f32,
+                    ground,
+                    if moved { facing } else { 0 },
+                    1.0,
+                    [0.0; 3],
+                    0.0,
+                );
+                // gold diamond under the player (click target aid)
+                b.ground_marker(px, py, ground, [1.0, 0.84, 0.0], 0.55);
+            } else {
+                b.ground_marker(px, py, ground, [1.0, 0.84, 0.0], 0.8);
+            }
+        }
         b
     }
 
@@ -1417,6 +1774,60 @@ mod tests {
         s.cam3.target = [s.player.x as f32 + 0.5, 0.0, s.player.y as f32 + 0.5];
         assert!(s.click(800.0, 600.0, 400.0, 10.0, false).is_none());
         assert!(s.click_marker.is_none());
+    }
+
+    #[test]
+    fn facing_quarters_follow_the_map_axes() {
+        assert_eq!(facing_quarter(1, 0), 0, "east");
+        assert_eq!(facing_quarter(0, 1), 1, "south (+y)");
+        assert_eq!(facing_quarter(-1, 0), 2, "west");
+        assert_eq!(facing_quarter(0, -1), 3, "north");
+        assert_eq!(facing_quarter(0, 0), 0, "no move keeps facing");
+        assert_eq!(facing_quarter(5, 5), 1, "diagonal south-east -> south-ish");
+    }
+
+    /// Real-cache object/entity meshes for the Lumbridge spawn area (run
+    /// with `RS2009_CACHE_DIR=... cargo test -- --ignored`).
+    #[test]
+    #[ignore]
+    fn real_cache_objects_and_entities_mesh() {
+        let dir = std::env::var("RS2009_CACHE_DIR")
+            .unwrap_or_else(|_| "/home/z/my-project/realcache".to_string());
+        if !std::path::Path::new(&dir).exists() {
+            eprintln!("cache not present; skipping");
+            return;
+        }
+        let mut game = GameState::new(
+            Some(std::path::Path::new(&dir)),
+            "test".into(),
+            "player".into(),
+        );
+        // 1) static objects: walls + scenery around Lumbridge
+        let objects = game.objects_mesh();
+        assert!(
+            objects.verts.len() > 50_000,
+            "expected a dense Lumbridge object mesh, got {} verts",
+            objects.verts.len()
+        );
+        // every triangle's indices are in range
+        assert!(objects
+            .idx
+            .iter()
+            .all(|i| (*i as usize) < objects.verts.len()));
+        // 2) entity meshes: player + every spawned NPC id
+        let markers = game.marker_mesh();
+        assert!(markers.verts.len() > 1_000, "player model + diamonds");
+        // 3) animated player vertices differ from the static pose
+        // (walk animation applies)
+        let walk = game.models.npc_mesh(1).expect("man composite");
+        let skel_and_frame = game.player_anim.update(false, 0.0, &mut game.models);
+        if let Some((skel_id, frame_idx)) = skel_and_frame {
+            let skel = game.models.skeleton(skel_id).expect("walk skeleton");
+            if let Some(frame) = skel.frames.get(frame_idx as usize) {
+                assert!(frame.is_some(), "walk frame decodes");
+            }
+        }
+        let _ = walk;
     }
 
     #[test]

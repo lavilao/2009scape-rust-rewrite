@@ -574,6 +574,11 @@ impl ApplicationHandler for App {
                             None => None,
                         };
                         if let Some(cmd) = cmd {
+                            if let Some(game) = self.game.as_mut() {
+                                if matches!(cmd, Command::AttackNpc(_)) {
+                                    game.player_anim.play_attack();
+                                }
+                            }
                             session.send(cmd);
                         }
                     }
@@ -601,9 +606,11 @@ impl ApplicationHandler for App {
                 }
             },
             WindowEvent::RedrawRequested => {
+                let frame_start = Instant::now();
                 self.poll_session();
                 self.pan_camera();
                 self.draw();
+                let frame_delta = frame_start.elapsed().as_secs_f32() * 1000.0;
                 let mut lost_gpu = false;
                 if let Some(gpu) = self.gpu.as_mut() {
                     let (w, h) = (self.screen.width, self.screen.height);
@@ -619,14 +626,22 @@ impl ApplicationHandler for App {
                             ground,
                             game.player.y as f32 + 0.5,
                         ];
-                        // terrain: rebuild only when the region anchor moves
+                        // terrain + static objects: rebuild only when the
+                        // region anchor moves
                         let anchor = game.current_anchor();
                         if game.terrain_anchor != Some(anchor) {
                             game.terrain_anchor = Some(anchor);
                             let terrain = game.terrain_mesh();
                             gpu.upload_terrain(&terrain.verts, &terrain.idx);
                         }
+                        let objects_anchor = game.current_objects_anchor();
+                        if game.objects_anchor != Some(objects_anchor) {
+                            game.objects_anchor = Some(objects_anchor);
+                            let objects = game.objects_mesh();
+                            gpu.upload_objects(&objects.verts, &objects.idx);
+                        }
                         // entities: every frame
+                        game.frame_delta_ms = frame_delta;
                         let markers = game.marker_mesh();
                         gpu.upload_markers(&markers.verts, &markers.idx);
                         gpu.set_camera(&game.cam3.view_proj(aspect));

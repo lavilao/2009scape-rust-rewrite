@@ -1,9 +1,12 @@
 //! World view: camera projection + terrain colors from the real 530 cache
 //! (with a deterministic procedural fallback when the cache is absent).
 
-use rs2009_protocol::cache::{terrain_palette_color, DiskCache, TerrainChunk, TerrainTile};
+use rs2009_protocol::cache::{
+    terrain_palette_color, DiskCache, LocEntry, TerrainChunk, TerrainTile,
+};
 use std::collections::HashMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// Top-down camera. `zoom` = pixels per tile.
 #[derive(Debug, Clone, Copy)]
@@ -69,6 +72,8 @@ impl Camera {
 pub struct WorldMap {
     cache: Option<DiskCache>,
     chunks: HashMap<(i32, i32), Option<TerrainChunk>>,
+    /// Loc (map object) files per 64x64 region chunk, cached on demand.
+    locs: HashMap<(i32, i32), Option<Arc<Vec<LocEntry>>>>,
 }
 
 impl Default for WorldMap {
@@ -76,6 +81,7 @@ impl Default for WorldMap {
         Self {
             cache: None,
             chunks: HashMap::new(),
+            locs: HashMap::new(),
         }
     }
 }
@@ -131,6 +137,7 @@ impl WorldMap {
         Self {
             cache,
             chunks: HashMap::new(),
+            locs: HashMap::new(),
         }
     }
 
@@ -197,6 +204,25 @@ impl WorldMap {
         let chunk_y = (y as i32) / 64;
         self.chunk(chunk_x, chunk_y)
             .map(|chunk| chunk.tiles[plane as usize][(x % 64) as usize][(y % 64) as usize])
+    }
+
+    /// Object placements of region chunk `(rx, ry)` (the `l{rx}_{ry}`
+    /// map file), cached. `None` when the chunk has no locs or no cache.
+    pub fn locs_chunk(&mut self, rx: i32, ry: i32) -> Option<Arc<Vec<LocEntry>>> {
+        if !self.locs.contains_key(&(rx, ry)) {
+            let locs = self.cache.as_ref().and_then(|cache| {
+                cache
+                    .locs_chunk(rx, ry)
+                    .map_err(|err| {
+                        tracing::warn!(error = %err, rx, ry, "locs chunk failed");
+                        None::<Vec<LocEntry>>
+                    })
+                    .unwrap_or(None)
+                    .map(Arc::new)
+            });
+            self.locs.insert((rx, ry), locs);
+        }
+        self.locs.get(&(rx, ry)).and_then(|l| l.clone())
     }
 
     /// World-space Y of the terrain corner at grid point (x, y). The RS map

@@ -137,6 +137,10 @@ pub struct GpuRenderer {
     terrain_vbuf: wgpu::Buffer,
     terrain_ibuf: wgpu::Buffer,
     terrain_len: u32,
+    /// Static world objects (l-file locs), rebuilt with the terrain.
+    objects_vbuf: wgpu::Buffer,
+    objects_ibuf: wgpu::Buffer,
+    objects_len: u32,
     marker_vbuf: wgpu::Buffer,
     marker_ibuf: wgpu::Buffer,
     marker_len: u32,
@@ -355,6 +359,9 @@ impl GpuRenderer {
             terrain_vbuf: empty.clone(),
             terrain_ibuf: empty.clone(),
             terrain_len: 0,
+            objects_vbuf: empty.clone(),
+            objects_ibuf: empty.clone(),
+            objects_len: 0,
             marker_vbuf: empty.clone(),
             marker_ibuf: empty,
             marker_len: 0,
@@ -403,6 +410,13 @@ impl GpuRenderer {
         self.terrain_len = idx.len() as u32;
         self.terrain_vbuf = self.make_vbuf(verts);
         self.terrain_ibuf = self.make_ibuf(idx);
+    }
+
+    /// Replaces the static world-object mesh (l-file locs).
+    pub fn upload_objects(&mut self, verts: &[GpuVertex], idx: &[u32]) {
+        self.objects_len = idx.len() as u32;
+        self.objects_vbuf = self.make_vbuf(verts);
+        self.objects_ibuf = self.make_ibuf(idx);
     }
 
     /// Replaces the per-frame dynamic mesh (entity markers).
@@ -576,6 +590,11 @@ impl GpuRenderer {
                 pass.set_vertex_buffer(0, self.terrain_vbuf.slice(..));
                 pass.set_index_buffer(self.terrain_ibuf.slice(..), wgpu::IndexFormat::Uint32);
                 pass.draw_indexed(0..self.terrain_len, 0, 0..1);
+            }
+            if self.objects_len > 0 {
+                pass.set_vertex_buffer(0, self.objects_vbuf.slice(..));
+                pass.set_index_buffer(self.objects_ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                pass.draw_indexed(0..self.objects_len, 0, 0..1);
             }
             if self.marker_len > 0 {
                 pass.set_vertex_buffer(0, self.marker_vbuf.slice(..));
