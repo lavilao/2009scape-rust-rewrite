@@ -62,7 +62,7 @@ The client renders in 3D (real terrain from the cache) whenever a GPU is
 available; `--renderer sw` forces the software top-down view (what CI and
 headless machines use).
 
-## What works (226 tests green)
+## What works (245 tests green)
 
 | Piece | State | Issue |
 | --- | --- | --- |
@@ -72,6 +72,8 @@ headless machines use).
 | Trainable skills | Woodcutting (tree/oak), mining (copper/tin), fishing (net) — tools, level gates, depletion/regrow, level-up messages | [#33](https://github.com/lavilao/2009scape-rust-rewrite/issues/33) |
 | Real map + pathfinding | XTEA-decrypted 530 cache: terrain **and** `l`-file walls/corners; A* with corner clipping — you cannot walk through the Lumbridge castle | [#34](https://github.com/lavilao/2009scape-rust-rewrite/issues/34) |
 | 3D renderer (GPU) | wgpu backend (ADR 001): real 3D terrain mesh from the cache (heights + palette, per-face RS lighting), RS-style orbit camera (arrows/wheel), ray picking so click-to-walk/attack/pickup works on the 3D world, HUD alpha-composited on top; automatic software fallback (`--renderer sw`) | [#38](https://github.com/lavilao/2009scape-rust-rewrite/issues/38)–[#40](https://github.com/lavilao/2009scape-rust-rewrite/issues/40) |
+| World objects in 3D | the region's `l`-file locs render as **real cache models** (castle walls, fences, scenery) — 45,460 of the cache's 45,469 model files decode byte-exactly; trees/rocks/fishing spots draw their true models, depleted trees become the real tree stump | [#41](https://github.com/lavilao/2009scape-rust-rewrite/issues/41) |
+| Real models + animations | NPCs and the player are real composite models with recolours, animated with real cache sequences (skeletons + framemaps, upstream label transforms): idle/walk per NPC type, player attack animation and facing | [#42](https://github.com/lavilao/2009scape-rust-rewrite/issues/42) |
 | Native client | winit window, wgpu GPU renderer with software fallback, login screen, world render from cache with procedural fallback, HUD (chat, position, energy, FPS), NPC/ground-item/object overlays + labels, inventory panel | [#24](https://github.com/lavilao/2009scape-rust-rewrite/issues/24)–[#28](https://github.com/lavilao/2009scape-rust-rewrite/issues/28) |
 | Launcher | `run / init-db / reset-db / grant-admin / validate-config / sync-cache / fetch-cache`; boots the native client (Java client stays opt-in via `client.jar`) | [#35](https://github.com/lavilao/2009scape-rust-rewrite/issues/35) |
 | Database | SQLite port of the MariaDB `global.sql`: bcrypt accounts, saves, 24-skill highscores, GE offers, world rows — no mysqld | [#3](https://github.com/lavilao/2009scape-rust-rewrite/issues/3) |
@@ -79,10 +81,6 @@ headless machines use).
 
 ## What is still ahead
 
-- **World objects in 3D** — trees/rocks/buildings as low-poly geometry
-  placed from the cache `loc` files ([#41](https://github.com/lavilao/2009scape-rust-rewrite/issues/41)),
-  then real cache models + animations ([#42](https://github.com/lavilao/2009scape-rust-rewrite/issues/42));
-  today they render as colored ground diamonds + labels.
 - **Bank & shops UI**, prayer/magic/ranged combat, cooking/firemaking on the
   skilling backbone, doors that open.
 - **RSA login mode** — the offline plain-text mode is the default; the RSA
@@ -105,7 +103,7 @@ JS5 **43593** (the real singleplayer defaults).
 
 ```bash
 cd rust
-cargo test --workspace        # 226 tests incl. live client↔server e2e:
+cargo test --workspace        # 245 tests incl. live client↔server e2e:
                               # login → walk → ::pos → kill a Man → loot →
                               # equip → chop a tree for logs + XP → logout
 # real-cache 3D terrain verification (needs a 530 cache dir):
@@ -125,7 +123,8 @@ rust/
 │   ├── rs2009-protocol/  # RS2 530-family wire protocol: buffers (BE/LE/ME,
 │   │                     #   smart types, bit access), ISAAC (+50 rule),
 │   │                     #   JS5, login blocks, world list, game packets,
-│   │                     #   cache reader (XTEA, terrain, locs)
+│   │                     #   cache reader (XTEA, terrain, locs, models,
+│   │                     #   definitions, animation frames)
 │   ├── rs2009-db/        # SQLite port of global.sql; bcrypt auth, saves, GE
 │   ├── rs2009-server/    # tick engine, net, login service, JS5 fileserver,
 │   │                     #   world/combat/skills/skilling/movement (A*),
@@ -133,9 +132,10 @@ rust/
 │   ├── rs2009-launcher/  # CLI: run / init-db / reset-db / grant-admin /
 │   │                     #   validate-config / sync-cache / fetch-cache
 │   └── rs2009-client/    # native graphical client (winit + wgpu with
-│                         #   softbuffer fallback; 3D terrain, RS-style
-│                         #   camera + picking — see docs/adr/001) and the
-│                         #   headless smoke paths for CI e2e
+│                         #   softbuffer fallback; 3D terrain + real
+│                         #   objects/models/animations, RS-style camera +
+│                         #   picking — see docs/adr/001) and the headless
+│                         #   smoke paths for CI e2e
 └── game/                 # real config.json, worldprops/, data/
                           #   (item_configs.json, xteas.json, cache/ opt.)
 ```
@@ -154,6 +154,11 @@ references:
   decryption (upstream `XTEACryption`), the nested-loop `l`-file loc
   format (upstream `LandscapeParser`) and the wall-bit clipping layout
   (upstream `ChunkFlags`)
+- Model/definition formats verified byte-exact against the real cache:
+  both model generations in index 7 (the old 18-byte header and the
+  `FF FF`-trailer type-1 format), loc/npc/sequence definitions in
+  indexes 16/18/20 (packed /256 and /128), skeletons (idx 0) and
+  framemaps (idx 1) — 45,460 of 45,469 models decode cleanly
 - maxHit formula `(level+9) * (bonus+64) / 640` with Java integer division,
   pinned by anchors (1 str → 1, 99 str → 10)
 

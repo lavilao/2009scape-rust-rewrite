@@ -99,3 +99,13 @@ decisión real era engine vs capa de gráficos.
 - Escribimos y mantenemos el boilerplate de buffers/pipelines nosotros.
 - Si más adelante el proyecto quisiera editor/escenas/herramientas, Bevy
   podría reevaluarse como *herramienta aparte*, no como núcleo del cliente.
+
+---
+
+## Postdata (estado de la implementación)
+
+La decisión de wgpu se completó tal cual: terreno real (#39), cámara RS
+(#40) y, sobre la misma cola dinámica, **objetos del mundo como modelos
+reales del cache** (#41) y **NPCs/jugador como modelos compuestos
+animados con secuencias reales** (#42) — 45.460 de los 45.469 modelos
+del index 7 decodifican byte-exacto. Bevy nunca hizo falta.
