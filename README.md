@@ -62,7 +62,7 @@ The client renders in 3D (real terrain from the cache) whenever a GPU is
 available; `--renderer sw` forces the software top-down view (what CI and
 headless machines use).
 
-## What works (224 tests green)
+## What works (226 tests green)
 
 | Piece | State | Issue |
 | --- | --- | --- |
@@ -105,7 +105,7 @@ JS5 **43593** (the real singleplayer defaults).
 
 ```bash
 cd rust
-cargo test --workspace        # 224 tests incl. live client↔server e2e:
+cargo test --workspace        # 226 tests incl. live client↔server e2e:
                               # login → walk → ::pos → kill a Man → loot →
                               # equip → chop a tree for logs + XP → logout
 # real-cache 3D terrain verification (needs a 530 cache dir):
