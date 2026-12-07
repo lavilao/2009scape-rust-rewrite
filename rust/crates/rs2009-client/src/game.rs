@@ -309,7 +309,10 @@ impl GameState {
             self.click_marker = None;
             return Some(Command::ObjectAction { x: obj.x, y: obj.y });
         }
-        let (tx, ty) = self.camera.screen_to_world(screen_w, screen_h, sx, sy);
+        let Some((tx, ty)) = self.unproject_tile(screen_w, screen_h, sx, sy) else {
+            // 3D: the ray missed the ground (sky / over the horizon)
+            return None;
+        };
         if self.map.blocked(tx, ty, self.player.plane) {
             self.push_chat("You can't walk there.");
             return None;
@@ -322,17 +325,72 @@ impl GameState {
         })
     }
 
+    /// Screen-space radius of entity hit-tests in 3D mode: at the default
+    /// distance one tile is ~70 px, so 24 px covers a ground marker diamond.
+    const HIT_RADIUS_3D: f32 = 24.0;
+
+    /// Projects the center of a tile to screen pixels for hit-tests,
+    /// dispatching between the 2D minimap camera and the 3D orbit camera
+    /// (`mode3d`). Off-screen 3D entities project to a far-away sentinel so
+    /// distance checks fail naturally.
+    pub fn project(&mut self, screen_w: f32, screen_h: f32, x: u16, y: u16) -> (f32, f32) {
+        if !self.mode3d {
+            return self.camera.world_to_screen(screen_w, screen_h, x, y);
+        }
+        let ground = self.map.corner_height(x, y, self.player.plane);
+        match self.cam3.world_to_screen(
+            screen_w,
+            screen_h,
+            [x as f32 + 0.5, ground + 0.05, y as f32 + 0.5],
+        ) {
+            Some((sx, sy)) => (sx, sy),
+            None => (-10000.0, -10000.0),
+        }
+    }
+
+    /// The tile under a screen point (2D inverse projection, or the 3D
+    /// ray-ground intersection). `None` when the 3D ray misses the ground.
+    pub fn unproject_tile(
+        &mut self,
+        screen_w: f32,
+        screen_h: f32,
+        sx: f32,
+        sy: f32,
+    ) -> Option<(u16, u16)> {
+        if !self.mode3d {
+            return Some(self.camera.screen_to_world(screen_w, screen_h, sx, sy));
+        }
+        let ground = self.cam3.target[1];
+        let hit = self
+            .cam3
+            .screen_to_ground(screen_w, screen_h, sx, sy, ground)?;
+        Some((
+            (hit[0].floor().clamp(0.0, 30000.0)) as u16,
+            (hit[2].floor().clamp(0.0, 30000.0)) as u16,
+        ))
+    }
+
     /// NPC hit test: the closest NPC whose tile contains the point.
-    fn npc_at(&self, screen_w: f32, screen_h: f32, sx: f32, sy: f32) -> Option<u16> {
+    fn npc_at(&mut self, screen_w: f32, screen_h: f32, sx: f32, sy: f32) -> Option<u16> {
+        let plane = self.player.plane;
+        let candidates: Vec<(u16, u16, u16)> = self
+            .npcs
+            .values()
+            .filter(|n| n.plane == plane)
+            .map(|n| (n.index, n.x, n.y))
+            .collect();
+        let radius = if self.mode3d {
+            Self::HIT_RADIUS_3D
+        } else {
+            self.camera.zoom * 0.7
+        };
         let mut best: Option<(u16, f32)> = None;
-        for npc in self.npcs.values() {
-            let (nx, ny) = self
-                .camera
-                .world_to_screen(screen_w, screen_h, npc.x, npc.y);
+        for (index, x, y) in candidates {
+            let (nx, ny) = self.project(screen_w, screen_h, x, y);
             let dist_sq = (nx - sx) * (nx - sx) + (ny - sy) * (ny - sy);
-            if dist_sq <= (self.camera.zoom * 0.7).powi(2) {
+            if dist_sq <= radius * radius {
                 if best.map(|(_, d)| dist_sq < d).unwrap_or(true) {
-                    best = Some((npc.index, dist_sq));
+                    best = Some((index, dist_sq));
                 }
             }
         }
@@ -341,24 +399,31 @@ impl GameState {
 
     /// Ground-item hit test: the closest item tile under the cursor.
     fn ground_item_at(
-        &self,
+        &mut self,
         screen_w: f32,
         screen_h: f32,
         sx: f32,
         sy: f32,
     ) -> Option<GroundItemView> {
+        let plane = self.player.plane;
+        let candidates: Vec<GroundItemView> = self
+            .ground_items
+            .iter()
+            .copied()
+            .filter(|i| i.plane == plane)
+            .collect();
+        let radius = if self.mode3d {
+            Self::HIT_RADIUS_3D * 0.85
+        } else {
+            self.camera.zoom * 0.6
+        };
         let mut best: Option<(GroundItemView, f32)> = None;
-        for item in &self.ground_items {
-            if item.plane != self.player.plane {
-                continue;
-            }
-            let (ix, iy) = self
-                .camera
-                .world_to_screen(screen_w, screen_h, item.x, item.y);
+        for item in candidates {
+            let (ix, iy) = self.project(screen_w, screen_h, item.x, item.y);
             let dist_sq = (ix - sx) * (ix - sx) + (iy - sy) * (iy - sy);
-            if dist_sq <= (self.camera.zoom * 0.6).powi(2) {
+            if dist_sq <= radius * radius {
                 if best.map(|(_, d)| dist_sq < d).unwrap_or(true) {
-                    best = Some((*item, dist_sq));
+                    best = Some((item, dist_sq));
                 }
             }
         }
@@ -367,19 +432,26 @@ impl GameState {
 
     /// Interactive-object hit test (depleted objects are skipped so clicks
     /// fall through to walking).
-    fn object_at(&self, screen_w: f32, screen_h: f32, sx: f32, sy: f32) -> Option<ObjectView> {
+    fn object_at(&mut self, screen_w: f32, screen_h: f32, sx: f32, sy: f32) -> Option<ObjectView> {
+        let plane = self.player.plane;
+        let candidates: Vec<ObjectView> = self
+            .objects
+            .iter()
+            .copied()
+            .filter(|o| o.plane == plane && o.depleted == 0)
+            .collect();
+        let radius = if self.mode3d {
+            Self::HIT_RADIUS_3D
+        } else {
+            self.camera.zoom * 0.7
+        };
         let mut best: Option<(ObjectView, f32)> = None;
-        for obj in &self.objects {
-            if obj.plane != self.player.plane || obj.depleted != 0 {
-                continue;
-            }
-            let (ox, oy) = self
-                .camera
-                .world_to_screen(screen_w, screen_h, obj.x, obj.y);
+        for obj in candidates {
+            let (ox, oy) = self.project(screen_w, screen_h, obj.x, obj.y);
             let dist_sq = (ox - sx) * (ox - sx) + (oy - sy) * (oy - sy);
-            if dist_sq <= (self.camera.zoom * 0.7).powi(2) {
+            if dist_sq <= radius * radius {
                 if best.map(|(_, d)| dist_sq < d).unwrap_or(true) {
-                    best = Some((*obj, dist_sq));
+                    best = Some((obj, dist_sq));
                 }
             }
         }
@@ -1294,5 +1366,67 @@ mod tests {
         }
         assert_eq!(s.chat.len(), 10);
         assert_eq!(s.chat.front().unwrap(), "line 5");
+    }
+
+    #[test]
+    fn mode3d_center_click_walks_to_camera_target() {
+        let mut s = state();
+        s.mode3d = true;
+        // camera hovers the player at its real ground height
+        let ground = s.map.corner_height(s.player.x, s.player.y, s.player.plane);
+        s.cam3.target = [s.player.x as f32 + 0.5, ground, s.player.y as f32 + 0.5];
+        let cmd = s.click(800.0, 600.0, 400.0, 300.0, false).expect("walks");
+        assert_eq!(
+            cmd,
+            Command::Walk {
+                x: s.player.x,
+                y: s.player.y,
+                run: false
+            }
+        );
+        assert_eq!(s.click_marker, Some((s.player.x, s.player.y)));
+    }
+
+    #[test]
+    fn mode3d_click_on_npc_attacks_it() {
+        let mut s = state();
+        s.mode3d = true;
+        let ground = s.map.corner_height(s.player.x, s.player.y, s.player.plane);
+        s.cam3.target = [s.player.x as f32 + 0.5, ground, s.player.y as f32 + 0.5];
+        s.handle_event(SessionEvent::NpcList(vec![NpcView {
+            index: 7,
+            npc_id: 1,
+            x: s.player.x,
+            y: s.player.y,
+            plane: 0,
+            hp_pct: 100,
+        }]));
+        let cmd = s.click(800.0, 600.0, 400.0, 300.0, false).expect("attacks");
+        assert_eq!(cmd, Command::AttackNpc(7));
+    }
+
+    #[test]
+    fn mode3d_sky_click_is_ignored() {
+        let mut s = state();
+        s.mode3d = true;
+        // degenerate pitch: even the top of the screen looks above the
+        // horizon, so the picking ray never meets the ground plane
+        s.cam3.pitch = 0.1;
+        s.cam3.target = [s.player.x as f32 + 0.5, 0.0, s.player.y as f32 + 0.5];
+        assert!(s.click(800.0, 600.0, 400.0, 10.0, false).is_none());
+        assert!(s.click_marker.is_none());
+    }
+
+    #[test]
+    fn mode3d_camera_follows_clamps() {
+        // the camera orbit limits mirror the RS client
+        let cam = crate::camera3::Camera3 {
+            pitch: 2.5,
+            dist: 500.0,
+            ..crate::camera3::Camera3::default()
+        };
+        let c = cam.clamped();
+        assert!((c.pitch - 1.5).abs() < 1e-5);
+        assert_eq!(c.dist, 40.0);
     }
 }

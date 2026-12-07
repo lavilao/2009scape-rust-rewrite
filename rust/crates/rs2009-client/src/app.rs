@@ -219,6 +219,28 @@ impl App {
         let Some(game) = &mut self.game else {
             return;
         };
+        if game.mode3d {
+            // RS-style camera: arrows orbit (yaw/pitch), wheel zooms (dist)
+            let (mut d_yaw, mut d_pitch) = (0.0f32, 0.0f32);
+            if self.keys_held.contains(&KeyCode::ArrowLeft) {
+                d_yaw -= 0.06;
+            }
+            if self.keys_held.contains(&KeyCode::ArrowRight) {
+                d_yaw += 0.06;
+            }
+            if self.keys_held.contains(&KeyCode::ArrowUp) {
+                d_pitch += 0.04;
+            }
+            if self.keys_held.contains(&KeyCode::ArrowDown) {
+                d_pitch -= 0.04;
+            }
+            if d_yaw != 0.0 || d_pitch != 0.0 {
+                game.cam3.yaw += d_yaw;
+                game.cam3.pitch += d_pitch;
+                game.cam3 = game.cam3.clamped();
+            }
+            return;
+        }
         let speed = 8.0;
         let (mut dx, mut dy) = (0.0f32, 0.0f32);
         if self.keys_held.contains(&KeyCode::ArrowLeft) || self.keys_held.contains(&KeyCode::KeyA) {
@@ -527,7 +549,12 @@ impl ApplicationHandler for App {
                             }
                         }
                     };
-                    game.camera.zoom_by(factor);
+                    if game.mode3d {
+                        // 3D: wheel pulls the orbit closer / farther
+                        game.cam3.dist = (game.cam3.dist / factor).clamp(4.0, 40.0);
+                    } else {
+                        game.camera.zoom_by(factor);
+                    }
                 }
             }
             WindowEvent::MouseInput {
