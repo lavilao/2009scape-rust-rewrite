@@ -1,7 +1,7 @@
 //! World view: camera projection + terrain colors from the real 530 cache
 //! (with a deterministic procedural fallback when the cache is absent).
 
-use rs2009_protocol::cache::{terrain_palette_color, DiskCache, TerrainChunk};
+use rs2009_protocol::cache::{terrain_palette_color, DiskCache, TerrainChunk, TerrainTile};
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -102,6 +102,23 @@ pub fn fallback_color(x: u16, y: u16) -> (u8, u8, u8) {
     }
 }
 
+/// Deterministic fallback relief (world Y in tile units) for the no-cache
+/// world: rolling hills from bilinearly-interpolated stable hash values on
+/// an 8-tile grid (smooth, same world every session).
+pub fn fallback_relief(x: u16, y: u16) -> f32 {
+    let lerp = |a: f32, b: f32, t: f32| a + (b - a) * t;
+    let cell = 8.0;
+    let (fx, fy) = (x as f32 / cell, y as f32 / cell);
+    let (ix, iy) = (fx.floor() as u16, fy.floor() as u16);
+    let (tx, ty) = (fx - ix as f32, fy - iy as f32);
+    let h = |cx: u16, cy: u16| {
+        let v = cx.wrapping_mul(0x9E37) ^ cy.wrapping_mul(0x7F4A);
+        (v % 9) as f32 * 0.3
+    };
+    let (h00, h10, h01, h11) = (h(ix, iy), h(ix + 1, iy), h(ix, iy + 1), h(ix + 1, iy + 1));
+    lerp(lerp(h00, h10, tx), lerp(h01, h11, tx), ty)
+}
+
 impl WorldMap {
     /// Opens the world map from a cache directory when present.
     pub fn open(cache_dir: Option<&Path>) -> Self {
@@ -171,6 +188,62 @@ impl WorldMap {
                 !chunk.is_walkable(lx, ly, plane)
             }
             None => false,
+        }
+    }
+
+    /// Raw terrain tile (copy) for mesh building.
+    pub fn tile(&mut self, x: u16, y: u16, plane: u8) -> Option<TerrainTile> {
+        let chunk_x = (x as i32) / 64;
+        let chunk_y = (y as i32) / 64;
+        self.chunk(chunk_x, chunk_y)
+            .map(|chunk| chunk.tiles[plane as usize][(x % 64) as usize][(y % 64) as usize])
+    }
+
+    /// World-space Y of the terrain corner at grid point (x, y). The RS map
+    /// format stores one explicit height per tile and interpolates the rest;
+    /// here an unset corner takes the average of its 8 neighbors' explicit
+    /// heights (0 when none), which keeps hills rolling instead of spiky.
+    /// Height units: the byte value of the map file over 16 = tile units
+    /// (the period client multiplies by 8 in a 128-unit tile).
+    pub fn corner_height(&mut self, x: u16, y: u16, plane: u8) -> f32 {
+        let scale = |h: u8| h as f32 / 16.0;
+        let explicit = |map: &mut Self, x: u16, y: u16| {
+            map.tile(x, y, plane)
+                .map(|t| {
+                    if t.height != 0 {
+                        Some(scale(t.height))
+                    } else {
+                        None
+                    }
+                })
+                .flatten()
+        };
+        if let Some(h) = explicit(self, x, y) {
+            return h;
+        }
+        // average the explicit neighbors (falling back to the deterministic
+        // fallback relief when no cache is present at all)
+        let mut sum = 0.0;
+        let mut count = 0;
+        for dy in -1i32..=1 {
+            for dx in -1i32..=1 {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                if nx < 0 || ny < 0 || nx > u16::MAX as i32 || ny > u16::MAX as i32 {
+                    continue;
+                }
+                if let Some(h) = explicit(self, nx as u16, ny as u16) {
+                    sum += h;
+                    count += 1;
+                }
+            }
+        }
+        if count > 0 {
+            return sum / count as f32;
+        }
+        if self.has_cache() {
+            0.0
+        } else {
+            fallback_relief(x, y)
         }
     }
 }

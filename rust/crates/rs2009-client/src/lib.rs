@@ -15,6 +15,7 @@
 pub mod app;
 pub mod camera3;
 pub mod game;
+pub mod mesh;
 pub mod render;
 pub mod render_gpu;
 pub mod session;

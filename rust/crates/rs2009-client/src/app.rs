@@ -4,7 +4,6 @@
 //! Window/GUI glue lives here; everything testable lives in the other
 //! modules so the crate stays testable headless.
 
-use crate::camera3::Camera3;
 use crate::game::{Command, GameState, SessionEvent};
 use crate::render::{Font, Screen, BLACK, DARK, GOLD, GRAY, WHITE};
 use crate::render_gpu::GpuRenderer;
@@ -179,6 +178,7 @@ impl App {
                         self.world_name.clone(),
                         self.login.username.trim().to_string(),
                     );
+                    game.mode3d = self.gpu.is_some();
                     if !message.is_empty() {
                         game.push_chat(&message);
                     }
@@ -577,22 +577,40 @@ impl ApplicationHandler for App {
                 self.poll_session();
                 self.pan_camera();
                 self.draw();
+                let mut lost_gpu = false;
                 if let Some(gpu) = self.gpu.as_mut() {
-                    let aspect = self.screen.width as f32 / self.screen.height as f32;
-                    let cam = Camera3::default();
-                    gpu.set_camera(&cam.view_proj(aspect));
-                    gpu.upload_hud(&self.screen.buf, self.screen.width, self.screen.height);
-                    let mut lost = false;
+                    let (w, h) = (self.screen.width, self.screen.height);
+                    let aspect = self.screen.width as f32 / self.screen.height.max(1) as f32;
+                    if let Some(game) = self.game.as_mut() {
+                        game.mode3d = true;
+                        // camera follows the player
+                        let ground =
+                            game.map
+                                .corner_height(game.player.x, game.player.y, game.player.plane);
+                        game.cam3.target = [
+                            game.player.x as f32 + 0.5,
+                            ground,
+                            game.player.y as f32 + 0.5,
+                        ];
+                        // terrain: rebuild only when the region anchor moves
+                        let anchor = game.current_anchor();
+                        if game.terrain_anchor != Some(anchor) {
+                            game.terrain_anchor = Some(anchor);
+                            let terrain = game.terrain_mesh();
+                            gpu.upload_terrain(&terrain.verts, &terrain.idx);
+                        }
+                        // entities: every frame
+                        let markers = game.marker_mesh();
+                        gpu.upload_markers(&markers.verts, &markers.idx);
+                        gpu.set_camera(&game.cam3.view_proj(aspect));
+                    }
+                    gpu.upload_hud(&self.screen.buf, w, h);
                     if let Err(err) = gpu.render() {
                         tracing::warn!(
                             ?err,
                             "GPU frame failed; switching to the software renderer"
                         );
-                        lost = true;
-                    }
-                    if lost {
-                        self.gpu = None;
-                        self.ensure_software_surface();
+                        lost_gpu = true;
                     }
                 } else if let Some(surface) = &mut self.surface {
                     if let Ok(mut buffer) = surface.buffer_mut() {
@@ -601,6 +619,14 @@ impl ApplicationHandler for App {
                         }
                         let _ = buffer.present();
                     }
+                }
+                if lost_gpu {
+                    self.gpu = None;
+                    if let Some(game) = self.game.as_mut() {
+                        game.mode3d = false;
+                        game.terrain_anchor = None;
+                    }
+                    self.ensure_software_surface();
                 }
                 if let Some(window) = &self.window {
                     window.request_redraw();

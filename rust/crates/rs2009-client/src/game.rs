@@ -1,6 +1,8 @@
 //! Game state: local player, NPCs, chat, camera — and the software renderer
 //! that draws the world + HUD into the screen buffer.
 
+use crate::camera3::Camera3;
+use crate::mesh;
 use crate::render::{pack, Font, Screen, BLACK, CYAN, DARK, GOLD, GRAY, GREEN, RED, WHITE};
 use crate::world::{Camera, WorldMap};
 use rs2009_protocol::packets::{item_action, GroundItemView, InvItemView, NpcView, ObjectView};
@@ -122,6 +124,12 @@ impl Default for LocalPlayer {
 /// Everything the playing screen needs.
 pub struct GameState {
     pub camera: Camera,
+    /// GPU mode: the 3D camera + world rendering (ADR 001).
+    pub cam3: Camera3,
+    pub mode3d: bool,
+    /// Region anchor of the uploaded terrain mesh, to rebuild on region
+    /// change only (mirrors the period clients' static region meshes).
+    pub terrain_anchor: Option<(i32, i32, u8)>,
     pub map: WorldMap,
     pub player: LocalPlayer,
     pub npcs: HashMap<u16, NpcView>,
@@ -151,6 +159,9 @@ impl GameState {
         camera.center_y = 3218.0;
         Self {
             camera,
+            cam3: Camera3::default(),
+            mode3d: false,
+            terrain_anchor: None,
             map: WorldMap::open(cache_dir),
             player: LocalPlayer::default(),
             npcs: HashMap::new(),
@@ -512,8 +523,62 @@ impl GameState {
 
     // ---- rendering --------------------------------------------------------
 
+    /// Terrain mesh around the player, anchored to the 16-tile region block
+    /// (see [`GameState::terrain_anchor`]).
+    pub fn terrain_mesh(&mut self) -> mesh::MeshBuilder {
+        let ax = (self.player.x as i32 / 16) * 16;
+        let ay = (self.player.y as i32 / 16) * 16;
+        mesh::build_terrain(&mut self.map, self.player.plane, ax, ay, 64)
+    }
+
+    /// The current terrain anchor (rebuild trigger for the caller).
+    pub fn current_anchor(&self) -> (i32, i32, u8) {
+        (
+            (self.player.x as i32 / 16) * 16,
+            (self.player.y as i32 / 16) * 16,
+            self.player.plane,
+        )
+    }
+
+    /// Per-frame marker mesh: ground diamonds for the local player, NPCs,
+    /// ground items and interactive objects (same colors as the 2D blips).
+    pub fn marker_mesh(&mut self) -> mesh::MeshBuilder {
+        let plane = self.player.plane;
+        let mut b = mesh::MeshBuilder::new();
+        for item in &self.ground_items {
+            if item.plane == plane {
+                let y = self.map.corner_height(item.x, item.y, plane);
+                b.ground_marker(item.x, item.y, y, [0.4, 1.0, 1.0], 0.55);
+            }
+        }
+        for obj in &self.objects {
+            if obj.plane == plane {
+                let y = self.map.corner_height(obj.x, obj.y, plane);
+                let color = if obj.depleted != 0 {
+                    [0.2, 0.2, 0.2]
+                } else {
+                    [0.12, 0.48, 0.12]
+                };
+                b.ground_marker(obj.x, obj.y, y, color, 0.85);
+            }
+        }
+        for npc in self.npcs.values() {
+            if npc.plane == plane {
+                let y = self.map.corner_height(npc.x, npc.y, plane);
+                b.ground_marker(npc.x, npc.y, y, [0.85, 0.1, 0.1], 0.7);
+            }
+        }
+        let y = self.map.corner_height(self.player.x, self.player.y, plane);
+        b.ground_marker(self.player.x, self.player.y, y, [1.0, 0.84, 0.0], 0.8);
+        b
+    }
+
     /// Draws the full playing screen.
     pub fn draw(&mut self, screen: &mut Screen, font: &mut Font) {
+        if self.mode3d {
+            self.draw_3d(screen, font);
+            return;
+        }
         let (w, h) = (screen.width as f32, screen.height as f32);
         // terrain tiles
         let zoom = self.camera.zoom;
@@ -688,6 +753,129 @@ impl GameState {
             true,
             uname,
         );
+
+        self.draw_hud(screen, font);
+        self.draw_item_panel(screen, font);
+    }
+
+    /// 3D mode: the wgpu backend draws the world (terrain mesh + markers);
+    /// the software screen only carries the alpha-composited HUD layer:
+    /// projected labels/bars for entities plus the usual chat/panels.
+    fn draw_3d(&mut self, screen: &mut Screen, font: &mut Font) {
+        let (w, h) = (screen.width as f32, screen.height as f32);
+        screen.clear_transparent();
+        let plane = self.player.plane;
+
+        // click marker cross at the walked tile
+        if let Some((mx, my)) = self.click_marker {
+            let y = self.map.corner_height(mx, my, plane) + 0.1;
+            if let Some((sx, sy)) =
+                self.cam3
+                    .world_to_screen(w, h, [mx as f32 + 0.5, y, my as f32 + 0.5])
+            {
+                let (sx, sy) = (sx as i32, sy as i32);
+                screen.line(sx - 6, sy - 6, sx + 6, sy + 6, GOLD);
+                screen.line(sx - 6, sy + 6, sx + 6, sy - 6, GOLD);
+            }
+        }
+
+        // NPCs: hp bar + label over the marker
+        for npc in self.npcs.values() {
+            if npc.plane != plane {
+                continue;
+            }
+            let y = self.map.corner_height(npc.x, npc.y, plane) + 1.0;
+            let Some((sx, sy)) =
+                self.cam3
+                    .world_to_screen(w, h, [npc.x as f32 + 0.5, y, npc.y as f32 + 0.5])
+            else {
+                continue;
+            };
+            let (sx, sy) = (sx as i32, sy as i32);
+            if npc.hp_pct < 100 {
+                screen.fill_rect(sx - 12, sy - 4, 24, 4, DARK);
+                screen.fill_rect(
+                    sx - 12,
+                    sy - 4,
+                    ((24.0 * npc.hp_pct as f32 / 100.0) as i32).max(0),
+                    4,
+                    GREEN,
+                );
+            }
+            let label = npc_name(npc.npc_id);
+            let tw = font.width(11, label);
+            font.draw(screen, sx - tw / 2, sy - 22, 11, WHITE, false, label);
+        }
+
+        // ground items: label under the marker
+        for item in &self.ground_items {
+            if item.plane != plane {
+                continue;
+            }
+            let y = self.map.corner_height(item.x, item.y, plane);
+            let Some((sx, sy)) =
+                self.cam3
+                    .world_to_screen(w, h, [item.x as f32 + 0.5, y, item.y as f32 + 0.5])
+            else {
+                continue;
+            };
+            let label = item_name(item.item_id);
+            let tw = font.width(10, label);
+            font.draw(
+                screen,
+                sx as i32 - tw / 2,
+                sy as i32 + 4,
+                10,
+                CYAN,
+                false,
+                label,
+            );
+        }
+
+        // interactive objects: label above
+        for obj in &self.objects {
+            if obj.plane != plane {
+                continue;
+            }
+            let y = self.map.corner_height(obj.x, obj.y, plane) + 1.0;
+            let Some((sx, sy)) =
+                self.cam3
+                    .world_to_screen(w, h, [obj.x as f32 + 0.5, y, obj.y as f32 + 0.5])
+            else {
+                continue;
+            };
+            let label = object_name(obj.obj_id);
+            let tw = font.width(10, label);
+            font.draw(
+                screen,
+                sx as i32 - tw / 2,
+                sy as i32 - 16,
+                10,
+                if obj.depleted != 0 { GRAY } else { GREEN },
+                false,
+                label,
+            );
+        }
+
+        // local player name
+        let y = self.map.corner_height(self.player.x, self.player.y, plane) + 1.0;
+        if let Some((sx, sy)) = self.cam3.world_to_screen(
+            w,
+            h,
+            [self.player.x as f32 + 0.5, y, self.player.y as f32 + 0.5],
+        ) {
+            let uname = self.username.as_str();
+            let tw = font.width(11, uname);
+            font.draw(
+                screen,
+                sx as i32 - tw / 2,
+                sy as i32 - 20,
+                11,
+                GOLD,
+                true,
+                uname,
+            );
+        }
 
         self.draw_hud(screen, font);
         self.draw_item_panel(screen, font);
