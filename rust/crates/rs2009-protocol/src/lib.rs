@@ -23,6 +23,7 @@ pub mod cache;
 pub mod isaac;
 pub mod js5;
 pub mod login;
+pub mod model;
 pub mod packets;
 pub mod worldlist;
 
@@ -34,6 +35,10 @@ pub use cache::{
 pub use isaac::IsaacCipher;
 pub use js5::{decode_js5_request, encode_js5_response, Js5Request};
 pub use login::{decode_handshake, HandshakeFrame, LoginBlock, LoginBlockBuilder};
+pub use model::{
+    decode_frame, decode_framemap, decode_loc_def, decode_model, decode_npc_def, decode_seq_def,
+    FrameDef, Framemap, LocDef, ModelData, NpcDef, SeqDef, Skeleton,
+};
 pub use worldlist::{decode_singleplayer_world_list, encode_singleplayer_world_list, WorldEntry};
 
 use thiserror::Error;

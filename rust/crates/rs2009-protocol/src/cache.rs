@@ -59,15 +59,32 @@ pub enum CacheError {
     CorruptRefTable(String),
     #[error("corrupt terrain data: {0}")]
     CorruptTerrain(String),
+    #[error("corrupt model data: {0}")]
+    CorruptModel(String),
 }
 
 /// Read-only view over the RS cache directory.
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct DiskCache {
     dat2: PathBuf,
     dir: PathBuf,
     /// XTEA keys per map region (from a sibling `xteas.json` when present).
     xtea: XteaKeys,
+    /// Parsed reference tables, parsed once per index (idx7's table is
+    /// ~636 KB — re-parsing per lookup would dominate model loading).
+    tables: std::sync::Mutex<HashMap<u8, std::sync::Arc<RefTable>>>,
+}
+
+impl Clone for DiskCache {
+    fn clone(&self) -> Self {
+        Self {
+            dat2: self.dat2.clone(),
+            dir: self.dir.clone(),
+            xtea: self.xtea.clone(),
+            // fresh (empty) table cache per clone; tables re-parse on demand
+            tables: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
 }
 
 impl DiskCache {
@@ -87,7 +104,12 @@ impl DiskCache {
             .and_then(|p| fs::read(p).ok())
             .and_then(|bytes| XteaKeys::from_upstream_json(&bytes).ok())
             .unwrap_or_default();
-        Ok(Self { dat2, dir, xtea })
+        Ok(Self {
+            dat2,
+            dir,
+            xtea,
+            tables: std::sync::Mutex::new(HashMap::new()),
+        })
     }
 
     /// Opens a cache, tolerating absence (returns None).
@@ -159,9 +181,20 @@ impl DiskCache {
     }
 
     /// Parses the reference table for `index` (file `index` in idx255).
-    pub fn ref_table(&self, index: u8) -> Result<RefTable, CacheError> {
+    /// Tables are parsed once and cached for the cache's lifetime (see
+    /// [`DiskCache::tables`]).
+    pub fn ref_table(&self, index: u8) -> Result<std::sync::Arc<RefTable>, CacheError> {
+        if let Ok(guard) = self.tables.lock() {
+            if let Some(table) = guard.get(&index) {
+                return Ok(table.clone());
+            }
+        }
         let data = self.read_data(255, index as u16)?;
-        RefTable::decode(&data)
+        let table = std::sync::Arc::new(RefTable::decode(&data)?);
+        if let Ok(mut guard) = self.tables.lock() {
+            guard.insert(index, table.clone());
+        }
+        Ok(table)
     }
 
     /// Looks up an archive id by its 32-bit jag name hash.
@@ -208,6 +241,112 @@ impl DiskCache {
             xtea_decrypt(&mut tail[..blocks], keys);
         }
         decompress_container(&container)
+    }
+
+    /// Splits a decompressed multi-file group into its `(sub_id, data)`
+    /// entries (upstream `CacheArchive.decodeGroup` / runejs store `Group`).
+    ///
+    /// Layout: the last byte is the stripe count; before it,
+    /// `stripes * files` big-endian i32 deltas. Within one stripe the
+    /// deltas are differences from the *previous file's* stripe length, so
+    /// accumulating them gives each file's length in that stripe. The file
+    /// data follows at offset 0, stripe-major and file-major within each
+    /// stripe. Single-file groups store the payload directly.
+    pub fn split_group(data: &[u8], sub_ids: &[u16]) -> Result<Vec<Vec<u8>>, CacheError> {
+        let files = sub_ids.len();
+        if files == 0 {
+            return Ok(Vec::new());
+        }
+        if files == 1 {
+            return Ok(vec![data.to_vec()]);
+        }
+        let min = 1 + 4 * files * 1;
+        if data.len() < min {
+            return Err(CacheError::CorruptPayload("group too short".into()));
+        }
+        let mut pos = data.len() - 1;
+        let stripes = data[pos] as usize;
+        if stripes == 0 || data.len() < 1 + 4 * files * stripes {
+            return Err(CacheError::CorruptPayload("bad stripe count".into()));
+        }
+        pos -= 4 * stripes * files; // start of the sizes footer
+                                    // pass 1: per-stripe file lengths (deltas accumulate across files)
+        let mut stripe_lens = vec![vec![0usize; files]; stripes];
+        let mut sizes = vec![0usize; files];
+        for s in 0..stripes {
+            let mut running = 0usize;
+            for f in 0..files {
+                // i32 deltas: later files can be smaller than earlier ones
+                let delta =
+                    i32::from_be_bytes([data[pos], data[pos + 1], data[pos + 2], data[pos + 3]])
+                        as i64;
+                pos += 4;
+                running = (running as i64 + delta).max(0) as usize;
+                stripe_lens[s][f] = running;
+                sizes[f] += running;
+            }
+        }
+        // pass 2: slice the data, stripe-major, file-major within stripes
+        let data_end = pos - 4 * stripes * files;
+        let mut cursor = 0usize;
+        let mut out: Vec<Vec<u8>> = (0..files).map(|_| Vec::new()).collect();
+        for s in 0..stripes {
+            for f in 0..files {
+                let len = stripe_lens[s][f];
+                if cursor + len > data_end {
+                    return Err(CacheError::CorruptPayload("group stripes overrun".into()));
+                }
+                out[f].extend_from_slice(&data[cursor..cursor + len]);
+                cursor += len;
+            }
+        }
+        if cursor != data_end {
+            return Err(CacheError::CorruptPayload(format!(
+                "group data region {data_end} bytes, stripes consumed {cursor}"
+            )));
+        }
+        for (size, id) in sizes.iter().zip(sub_ids.iter()) {
+            if *size == 0 {
+                return Err(CacheError::CorruptPayload(format!(
+                    "group file {id} decoded to zero bytes"
+                )));
+            }
+        }
+        Ok(out)
+    }
+
+    /// Reads every sub-file of archive `group` in `index`, in the group's
+    /// table order. Returns an empty vec when the archive is absent.
+    pub fn group_files(&self, index: u8, group: u16) -> Result<Vec<(u16, Vec<u8>)>, CacheError> {
+        let table = self.ref_table(index)?;
+        let Some(sub_ids) = table.sub_ids_of(group).map(|s| s.to_vec()) else {
+            return Ok(Vec::new());
+        };
+        let data = self.read_data(index, group)?;
+        let files = Self::split_group(&data, &sub_ids)?;
+        Ok(sub_ids.into_iter().zip(files).collect())
+    }
+
+    /// Reads one sub-file of archive `group` in `index` by its sub id.
+    /// Returns None when the group or the sub-file is absent.
+    pub fn group_file(
+        &self,
+        index: u8,
+        group: u16,
+        file: u16,
+    ) -> Result<Option<Vec<u8>>, CacheError> {
+        let files = self.group_files(index, group)?;
+        Ok(files
+            .into_iter()
+            .find(|(id, _)| *id == file)
+            .map(|(_, data)| data))
+    }
+
+    /// True when the archive `group` exists in `index`.
+    pub fn has_group(&self, index: u8, group: u16) -> bool {
+        self.ref_table(index)
+            .map(|t| t.sub_ids_of(group).is_some())
+            .unwrap_or(false)
     }
 }
 
@@ -568,6 +707,25 @@ impl<'a> SmartReader<'a> {
             Ok(v)
         }
     }
+
+    /// The ref-table "main" field: plain u16 on version 5/6 tables, smart on
+    /// version 7+ (see [`RefTable::decode`]).
+    fn main(&mut self, smart_main: bool) -> Result<u32, CacheError> {
+        if smart_main {
+            self.smart()
+        } else {
+            self.u16()
+        }
+    }
+
+    fn u16(&mut self) -> Result<u32, CacheError> {
+        if self.pos + 2 > self.data.len() {
+            return Err(CacheError::CorruptRefTable("unexpected end in u16".into()));
+        }
+        let v = u16::from_be_bytes([self.data[self.pos], self.data[self.pos + 1]]) as u32;
+        self.pos += 2;
+        Ok(v)
+    }
 }
 
 /// Parsed reference table (name-hash -> archive id is what we need).
@@ -577,10 +735,22 @@ pub struct RefTable {
     pub flags: u8,
     pub names: HashMap<i32, u16>,
     pub entry_count: usize,
+    /// Archive (group) ids, in table order.
+    pub ids: Vec<u16>,
+    /// Sub-file ids per archive, in table order (group stripes follow this
+    /// order, and config/skeleton files are addressed by sub id).
+    pub sub_ids: Vec<Vec<u16>>,
 }
 
 impl RefTable {
     /// Decodes a reference table payload (already decompressed).
+    ///
+    /// Main data type: version 7+ tables read counts and id deltas as the
+    /// JS5 "smart" (peek u16; high bit set => u32 & 0x7fffffff); version 5/6
+    /// tables read them as plain u16 — idx7 of the real 530 cache holds
+    /// 45 469 model files, above the smart threshold, which is how the two
+    /// encodings differ in practice (matching the upstream runejs store
+    /// reader: `format >= 7 ? smart_int : short`).
     pub fn decode(data: &[u8]) -> Result<Self, CacheError> {
         let mut r = SmartReader::new(data);
         let version = r.u8()?;
@@ -592,15 +762,16 @@ impl RefTable {
         if version >= 6 {
             let _revision = r.u32()?;
         }
+        let smart_main = version >= 7;
         let flags = r.u8()?;
         let named = flags & 0x01 != 0;
         let whirlpool = flags & 0x02 != 0;
-        let count = r.smart()? as usize;
+        let count = r.main(smart_main)? as usize;
 
         let mut ids = Vec::with_capacity(count);
         let mut acc = 0u32;
         for _ in 0..count {
-            acc = acc.wrapping_add(r.smart()?);
+            acc = acc.wrapping_add(r.main(smart_main)?);
             ids.push(acc as u16);
         }
         let mut names = HashMap::with_capacity(count);
@@ -628,12 +799,17 @@ impl RefTable {
         }
         let mut subcounts = Vec::with_capacity(count);
         for _ in 0..count {
-            subcounts.push(r.smart()? as usize);
+            subcounts.push(r.main(smart_main)? as usize);
         }
+        let mut sub_ids = Vec::with_capacity(count);
         for sub in &subcounts {
+            let mut subs = Vec::with_capacity(*sub);
+            let mut acc = 0u32;
             for _ in 0..*sub {
-                r.smart()?; // sub id deltas
+                acc = acc.wrapping_add(r.main(smart_main)?);
+                subs.push(acc as u16);
             }
+            sub_ids.push(subs);
         }
         if named {
             for sub in &subcounts {
@@ -648,12 +824,21 @@ impl RefTable {
             flags,
             names,
             entry_count: count,
+            ids,
+            sub_ids,
         })
     }
 
     /// Finds an archive id by name; None when absent.
     pub fn find_name(&self, name: &str) -> Option<u16> {
         self.names.get(&jag_name_hash(name)).copied()
+    }
+
+    /// The sub-file ids of archive `group`, or None when the archive is not
+    /// present in this index.
+    pub fn sub_ids_of(&self, group: u16) -> Option<&[u16]> {
+        let pos = self.ids.iter().position(|&id| id == group)?;
+        self.sub_ids.get(pos).map(|v| v.as_slice())
     }
 }
 
@@ -847,9 +1032,9 @@ mod tests {
         let mut b: Vec<u8> = vec![6];
         b.extend_from_slice(&1u32.to_be_bytes()); // revision (version >= 6)
         b.push(0x01); // named
-        b.extend_from_slice(&2u16.to_be_bytes()); // count (smart)
-        b.extend_from_slice(&3u16.to_be_bytes()); // id delta 1 -> 3 (smart)
-        b.extend_from_slice(&4u16.to_be_bytes()); // id delta 2 -> 7 (smart)
+        b.extend_from_slice(&2u16.to_be_bytes()); // count (u16 on version 6)
+        b.extend_from_slice(&3u16.to_be_bytes()); // id delta 1 -> 3 (u16)
+        b.extend_from_slice(&4u16.to_be_bytes()); // id delta 2 -> 7 (u16)
         b.extend_from_slice(&jag_name_hash("m50_50").to_be_bytes());
         b.extend_from_slice(&jag_name_hash("l50_50").to_be_bytes());
         for _ in 0..2 {
@@ -859,10 +1044,10 @@ mod tests {
             b.extend_from_slice(&0u32.to_be_bytes()); // revision
         }
         for _ in 0..2 {
-            b.extend_from_slice(&1u16.to_be_bytes()); // sub count (smart)
+            b.extend_from_slice(&1u16.to_be_bytes()); // sub count (u16)
         }
         for _ in 0..2 {
-            b.extend_from_slice(&0u16.to_be_bytes()); // sub id delta (smart)
+            b.extend_from_slice(&0u16.to_be_bytes()); // sub id delta (u16)
         }
         for _ in 0..2 {
             b.extend_from_slice(&0u32.to_be_bytes()); // sub name hash
@@ -872,6 +1057,42 @@ mod tests {
         assert_eq!(table.find_name("m50_50"), Some(3));
         assert_eq!(table.find_name("l50_50"), Some(7));
         assert_eq!(table.find_name("nope"), None);
+        assert_eq!(table.ids, vec![3, 7]);
+        assert_eq!(table.sub_ids_of(3), Some(&[0u16][..]));
+        assert_eq!(table.sub_ids_of(7), Some(&[0u16][..]));
+        assert_eq!(table.sub_ids_of(9), None);
+    }
+
+    #[test]
+    fn ref_table_v6_reads_large_counts_as_u16() {
+        // idx7 of the real 530 cache: 45 469 model files in a version-6
+        // table. A count >= 0x8000 must be read as a plain u16, not as the
+        // 4-byte smart form (this was a real decoder bug: the peek 0xB19D
+        // has its high bit set, which the smart reader misreads).
+        let count: u16 = 45_469;
+        let mut b: Vec<u8> = vec![6];
+        b.extend_from_slice(&0u32.to_be_bytes()); // revision
+        b.push(0x00); // flags: not named
+        b.extend_from_slice(&count.to_be_bytes());
+        let mut acc = 0u16;
+        for i in 0..count {
+            let delta = if i == 0 { 0 } else { 1 };
+            acc = acc.wrapping_add(delta);
+            b.extend_from_slice(&delta.to_be_bytes());
+        }
+        // dense ids 0..=count-1
+        assert_eq!(acc, count - 1);
+        for _ in 0..count {
+            b.extend_from_slice(&0u32.to_be_bytes()); // crc
+            b.extend_from_slice(&0u32.to_be_bytes()); // revision
+        }
+        for _ in 0..count {
+            b.extend_from_slice(&0u16.to_be_bytes()); // sub count 0
+        }
+        let table = RefTable::decode(&b).unwrap();
+        assert_eq!(table.entry_count, count as usize);
+        assert_eq!(table.ids.last().copied(), Some(count - 1));
+        assert!(table.names.is_empty());
     }
 
     #[test]

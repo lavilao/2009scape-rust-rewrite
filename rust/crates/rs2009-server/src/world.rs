@@ -48,6 +48,8 @@ pub struct NpcDef {
 }
 
 pub fn npc_def(npc_id: u16) -> NpcDef {
+    // npc ids verified against the real 530 cache definitions
+    // (rs2009-protocol reads them from index 18)
     match npc_id {
         0 => NpcDef {
             name: "Hans",
@@ -56,39 +58,25 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
             xp: 0.0,
             retaliates: false,
         },
-        1 | 2 => NpcDef {
+        1 | 2 | 3 => NpcDef {
             name: "Man",
             max_hp: 7,
             max_hit: 1,
             xp: 24.0,
             retaliates: true,
         },
-        3 | 4 => NpcDef {
+        4 | 5 | 6 => NpcDef {
             name: "Woman",
             max_hp: 7,
             max_hit: 1,
             xp: 24.0,
             retaliates: true,
         },
-        5 | 6 => NpcDef {
-            name: "Sheep",
-            max_hp: 8,
-            max_hit: 0,
-            xp: 16.0,
-            retaliates: false,
-        },
         7 => NpcDef {
             name: "Farmer",
             max_hp: 12,
             max_hit: 1,
             xp: 37.0,
-            retaliates: true,
-        },
-        8 => NpcDef {
-            name: "Cook",
-            max_hp: 10,
-            max_hit: 1,
-            xp: 32.0,
             retaliates: true,
         },
         9 => NpcDef {
@@ -98,8 +86,29 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
             xp: 47.0,
             retaliates: true,
         },
-        _ => NpcDef {
+        100 | 101 | 102 => NpcDef {
             name: "Goblin",
+            max_hp: 5,
+            max_hit: 1,
+            xp: 20.0,
+            retaliates: true,
+        },
+        42 | 43 => NpcDef {
+            name: "Sheep",
+            max_hp: 8,
+            max_hit: 0,
+            xp: 16.0,
+            retaliates: false,
+        },
+        278 => NpcDef {
+            name: "Cook",
+            max_hp: 10,
+            max_hit: 1,
+            xp: 32.0,
+            retaliates: true,
+        },
+        _ => NpcDef {
+            name: "NPC",
             max_hp: 5,
             max_hit: 1,
             xp: 20.0,
@@ -184,19 +193,24 @@ pub fn lumbridge_npc_spawns() -> Vec<NpcSpawn> {
             npc_id: 3,
             position: p(3222, 3225),
             wander_radius: 5,
-        }, // Woman
+        }, // Man
         NpcSpawn {
             npc_id: 4,
             position: p(3223, 3229),
             wander_radius: 4,
         }, // Woman
         NpcSpawn {
-            npc_id: 5,
+            npc_id: 6,
+            position: p(3224, 3227),
+            wander_radius: 4,
+        }, // Woman
+        NpcSpawn {
+            npc_id: 42,
             position: p(3231, 3206),
             wander_radius: 5,
         }, // Sheep
         NpcSpawn {
-            npc_id: 6,
+            npc_id: 43,
             position: p(3238, 3209),
             wander_radius: 6,
         }, // Sheep
@@ -206,7 +220,7 @@ pub fn lumbridge_npc_spawns() -> Vec<NpcSpawn> {
             wander_radius: 4,
         }, // Farmer
         NpcSpawn {
-            npc_id: 8,
+            npc_id: 278,
             position: p(3212, 3252),
             wander_radius: 3,
         }, // Cook
@@ -215,6 +229,16 @@ pub fn lumbridge_npc_spawns() -> Vec<NpcSpawn> {
             position: p(3221, 3232),
             wander_radius: 3,
         }, // Guard
+        NpcSpawn {
+            npc_id: 100,
+            position: p(3246, 3212),
+            wander_radius: 5,
+        }, // Goblin
+        NpcSpawn {
+            npc_id: 101,
+            position: p(3250, 3216),
+            wander_radius: 5,
+        }, // Goblin
     ]
 }
 

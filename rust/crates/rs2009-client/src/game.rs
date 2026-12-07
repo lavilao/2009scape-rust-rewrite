@@ -46,14 +46,16 @@ pub enum SessionEvent {
 
 /// Classic NPC id → display name (client-side mirror of the server table).
 pub fn npc_name(npc_id: u16) -> &'static str {
+    // ids verified against the real 530 cache npc definitions (index 18)
     match npc_id {
         0 => "Hans",
-        1 | 2 => "Man",
-        3 | 4 => "Woman",
-        5 | 6 => "Sheep",
+        1 | 2 | 3 => "Man",
+        4 | 5 | 6 => "Woman",
         7 => "Farmer",
-        8 => "Cook",
         9 => "Guard",
+        100 | 101 | 102 => "Goblin",
+        42 | 43 => "Sheep",
+        278 => "Cook",
         _ => "NPC",
     }
 }
