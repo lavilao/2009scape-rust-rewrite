@@ -13,7 +13,7 @@ the protocol honesty notes.
 | `rs2009-db` | SQLite port of the original MariaDB `global.sql`: members (bcrypt `$2a$12$`), highscores (24 skills), worlds, GE offers; `use_auth` strict vs auto-create login | `mysqld` + `global.sql` |
 | `rs2009-server` | tokio 600 ms tick engine; login service with ISAAC session ciphers; JS5 cache file server; world, players, movement (A* with real wall collisions), combat, skills, skilling actions, items (11,958 upstream definitions), ground items, NPCs with drops; Grand Exchange order book with autostock | `server.jar` singleplayer core |
 | `rs2009-launcher` | CLI: `run` / `init-db` / `reset-db` / `grant-admin` / `validate-config` / `sync-cache` / `fetch-cache` (downloads the real 530 cache); boots the native client (Java client stays opt-in via `client.jar`) | `run-windows.cmd`, `run-linux.sh` |
-| `rs2009-client` | Native graphical client: winit window + software framebuffer (no GPU/OpenGL), login screen, world render from the real cache with a procedural fallback, HUD/chat, inventory + equipment panel; plus headless smoke paths that drive JS5 + world list + login/logout in CI | the Java `client.jar` |
+| `rs2009-client` | Native graphical client: winit window + **wgpu 3D renderer** (real terrain from the cache, RS-style orbit camera, ray picking — ADR 001) with a software top-down fallback (`--renderer sw`), login screen, HUD/chat, inventory + equipment panel; plus headless smoke paths that drive JS5 + world list + login/logout in CI | the Java `client.jar` |
 
 ## Build & Test
 

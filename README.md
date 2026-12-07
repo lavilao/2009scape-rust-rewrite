@@ -53,11 +53,16 @@ still runs on the procedural world; get the real map with:
 | Left click | Walk (A* pathfinding around walls) · attack an NPC · pick up a drop · chop/mine/fish |
 | Shift + click | Run to the target (uses run energy) |
 | Right click (item panel) | Drop an inventory item |
-| Mouse wheel · arrows / WASD | Zoom · pan the camera |
+| Arrows (3D) · mouse wheel | Orbit the camera (yaw/pitch) · zoom in/out |
+| WASD · wheel · arrows (2D fallback) | Pan · zoom the top-down camera |
 | Enter | Chat, or `::pos` `::energy` `::npcs` `::home` commands |
 | I | Toggle inventory + equipment (click equips, right-click drops) |
 
-## What works (206 tests green)
+The client renders in 3D (real terrain from the cache) whenever a GPU is
+available; `--renderer sw` forces the software top-down view (what CI and
+headless machines use).
+
+## What works (224 tests green)
 
 | Piece | State | Issue |
 | --- | --- | --- |
@@ -66,15 +71,18 @@ still runs on the procedural world; get the real map with:
 | Item system | 11,958 definitions from the upstream `item_configs.json`, inventory + equipment on the wire, equip/unequip/drop, level requirements, strength bonuses feeding maxHit | [#32](https://github.com/lavilao/2009scape-rust-rewrite/issues/32) |
 | Trainable skills | Woodcutting (tree/oak), mining (copper/tin), fishing (net) — tools, level gates, depletion/regrow, level-up messages | [#33](https://github.com/lavilao/2009scape-rust-rewrite/issues/33) |
 | Real map + pathfinding | XTEA-decrypted 530 cache: terrain **and** `l`-file walls/corners; A* with corner clipping — you cannot walk through the Lumbridge castle | [#34](https://github.com/lavilao/2009scape-rust-rewrite/issues/34) |
-| Native client | winit window, software framebuffer (no GPU/OpenGL), login screen, world render from cache with procedural fallback, HUD (chat, position, energy, FPS), NPC/ground-item/object overlays, inventory panel | [#24](https://github.com/lavilao/2009scape-rust-rewrite/issues/24)–[#28](https://github.com/lavilao/2009scape-rust-rewrite/issues/28) |
+| 3D renderer (GPU) | wgpu backend (ADR 001): real 3D terrain mesh from the cache (heights + palette, per-face RS lighting), RS-style orbit camera (arrows/wheel), ray picking so click-to-walk/attack/pickup works on the 3D world, HUD alpha-composited on top; automatic software fallback (`--renderer sw`) | [#38](https://github.com/lavilao/2009scape-rust-rewrite/issues/38)–[#40](https://github.com/lavilao/2009scape-rust-rewrite/issues/40) |
+| Native client | winit window, wgpu GPU renderer with software fallback, login screen, world render from cache with procedural fallback, HUD (chat, position, energy, FPS), NPC/ground-item/object overlays + labels, inventory panel | [#24](https://github.com/lavilao/2009scape-rust-rewrite/issues/24)–[#28](https://github.com/lavilao/2009scape-rust-rewrite/issues/28) |
 | Launcher | `run / init-db / reset-db / grant-admin / validate-config / sync-cache / fetch-cache`; boots the native client (Java client stays opt-in via `client.jar`) | [#35](https://github.com/lavilao/2009scape-rust-rewrite/issues/35) |
 | Database | SQLite port of the MariaDB `global.sql`: bcrypt accounts, saves, 24-skill highscores, GE offers, world rows — no mysqld | [#3](https://github.com/lavilao/2009scape-rust-rewrite/issues/3) |
 | Grand Exchange | Order book (price-time priority, autostock for singleplayer) | [#4](https://github.com/lavilao/2009scape-rust-rewrite/issues/4) |
 
 ## What is still ahead
 
-- **3D rendering** — the client renders a top-down 2D view of the real map
-  (terrain colors, walls, blips); the 3D model renderer is the long-term goal.
+- **World objects in 3D** — trees/rocks/buildings as low-poly geometry
+  placed from the cache `loc` files ([#41](https://github.com/lavilao/2009scape-rust-rewrite/issues/41)),
+  then real cache models + animations ([#42](https://github.com/lavilao/2009scape-rust-rewrite/issues/42));
+  today they render as colored ground diamonds + labels.
 - **Bank & shops UI**, prayer/magic/ranged combat, cooking/firemaking on the
   skilling backbone, doors that open.
 - **RSA login mode** — the offline plain-text mode is the default; the RSA
@@ -97,9 +105,11 @@ JS5 **43593** (the real singleplayer defaults).
 
 ```bash
 cd rust
-cargo test --workspace        # 206 tests incl. live client↔server e2e:
+cargo test --workspace        # 224 tests incl. live client↔server e2e:
                               # login → walk → ::pos → kill a Man → loot →
                               # equip → chop a tree for logs + XP → logout
+# real-cache 3D terrain verification (needs a 530 cache dir):
+RS2009_CACHE=/path/to/cache cargo test -p rs2009-client --test terrain3d -- --ignored
 cargo fmt --all -- --check
 cargo clippy --workspace
 ```
@@ -122,8 +132,10 @@ rust/
 │   │                     #   items, ground items, GE order book
 │   ├── rs2009-launcher/  # CLI: run / init-db / reset-db / grant-admin /
 │   │                     #   validate-config / sync-cache / fetch-cache
-│   └── rs2009-client/    # native graphical client (winit + softbuffer)
-│                         #   + headless smoke paths for CI e2e
+│   └── rs2009-client/    # native graphical client (winit + wgpu with
+│                         #   softbuffer fallback; 3D terrain, RS-style
+│                         #   camera + picking — see docs/adr/001) and the
+│                         #   headless smoke paths for CI e2e
 └── game/                 # real config.json, worldprops/, data/
                           #   (item_configs.json, xteas.json, cache/ opt.)
 ```
