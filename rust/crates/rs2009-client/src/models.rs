@@ -301,7 +301,9 @@ pub fn push_model(
         for &v in tri {
             let mv = verts[v as usize];
             let mx = mv[0] * s;
-            let my = mv[1] * s;
+            // cache models are authored with +Y down (height above the
+            // origin is negative); our world is +Y up
+            let my = -mv[1] * s;
             let mz = mv[2] * s;
             let rx = mx * cos + mz * sin;
             let rz = -mx * sin + mz * cos;
@@ -377,9 +379,9 @@ impl Animation {
 /// units). Unanimated when the skeleton or frame is missing.
 pub fn animate_mesh(mesh: &CompositeMesh, skeleton: &Skeleton, frame_idx: u16) -> Vec<[f32; 3]> {
     let mut data = ModelData {
-        vx: mesh.mesh.verts.iter().map(|v| v[0] as i32 * 128).collect(),
-        vy: mesh.mesh.verts.iter().map(|v| v[1] as i32 * 128).collect(),
-        vz: mesh.mesh.verts.iter().map(|v| v[2] as i32 * 128).collect(),
+        vx: mesh.mesh.verts.iter().map(|v| v[0] as i32).collect(),
+        vy: mesh.mesh.verts.iter().map(|v| v[1] as i32).collect(),
+        vz: mesh.mesh.verts.iter().map(|v| v[2] as i32).collect(),
         skins: mesh.mesh.skins.clone(),
         tri: vec![],
         tri_color: vec![],
@@ -458,9 +460,9 @@ mod tests {
     }
 
     #[test]
-    fn push_model_rotates_and_scales() {
+    fn push_model_rotates_scales_and_flips_y() {
         let mut mesh = ModelMesh::default();
-        mesh.verts = vec![[128.0, 0.0, 0.0], [0.0, 64.0, 0.0], [0.0, 0.0, 128.0]];
+        mesh.verts = vec![[128.0, 0.0, 0.0], [0.0, -64.0, 0.0], [0.0, 0.0, 128.0]];
         mesh.tri = vec![[0, 1, 2]];
         mesh.colors = vec![[1.0; 3]];
         let mut b = MeshBuilder::new();
@@ -485,6 +487,7 @@ mod tests {
             (b.verts[0].pos[2] - 19.0).abs() < 1e-4,
             "x+128 lands one tile north"
         );
+        // model y=-64 (above the origin) renders half a tile above ground
         assert!(
             (b.verts[1].pos[1] - 2.5).abs() < 1e-4,
             "height /128 + ground"
