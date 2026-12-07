@@ -262,13 +262,17 @@ pub async fn handle_game_connection(
         &packets::encode_run_energy(100),
     )
     .await?;
-    let (position, npc_list) = {
+    let (position, npc_list, ground_list) = {
         let w = world.read().await;
         let player = w
             .players
             .get(&session.username)
             .expect("player just logged in");
-        (player.position, w.npc_list_frame())
+        (
+            player.position,
+            w.npc_list_frame(),
+            w.ground_item_list_frame(),
+        )
     };
     send_frame(
         &mut stream,
@@ -277,6 +281,7 @@ pub async fn handle_game_connection(
     )
     .await?;
     send_frame(&mut stream, &mut encode_cipher, &npc_list).await?;
+    send_frame(&mut stream, &mut encode_cipher, &ground_list).await?;
     for skill in 0..SKILL_COUNT {
         let (level, xp) = {
             let w = world.read().await;
@@ -397,6 +402,15 @@ async fn session_loop(
                     }
                 }
                 Err(err) => warn!(username, err, "bad attack payload"),
+            },
+            packets::OPCODE_PICKUP => match packets::decode_pickup(&payload) {
+                Ok((x, y, item_id)) => {
+                    let mut w = world.write().await;
+                    if !w.pickup_item(username, x, y, item_id) {
+                        tracing::debug!(username, x, y, item_id, "pickup missed");
+                    }
+                }
+                Err(err) => warn!(username, err, "bad pickup payload"),
             },
             _ => {
                 tracing::debug!(opcode, size, "unhandled opcode");

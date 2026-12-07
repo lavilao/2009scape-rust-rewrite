@@ -110,6 +110,42 @@ impl Player {
         }
     }
 
+    /// The classic inventory size (4 rows of 7 slots).
+    pub const INVENTORY_CAPACITY: usize = 28;
+
+    /// True for items that merge into one stack (coins, runes, arrows).
+    pub fn stackable(item_id: u16) -> bool {
+        matches!(item_id, 995 | 882 | 554..=562)
+    }
+
+    /// Adds an item to the inventory, stacking when possible. Returns false
+    /// when there is no free slot.
+    pub fn add_item(&mut self, id: u16, amount: u32) -> bool {
+        if Self::stackable(id) {
+            for stack in &mut self.inventory {
+                if stack.id == id {
+                    stack.amount = stack.amount.saturating_add(amount);
+                    return true;
+                }
+            }
+        }
+        if self.inventory.len() >= Self::INVENTORY_CAPACITY {
+            return false;
+        }
+        self.inventory.push(ItemStack { id, amount });
+        true
+    }
+
+    /// Counts how many of an item the player holds (inventory + equipment).
+    pub fn count_item(&self, id: u16) -> u32 {
+        self.inventory
+            .iter()
+            .chain(self.equipment.iter())
+            .filter(|s| s.id == id)
+            .map(|s| s.amount)
+            .sum()
+    }
+
     /// Max hitpoints from the Hitpoints level.
     pub fn max_hp(&self) -> i32 {
         self.skills.levels()[skill_id::HITPOINTS] as i32
@@ -174,5 +210,24 @@ mod tests {
     fn strength_bonus_defaults_zero() {
         let p = Player::from_save(1, "t", Rights::Player, IronManMode::None, &save(), 0);
         assert_eq!(p.strength_bonus(), 0);
+    }
+
+    #[test]
+    fn add_item_stacks_and_fills() {
+        let mut p = Player::from_save(1, "t", Rights::Player, IronManMode::None, &save(), 0);
+        p.inventory.clear();
+        assert!(p.add_item(995, 40));
+        assert!(p.add_item(995, 2));
+        assert_eq!(p.inventory.last().unwrap().amount, 42, "coins stack");
+        assert_eq!(p.inventory.len(), 1);
+        // bones never stack
+        assert!(p.add_item(526, 1));
+        assert!(p.add_item(526, 1));
+        assert_eq!(p.count_item(526), 2);
+        assert_eq!(p.inventory.len(), 3);
+        // fill to the cap
+        while p.add_item(526, 1) {}
+        assert_eq!(p.inventory.len(), Player::INVENTORY_CAPACITY);
+        assert!(!p.add_item(1351, 1), "inventory full refuses more");
     }
 }

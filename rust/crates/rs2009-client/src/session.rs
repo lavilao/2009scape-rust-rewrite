@@ -166,6 +166,7 @@ async fn run_session(
                 Command::Walk { x, y, run } => packets::encode_walk(x, y, run),
                 Command::Chat(text) => packets::encode_chat(&text),
                 Command::AttackNpc(index) => packets::encode_attack_npc(index),
+                Command::Pickup { x, y, item_id } => packets::encode_pickup(x, y, item_id),
                 Command::Logout => packets::encode_logout(),
             };
             if writer_frame_tx.send(frame).is_err() {
@@ -302,6 +303,15 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
         packets::OPCODE_NPC_REMOVE => packets::decode_npc_remove(payload)
             .ok()
             .map(SessionEvent::NpcRemove),
+        packets::OPCODE_GROUND_ITEM_LIST => packets::decode_ground_item_list(payload)
+            .ok()
+            .map(SessionEvent::GroundItemList),
+        packets::OPCODE_GROUND_ITEM_SPAWN => packets::decode_ground_item_spawn(payload)
+            .ok()
+            .map(SessionEvent::GroundItemSpawn),
+        packets::OPCODE_GROUND_ITEM_REMOVE => packets::decode_ground_item_remove(payload)
+            .ok()
+            .map(|(x, y, item_id)| SessionEvent::GroundItemRemove { x, y, item_id }),
         _ => None,
     }
 }
@@ -362,6 +372,44 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list, SessionEvent::NpcList(npcs));
+    }
+
+    #[test]
+    fn ground_item_event_decoding() {
+        let item = rs2009_protocol::packets::GroundItemView {
+            x: 3222,
+            y: 3219,
+            plane: 0,
+            item_id: 526,
+            amount: 1,
+        };
+        let list = decode_event(
+            packets::OPCODE_GROUND_ITEM_LIST,
+            &packets::encode_ground_item_list(&[item])[1..],
+        )
+        .unwrap();
+        assert_eq!(list, SessionEvent::GroundItemList(vec![item]));
+
+        let spawn = decode_event(
+            packets::OPCODE_GROUND_ITEM_SPAWN,
+            &packets::encode_ground_item_spawn(&item)[1..],
+        )
+        .unwrap();
+        assert_eq!(spawn, SessionEvent::GroundItemSpawn(item));
+
+        let remove = decode_event(
+            packets::OPCODE_GROUND_ITEM_REMOVE,
+            &packets::encode_ground_item_remove(3222, 3219, 526)[1..],
+        )
+        .unwrap();
+        assert_eq!(
+            remove,
+            SessionEvent::GroundItemRemove {
+                x: 3222,
+                y: 3219,
+                item_id: 526
+            }
+        );
     }
 
     #[test]

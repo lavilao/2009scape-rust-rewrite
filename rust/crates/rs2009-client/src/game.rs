@@ -1,9 +1,9 @@
 //! Game state: local player, NPCs, chat, camera — and the software renderer
 //! that draws the world + HUD into the screen buffer.
 
-use crate::render::{pack, Font, Screen, BLACK, DARK, GOLD, GRAY, GREEN, RED, WHITE};
+use crate::render::{pack, Font, Screen, BLACK, CYAN, DARK, GOLD, GRAY, GREEN, RED, WHITE};
 use crate::world::{Camera, WorldMap};
-use rs2009_protocol::packets::{NpcView, OPCODE_SKILLS};
+use rs2009_protocol::packets::{GroundItemView, NpcView, OPCODE_SKILLS};
 use std::collections::{HashMap, VecDeque};
 
 /// Commands the UI wants the session to send.
@@ -12,6 +12,7 @@ pub enum Command {
     Walk { x: u16, y: u16, run: bool },
     Chat(String),
     AttackNpc(u16),
+    Pickup { x: u16, y: u16, item_id: u16 },
     Logout,
 }
 
@@ -29,6 +30,9 @@ pub enum SessionEvent {
     NpcList(Vec<NpcView>),
     NpcUpdate(NpcView),
     NpcRemove(u16),
+    GroundItemList(Vec<GroundItemView>),
+    GroundItemSpawn(GroundItemView),
+    GroundItemRemove { x: u16, y: u16, item_id: u16 },
     Disconnected(String),
 }
 
@@ -43,6 +47,31 @@ pub fn npc_name(npc_id: u16) -> &'static str {
         8 => "Cook",
         9 => "Guard",
         _ => "NPC",
+    }
+}
+
+/// Classic item id → label (client-side mirror of the server names).
+pub fn item_name(id: u16) -> &'static str {
+    match id {
+        995 => "Coins",
+        526 => "Bones",
+        1351 => "Bronze axe",
+        1265 => "Bronze pickaxe",
+        590 => "Tinderbox",
+        303 => "Small fishing net",
+        1205 => "Bronze dagger",
+        1277 => "Bronze sword",
+        1171 => "Wooden shield",
+        841 => "Shortbow",
+        882 => "Bronze arrows",
+        554 => "Air rune",
+        555 => "Water rune",
+        556 => "Earth rune",
+        557 => "Fire rune",
+        558 => "Mind rune",
+        559 => "Body rune",
+        1511 => "Logs",
+        _ => "Item",
     }
 }
 
@@ -74,6 +103,7 @@ pub struct GameState {
     pub map: WorldMap,
     pub player: LocalPlayer,
     pub npcs: HashMap<u16, NpcView>,
+    pub ground_items: Vec<GroundItemView>,
     pub chat: VecDeque<String>,
     pub chat_input: String,
     pub chat_open: bool,
@@ -94,6 +124,7 @@ impl GameState {
             map: WorldMap::open(cache_dir),
             player: LocalPlayer::default(),
             npcs: HashMap::new(),
+            ground_items: Vec::new(),
             chat: VecDeque::new(),
             chat_input: String::new(),
             chat_open: false,
@@ -141,6 +172,16 @@ impl GameState {
             SessionEvent::NpcRemove(index) => {
                 self.npcs.remove(&index);
             }
+            SessionEvent::GroundItemList(items) => {
+                self.ground_items = items;
+            }
+            SessionEvent::GroundItemSpawn(item) => {
+                self.ground_items.push(item);
+            }
+            SessionEvent::GroundItemRemove { x, y, item_id } => {
+                self.ground_items
+                    .retain(|i| !(i.x == x && i.y == y && i.item_id == item_id));
+            }
             SessionEvent::LoginFailed(_)
             | SessionEvent::Connected
             | SessionEvent::Disconnected(_) => {}
@@ -178,7 +219,7 @@ impl GameState {
         Some(Command::Chat(text))
     }
 
-    /// Left-click: walk, or attack when an NPC was clicked.
+    /// Left-click: walk, attack an NPC, or pick up a ground item.
     pub fn click(
         &mut self,
         screen_w: f32,
@@ -190,6 +231,14 @@ impl GameState {
         if let Some(index) = self.npc_at(screen_w, screen_h, sx, sy) {
             self.click_marker = None;
             return Some(Command::AttackNpc(index));
+        }
+        if let Some(item) = self.ground_item_at(screen_w, screen_h, sx, sy) {
+            self.click_marker = None;
+            return Some(Command::Pickup {
+                x: item.x,
+                y: item.y,
+                item_id: item.item_id,
+            });
         }
         let (tx, ty) = self.camera.screen_to_world(screen_w, screen_h, sx, sy);
         if self.map.blocked(tx, ty, self.player.plane) {
@@ -219,6 +268,32 @@ impl GameState {
             }
         }
         best.map(|(idx, _)| idx)
+    }
+
+    /// Ground-item hit test: the closest item tile under the cursor.
+    fn ground_item_at(
+        &self,
+        screen_w: f32,
+        screen_h: f32,
+        sx: f32,
+        sy: f32,
+    ) -> Option<GroundItemView> {
+        let mut best: Option<(GroundItemView, f32)> = None;
+        for item in &self.ground_items {
+            if item.plane != self.player.plane {
+                continue;
+            }
+            let (ix, iy) = self
+                .camera
+                .world_to_screen(screen_w, screen_h, item.x, item.y);
+            let dist_sq = (ix - sx) * (ix - sx) + (iy - sy) * (iy - sy);
+            if dist_sq <= (self.camera.zoom * 0.6).powi(2) {
+                if best.map(|(_, d)| dist_sq < d).unwrap_or(true) {
+                    best = Some((*item, dist_sq));
+                }
+            }
+        }
+        best.map(|(item, _)| item)
     }
 
     // ---- rendering --------------------------------------------------------
@@ -320,6 +395,26 @@ impl GameState {
             }
         }
 
+        // ground items: small cyan diamond + label
+        for item in &self.ground_items {
+            if item.plane != self.player.plane {
+                continue;
+            }
+            let (sx, sy) = self.camera.world_to_screen(w, h, item.x, item.y);
+            let rad = (zoom * 0.22).max(2.5) as i32;
+            let (cx, cy) = (sx as i32, sy as i32);
+            // diamond outline
+            for (dx, dy) in [(-rad, 0), (rad, 0), (0, -rad), (0, rad)] {
+                screen.px(cx + dx, cy + dy, CYAN);
+                screen.px(cx + dx / 2, cy + dy / 2, CYAN);
+            }
+            if zoom >= 14.0 {
+                let label = item_name(item.item_id);
+                let tw = font.width(10, label);
+                font.draw(screen, cx - tw / 2, cy + rad + 3, 10, CYAN, false, label);
+            }
+        }
+
         // local player: gold dot with outline + name
         let (px, py) = self
             .camera
@@ -379,7 +474,7 @@ impl GameState {
         let prompt = if self.chat_open {
             format!("> {}_", self.chat_input)
         } else {
-            "> [Enter] chat | :: commands | click walk | shift+click run".to_string()
+            "> [Enter] chat | :: commands | click walk/NPC/item | shift+click run".to_string()
         };
         screen.blend_rect(4, h - 22, w - 8, 20, DARK, 220);
         font.draw(
@@ -512,6 +607,78 @@ mod tests {
         let (nx, ny) = s.camera.world_to_screen(640.0, 480.0, 3223, 3218);
         let cmd = s.click(640.0, 480.0, nx, ny, false).unwrap();
         assert_eq!(cmd, Command::AttackNpc(7));
+    }
+
+    #[test]
+    fn ground_item_events_update_list() {
+        let mut s = state();
+        let item = GroundItemView {
+            x: 3222,
+            y: 3219,
+            plane: 0,
+            item_id: 526,
+            amount: 1,
+        };
+        s.handle_event(SessionEvent::GroundItemList(vec![item]));
+        assert_eq!(s.ground_items.len(), 1);
+        let coins = GroundItemView {
+            x: 3223,
+            y: 3219,
+            plane: 0,
+            item_id: 995,
+            amount: 7,
+        };
+        s.handle_event(SessionEvent::GroundItemSpawn(coins));
+        assert_eq!(s.ground_items.len(), 2);
+        s.handle_event(SessionEvent::GroundItemRemove {
+            x: 3222,
+            y: 3219,
+            item_id: 526,
+        });
+        assert_eq!(
+            s.ground_items,
+            vec![coins],
+            "only the bones tile is removed"
+        );
+    }
+
+    #[test]
+    fn click_on_ground_item_picks_it_up() {
+        let mut s = state();
+        let item = GroundItemView {
+            x: 3223,
+            y: 3218,
+            plane: 0,
+            item_id: 526,
+            amount: 1,
+        };
+        s.handle_event(SessionEvent::GroundItemList(vec![item]));
+        let (ix, iy) = s.camera.world_to_screen(640.0, 480.0, 3223, 3218);
+        let cmd = s.click(640.0, 480.0, ix, iy, false).unwrap();
+        assert_eq!(
+            cmd,
+            Command::Pickup {
+                x: 3223,
+                y: 3218,
+                item_id: 526
+            }
+        );
+    }
+
+    #[test]
+    fn draw_includes_ground_item_pixels() {
+        let mut s = state();
+        s.ground_items.push(GroundItemView {
+            x: 3222,
+            y: 3219,
+            plane: 0,
+            item_id: 526,
+            amount: 1,
+        });
+        let mut screen = Screen::new(640, 480);
+        let mut font = Font::embedded();
+        s.draw(&mut screen, &mut font);
+        assert!(screen.differs_from(screen.buf[0], 0.02));
     }
 
     #[test]

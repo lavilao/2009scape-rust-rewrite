@@ -16,7 +16,7 @@ use rs2009_db::accounts::{LoginResult, Rights};
 use rs2009_db::ge::GeSide;
 use rs2009_db::saves::Position;
 use rs2009_db::Db;
-use rs2009_protocol::packets::{self, NpcView};
+use rs2009_protocol::packets::{self, GroundItemView, NpcView};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
@@ -220,6 +220,95 @@ const fn p(x: u16, y: u16) -> Position {
     Position { x, y, plane: 0 }
 }
 
+/// An item lying on a tile (NPC drop or player drop).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroundItem {
+    pub item_id: u16,
+    pub amount: u32,
+    pub position: Position,
+    /// Tick at which the item despawns if nobody picks it up.
+    pub despawn_at: u64,
+}
+
+impl GroundItem {
+    pub fn view(&self) -> packets::GroundItemView {
+        packets::GroundItemView {
+            x: self.position.x,
+            y: self.position.y,
+            plane: self.position.plane,
+            item_id: self.item_id,
+            amount: self.amount,
+        }
+    }
+}
+
+/// Ground items disappear after 5 minutes of ticking.
+pub const GROUND_ITEM_DESPAWN_TICKS: u64 = 500;
+
+/// Classic item ids used by the seeded drop tables.
+pub const ITEM_BONES: u16 = 526;
+pub const ITEM_COINS: u16 = 995;
+
+/// Rolls the drop table for a dying NPC (classic Lumbridge area loot).
+/// Every seeded NPC always drops bones; humans carry some coins.
+pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
+    use rand::Rng;
+    let mut rng = rand::thread_rng();
+    let mut drops = vec![(ITEM_BONES, 1)];
+    match npc_id {
+        // Hans (0) never fights, so no table is needed there.
+        1..=4 => {
+            // men and women carry a little change
+            if rng.gen_bool(0.6) {
+                drops.push((ITEM_COINS, rng.gen_range(3..=24)));
+            }
+        }
+        5..=6 => { /* sheep: bones only (raw lamb lands with cooking) */ }
+        7 | 8 => {
+            if rng.gen_bool(0.6) {
+                drops.push((ITEM_COINS, rng.gen_range(8..=32)));
+            }
+        }
+        9 => {
+            if rng.gen_bool(0.6) {
+                drops.push((ITEM_COINS, rng.gen_range(12..=48)));
+            }
+        }
+        _ => {
+            // goblins and the fallback table: small change
+            if rng.gen_bool(0.6) {
+                drops.push((ITEM_COINS, rng.gen_range(5..=24)));
+            }
+        }
+    }
+    drops
+}
+
+/// Classic item names for server messages (mirrored client-side for labels).
+pub fn item_name(id: u16) -> &'static str {
+    match id {
+        995 => "Coins",
+        526 => "Bones",
+        1351 => "Bronze axe",
+        1265 => "Bronze pickaxe",
+        590 => "Tinderbox",
+        303 => "Small fishing net",
+        1205 => "Bronze dagger",
+        1277 => "Bronze sword",
+        1171 => "Wooden shield",
+        841 => "Shortbow",
+        882 => "Bronze arrows",
+        554 => "Air rune",
+        555 => "Water rune",
+        556 => "Earth rune",
+        557 => "Fire rune",
+        558 => "Mind rune",
+        559 => "Body rune",
+        1511 => "Logs",
+        _ => "Item",
+    }
+}
+
 /// Mutable world state.
 pub struct WorldState {
     pub props: WorldProps,
@@ -231,6 +320,8 @@ pub struct WorldState {
     pub ge: GrandExchange,
     /// Outbound channels per logged-in player (username keyed).
     pub sessions: HashMap<String, SessionSender>,
+    /// Items lying on the ground (NPC drops, player drops).
+    pub ground_items: Vec<GroundItem>,
     /// Terrain collision when a real 530 cache is available; otherwise the
     /// pass-all map keeps the game playable.
     pub terrain: Option<crate::movement::TerrainMap>,
@@ -264,6 +355,7 @@ impl WorldState {
             npcs,
             ge,
             sessions: HashMap::new(),
+            ground_items: Vec::new(),
             terrain: None,
         };
         // Tests (and a cache-less install) can opt into terrain collisions via
@@ -330,6 +422,30 @@ impl WorldState {
         packets::encode_npc_list(&views)
     }
 
+    /// Snapshot of every ground item on the wire format.
+    pub fn ground_item_list_frame(&self) -> Vec<u8> {
+        let views: Vec<GroundItemView> = self.ground_items.iter().map(|i| i.view()).collect();
+        packets::encode_ground_item_list(&views)
+    }
+
+    /// Spawns an item on a tile and broadcasts the spawn to every session.
+    pub fn spawn_ground_item(&mut self, item_id: u16, amount: u32, position: Position) {
+        self.ground_items.push(GroundItem {
+            item_id,
+            amount,
+            position,
+            despawn_at: self.tick_count + GROUND_ITEM_DESPAWN_TICKS,
+        });
+        let view = GroundItemView {
+            x: position.x,
+            y: position.y,
+            plane: position.plane,
+            item_id,
+            amount,
+        };
+        self.broadcast(&packets::encode_ground_item_spawn(&view));
+    }
+
     // ---- ticking -----------------------------------------------------------
 
     /// One 600 ms tick.
@@ -338,6 +454,29 @@ impl WorldState {
         self.tick_players();
         self.tick_npcs();
         self.tick_combat();
+        self.tick_ground_items();
+    }
+
+    /// Removes ground items past their despawn tick.
+    fn tick_ground_items(&mut self) {
+        let tick = self.tick_count;
+        let expired: Vec<GroundItem> = self
+            .ground_items
+            .iter()
+            .filter(|i| tick >= i.despawn_at)
+            .copied()
+            .collect();
+        if expired.is_empty() {
+            return;
+        }
+        self.ground_items.retain(|i| tick < i.despawn_at);
+        for item in expired {
+            self.broadcast(&packets::encode_ground_item_remove(
+                item.position.x,
+                item.position.y,
+                item.item_id,
+            ));
+        }
     }
 
     fn tick_players(&mut self) {
@@ -569,6 +708,10 @@ impl WorldState {
                 npc.respawn_at = Some(tick + 16);
                 npc.target = None;
                 removals.push(target_idx);
+                // loot: bones (+ sometimes coins) land on the corpse tile
+                for (item_id, amount) in roll_npc_drops(npc_id) {
+                    self.spawn_ground_item(item_id, amount, npc_pos);
+                }
             } else {
                 let view = self
                     .npcs
@@ -713,6 +856,45 @@ impl WorldState {
         };
         player.combat_target = Some(index);
         player.walk_target = None;
+        true
+    }
+
+    /// Picks up a ground item (click on the tile). The player must stand on
+    /// or next to the item. Returns true when the item moved to the pack.
+    pub fn pickup_item(&mut self, username: &str, x: u16, y: u16, item_id: u16) -> bool {
+        let Some(player) = self.players.get(username) else {
+            return false;
+        };
+        // find the item on that tile
+        let Some(pos) = self
+            .ground_items
+            .iter()
+            .position(|i| i.position.x == x && i.position.y == y && i.item_id == item_id)
+        else {
+            return false; // already gone (or never existed)
+        };
+        let item = self.ground_items[pos];
+        if chebyshev(&player.position, &item.position) > 1 {
+            self.message(username, "You need to move closer to pick that up.");
+            return false;
+        }
+        // make room first so a full pack leaves the item on the ground
+        let Some(player) = self.players.get_mut(username) else {
+            return false;
+        };
+        if !player.add_item(item.item_id, item.amount) {
+            self.message(username, "You don't have enough inventory space.");
+            return false;
+        }
+        self.ground_items.remove(pos);
+        let label = item_name(item.item_id);
+        let text = if item.amount > 1 {
+            format!("You pick up the {label} ({})x.", item.amount)
+        } else {
+            format!("You pick up the {label}.")
+        };
+        self.message(username, &text);
+        self.broadcast(&packets::encode_ground_item_remove(x, y, item.item_id));
         true
     }
 
@@ -1159,5 +1341,133 @@ mod tests {
         assert!(world.attack_npc("coward", idx));
         assert!(world.set_walk_target("coward", 3222, 3218, false));
         assert!(world.players.get("coward").unwrap().combat_target.is_none());
+    }
+
+    #[test]
+    fn npc_death_drops_ground_items_and_frames() {
+        let mut world = test_world();
+        world.login_player("looter", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("looter", tx);
+        let man = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 1 && n.alive())
+            .unwrap();
+        let idx = man.index;
+        let pos = man.position;
+        world.players.get_mut("looter").unwrap().position = Position {
+            x: pos.x,
+            y: pos.y + 1,
+            plane: 0,
+        };
+        assert!(world.attack_npc("looter", idx));
+        let mut died = false;
+        for _ in 0..200 {
+            world.step_tick();
+            if !world.npcs.iter().any(|n| n.index == idx && n.alive()) {
+                died = true;
+                break;
+            }
+        }
+        assert!(died, "the Man should die eventually");
+        // bones always drop on the corpse tile
+        assert!(world
+            .ground_items
+            .iter()
+            .any(|i| i.item_id == ITEM_BONES && i.position == pos));
+        // and a spawn frame reached the session
+        let mut saw_spawn = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame[0] == packets::OPCODE_GROUND_ITEM_SPAWN {
+                saw_spawn = true;
+            }
+        }
+        assert!(saw_spawn, "sessions must hear about the drop");
+    }
+
+    #[test]
+    fn pickup_moves_item_into_inventory() {
+        let mut world = test_world();
+        world.login_player("grabber", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("grabber", tx);
+        let drop_tile = Position {
+            x: 3222,
+            y: 3219,
+            plane: 0,
+        };
+        world.spawn_ground_item(ITEM_BONES, 1, drop_tile);
+        let before = world.players.get("grabber").unwrap().inventory.len();
+        assert!(world.pickup_item("grabber", drop_tile.x, drop_tile.y, ITEM_BONES));
+        assert!(world.ground_items.is_empty());
+        let player = world.players.get("grabber").unwrap();
+        assert_eq!(player.inventory.len(), before + 1);
+        assert!(player.inventory.iter().any(|s| s.id == ITEM_BONES));
+        // remove frame broadcast
+        let mut saw_remove = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame[0] == packets::OPCODE_GROUND_ITEM_REMOVE {
+                saw_remove = true;
+            }
+        }
+        assert!(saw_remove);
+        // picking up again finds nothing
+        assert!(!world.pickup_item("grabber", drop_tile.x, drop_tile.y, ITEM_BONES));
+    }
+
+    #[test]
+    fn pickup_requires_closeness_and_space() {
+        let mut world = test_world();
+        world.login_player("faraway", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("faraway", tx);
+        // item 10 tiles away: refused
+        world.spawn_ground_item(ITEM_COINS, 5, p(3232, 3218));
+        assert!(!world.pickup_item("faraway", 3232, 3218, ITEM_COINS));
+        assert_eq!(world.ground_items.len(), 1);
+        // fill the pack (no coin stack in it, so coins cannot merge), then an
+        // adjacent item must stay on the ground
+        {
+            let player = world.players.get_mut("faraway").unwrap();
+            player.inventory.clear();
+            while player.add_item(526, 1) {}
+        }
+        let nearby = p(3222, 3219);
+        world.spawn_ground_item(ITEM_COINS, 5, nearby);
+        assert!(!world.pickup_item("faraway", nearby.x, nearby.y, ITEM_COINS));
+        assert!(world
+            .ground_items
+            .iter()
+            .any(|i| i.item_id == ITEM_COINS && i.position == nearby));
+    }
+
+    #[test]
+    fn ground_items_despawn_after_timeout() {
+        let mut world = test_world();
+        world.login_player("slowpoke", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("slowpoke", tx);
+        world.spawn_ground_item(ITEM_BONES, 1, p(3222, 3219));
+        // tick past the despawn deadline
+        for _ in 0..GROUND_ITEM_DESPAWN_TICKS + 1 {
+            world.step_tick();
+        }
+        assert!(world.ground_items.is_empty());
+        let mut saw_remove = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame[0] == packets::OPCODE_GROUND_ITEM_REMOVE {
+                saw_remove = true;
+            }
+        }
+        assert!(saw_remove, "despawn must broadcast a remove frame");
+    }
+
+    #[test]
+    fn drop_table_always_contains_bones() {
+        for id in 1..=9u16 {
+            let drops = roll_npc_drops(id);
+            assert!(drops.contains(&(ITEM_BONES, 1)), "npc {id} drops bones");
+        }
     }
 }

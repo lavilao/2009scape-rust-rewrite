@@ -153,7 +153,7 @@ impl App {
                         game.push_chat(&message);
                     }
                     game.push_chat(&format!("Logged in with rights {rights}."));
-                    game.push_chat("Left click: walk | click NPC: attack | Enter: chat");
+                    game.push_chat("Left click: walk | NPC: attack | item: pick up | Enter: chat");
                     self.game = Some(game);
                     self.state = ClientState::Playing;
                 }

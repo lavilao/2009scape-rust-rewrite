@@ -42,6 +42,18 @@ pub const OPCODE_NPC_UPDATE: u8 = 74;
 /// Server → client: one NPC despawned. Payload `[index u16]`.
 pub const OPCODE_NPC_REMOVE: u8 = 75;
 
+/// Server → client: full ground-item snapshot. Payload `[count u16]` then per
+/// item `[x u16][y u16][plane u8][item_id u16][amount u32]`.
+pub const OPCODE_GROUND_ITEM_LIST: u8 = 76;
+/// Server → client: one item appeared on a tile. Same per-item layout.
+pub const OPCODE_GROUND_ITEM_SPAWN: u8 = 77;
+/// Server → client: one item vanished (picked up or despawned). Payload
+/// `[x u16][y u16][item_id u16]`.
+pub const OPCODE_GROUND_ITEM_REMOVE: u8 = 78;
+/// Client → server: pick up the item at a tile. Payload
+/// `[x u16][y u16][item_id u16]`.
+pub const OPCODE_PICKUP: u8 = 79;
+
 /// Skill id constants for [`encode_skill_update`].
 pub mod skill_id {
     pub const ATTACK: usize = 0;
@@ -270,6 +282,107 @@ pub fn decode_npc_remove(payload: &[u8]) -> Result<u16, &'static str> {
     Ok(u16::from_be_bytes([payload[0], payload[1]]))
 }
 
+/// One ground item as seen on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GroundItemView {
+    pub x: u16,
+    pub y: u16,
+    pub plane: u8,
+    pub item_id: u16,
+    pub amount: u32,
+}
+
+fn encode_ground_item_into(w: &mut super::buffer::PacketWriter, item: &GroundItemView) {
+    w.write_u16(item.x);
+    w.write_u16(item.y);
+    w.write_u8(item.plane);
+    w.write_u16(item.item_id);
+    w.write_u32(item.amount);
+}
+
+fn decode_ground_item_view(
+    r: &mut super::buffer::PacketReader,
+) -> Result<GroundItemView, &'static str> {
+    Ok(GroundItemView {
+        x: r.read_u16().map_err(|_| "x")?,
+        y: r.read_u16().map_err(|_| "y")?,
+        plane: r.read_u8().map_err(|_| "plane")?,
+        item_id: r.read_u16().map_err(|_| "item_id")?,
+        amount: r.read_u32().map_err(|_| "amount")?,
+    })
+}
+
+/// Builds the ground-item list frame: `[opcode][count u16]` + per-item records.
+pub fn encode_ground_item_list(items: &[GroundItemView]) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_GROUND_ITEM_LIST);
+    w.write_u16(items.len() as u16);
+    for item in items {
+        encode_ground_item_into(&mut w, item);
+    }
+    w.into_bytes()
+}
+
+/// Decodes a ground-item list payload (after the opcode byte).
+pub fn decode_ground_item_list(payload: &[u8]) -> Result<Vec<GroundItemView>, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let count = r.read_u16().map_err(|_| "count")? as usize;
+    let mut items = Vec::with_capacity(count);
+    for _ in 0..count {
+        items.push(decode_ground_item_view(&mut r)?);
+    }
+    Ok(items)
+}
+
+/// Builds the single ground-item spawn frame: `[opcode][x u16][y u16]
+/// [plane u8][item_id u16][amount u32]`.
+pub fn encode_ground_item_spawn(item: &GroundItemView) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_GROUND_ITEM_SPAWN);
+    encode_ground_item_into(&mut w, item);
+    w.into_bytes()
+}
+
+/// Decodes a ground-item spawn payload.
+pub fn decode_ground_item_spawn(payload: &[u8]) -> Result<GroundItemView, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    decode_ground_item_view(&mut r)
+}
+
+/// Builds the ground-item remove frame: `[opcode][x u16][y u16][item_id u16]`.
+pub fn encode_ground_item_remove(x: u16, y: u16, item_id: u16) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_GROUND_ITEM_REMOVE);
+    w.write_u16(x);
+    w.write_u16(y);
+    w.write_u16(item_id);
+    w.into_bytes()
+}
+
+/// Decodes a ground-item remove payload: `(x, y, item_id)`.
+pub fn decode_ground_item_remove(payload: &[u8]) -> Result<(u16, u16, u16), &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let x = r.read_u16().map_err(|_| "x")?;
+    let y = r.read_u16().map_err(|_| "y")?;
+    let item_id = r.read_u16().map_err(|_| "item_id")?;
+    Ok((x, y, item_id))
+}
+
+/// Builds the pickup frame: `[opcode][x u16][y u16][item_id u16]`.
+pub fn encode_pickup(x: u16, y: u16, item_id: u16) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_PICKUP);
+    w.write_u16(x);
+    w.write_u16(y);
+    w.write_u16(item_id);
+    w.into_bytes()
+}
+
+/// Decodes a pickup payload: `(x, y, item_id)`.
+pub fn decode_pickup(payload: &[u8]) -> Result<(u16, u16, u16), &'static str> {
+    decode_ground_item_remove(payload)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,5 +483,44 @@ mod tests {
         let remove = encode_npc_remove(2);
         assert_eq!(remove[0], OPCODE_NPC_REMOVE);
         assert_eq!(decode_npc_remove(&remove[1..]).unwrap(), 2);
+    }
+
+    #[test]
+    fn ground_item_frames_round_trip() {
+        let items = vec![
+            GroundItemView {
+                x: 3222,
+                y: 3218,
+                plane: 0,
+                item_id: 526,
+                amount: 1,
+            },
+            GroundItemView {
+                x: 3225,
+                y: 3220,
+                plane: 1,
+                item_id: 995,
+                amount: 42,
+            },
+        ];
+        let list = encode_ground_item_list(&items);
+        assert_eq!(list[0], OPCODE_GROUND_ITEM_LIST);
+        assert_eq!(decode_ground_item_list(&list[1..]).unwrap(), items);
+
+        let spawn = encode_ground_item_spawn(&items[1]);
+        assert_eq!(spawn[0], OPCODE_GROUND_ITEM_SPAWN);
+        assert_eq!(decode_ground_item_spawn(&spawn[1..]).unwrap(), items[1]);
+
+        let remove = encode_ground_item_remove(3222, 3218, 526);
+        assert_eq!(remove[0], OPCODE_GROUND_ITEM_REMOVE);
+        assert_eq!(
+            decode_ground_item_remove(&remove[1..]).unwrap(),
+            (3222, 3218, 526)
+        );
+
+        let pickup = encode_pickup(3222, 3218, 526);
+        assert_eq!(pickup[0], OPCODE_PICKUP);
+        assert_eq!(decode_pickup(&pickup[1..]).unwrap(), (3222, 3218, 526));
+        assert!(decode_pickup(&[1, 2, 3]).is_err());
     }
 }

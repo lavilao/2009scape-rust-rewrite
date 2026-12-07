@@ -98,19 +98,20 @@ async fn login_wrong_password_is_rejected() {
     }
 }
 
-// ---- native client play flow (issues #29 + #30) --------------------------
+// ---- native client play flow (issues #29, #30, #31) -----------------------
 //
 // Drives the real GUI session (SessionHandle) against the real server with
 // one state machine: login → region + NPC list → walk (PLAYER_POS updates
 // over ticks) → ::pos chat command → attack the nearest NPC until it dies,
-// attack XP arrives, then a clean logout.
+// attack XP arrives, the loot drops on the ground and is picked up, then a
+// clean logout.
 
 use rs2009_client::game::{Command, SessionEvent};
 use rs2009_client::session::SessionHandle;
 use std::time::{Duration, Instant};
 
 #[test]
-fn play_flow_walk_chat_attack_e2e() {
+fn play_flow_walk_chat_attack_pickup_e2e() {
     let rt = tokio::runtime::Runtime::new().expect("runtime");
     let guard = rt.block_on(boot_server());
     let (game_port, _, _) = guard.ports;
@@ -128,6 +129,9 @@ fn play_flow_walk_chat_attack_e2e() {
     let mut pos_replied = false;
     let mut killed = false;
     let mut attack_xp = 0i64;
+    let mut loot_dropped: Option<(u16, u16, u16)> = None;
+    let mut pickup_sent = false;
+    let mut picked_up = false;
 
     let deadline = Instant::now() + Duration::from_secs(150);
     while Instant::now() < deadline {
@@ -166,10 +170,24 @@ fn play_flow_walk_chat_attack_e2e() {
             SessionEvent::Skill { skill: 0, xp, .. } => {
                 attack_xp = attack_xp.max(xp as i64);
             }
+            // the corpse loot spawns before the NPC_REMOVE frame arrives,
+            // so accept the first drop unconditionally
+            SessionEvent::GroundItemSpawn(item) if loot_dropped.is_none() => {
+                loot_dropped = Some((item.x, item.y, item.item_id));
+            }
+            SessionEvent::Message(m) if m.contains("pick up") => {
+                picked_up = true;
+            }
             SessionEvent::Disconnected(_) => break,
             _ => {}
         }
-        if killed && attack_xp > 0 && arrived && pos_replied {
+        if killed && loot_dropped.is_some() && !pickup_sent {
+            // the corpse dropped loot: grab it (the player is adjacent from melee)
+            let (x, y, item_id) = loot_dropped.expect("loot known");
+            session.send(Command::Pickup { x, y, item_id });
+            pickup_sent = true;
+        }
+        if killed && attack_xp > 0 && arrived && pos_replied && picked_up {
             break;
         }
     }
@@ -186,6 +204,8 @@ fn play_flow_walk_chat_attack_e2e() {
     assert!(pos_replied, "::pos chat command round trip");
     assert!(killed, "the attacked NPC died and despawned");
     assert!(attack_xp > 0, "attack XP packets arrived ({attack_xp})");
+    assert!(loot_dropped.is_some(), "the corpse dropped ground loot");
+    assert!(picked_up, "the loot was picked up into the pack");
 
     session.send(Command::Logout);
     // drain any leftover world updates until the disconnect arrives

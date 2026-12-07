@@ -18,6 +18,8 @@ pub const RED: u32 = 0xFF_00_00;
 pub const GREEN: u32 = 0x00_AA_00;
 pub const DARK: u32 = 0x18_18_18;
 pub const GRAY: u32 = 0x88_88_88;
+/// Ground-item blips and labels.
+pub const CYAN: u32 = 0x66_FF_FF;
 
 /// An owned RGB framebuffer.
 #[derive(Debug, Clone)]

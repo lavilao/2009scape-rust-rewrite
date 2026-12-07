@@ -701,8 +701,8 @@ mod tests {
         let b = terrain_palette_color(64, 0);
         assert_eq!(a, b);
         let (r, g, bl) = a;
-        // u8 bounds are guaranteed by the type; just make sure it renders something
-        assert!(r <= 255 && g <= 255 && bl <= 255);
+        // the palette should render some non-black colour for a real hue
+        assert!(r > 0 || g > 0 || bl > 0);
     }
 
     #[test]
