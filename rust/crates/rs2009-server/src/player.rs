@@ -6,6 +6,13 @@ use rs2009_db::accounts::{IronManMode, Rights};
 use rs2009_db::saves::{Appearance, ItemStack, PlayerSave, Position};
 use rs2009_protocol::packets::skill_id;
 
+/// A skilling action in progress (clicked object).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SkillAction {
+    pub obj_id: u16,
+    pub target: Position,
+}
+
 /// A logged-in player.
 #[derive(Debug, Clone)]
 pub struct Player {
@@ -31,6 +38,10 @@ pub struct Player {
     pub current_hp: i32,
     /// NPC world index being meleed.
     pub combat_target: Option<u16>,
+    /// Skilling object being worked (tree / rock / fishing spot).
+    pub skill_action: Option<SkillAction>,
+    /// Ticks until the next skilling success roll.
+    pub skilling_cooldown: u8,
     /// Ticks until the next player swing (4-tick attack speed).
     pub combat_cooldown: u8,
     /// Ticks until the NPC retaliates again.
@@ -67,6 +78,8 @@ impl Player {
             running: false,
             current_hp: 0,
             combat_target: None,
+            skill_action: None,
+            skilling_cooldown: 0,
             combat_cooldown: 0,
             npc_hit_cooldown: 0,
             last_sent_energy: 255,

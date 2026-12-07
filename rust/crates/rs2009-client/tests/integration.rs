@@ -98,13 +98,13 @@ async fn login_wrong_password_is_rejected() {
     }
 }
 
-// ---- native client play flow (issues #29, #30, #31) -----------------------
+// ---- native client play flow (issues #29, #30, #31, #32, #33) --------------
 //
 // Drives the real GUI session (SessionHandle) against the real server with
-// one state machine: login → region + NPC list → walk (PLAYER_POS updates
-// over ticks) → ::pos chat command → attack the nearest NPC until it dies,
-// attack XP arrives, the loot drops on the ground and is picked up, then a
-// clean logout.
+// one state machine: login → region + NPC list → walk → ::pos → attack
+// until the NPC dies → loot drops and is picked up → the starter sword is
+// equipped (max hit announced) → the tutorial tree is chopped for logs and
+// Woodcutting XP → clean logout.
 
 use rs2009_client::game::{Command, SessionEvent};
 use rs2009_client::session::SessionHandle;
@@ -136,6 +136,10 @@ fn play_flow_walk_chat_attack_pickup_e2e() {
     let mut equip_sent = false;
     let mut equipped = false;
     let mut max_hit_seen = false;
+    let mut chop_sent = false;
+    let mut got_logs = false;
+    let mut tree_chopped = false;
+    let mut woodcutting_xp = 0i64;
 
     let deadline = Instant::now() + Duration::from_secs(150);
     while Instant::now() < deadline {
@@ -196,6 +200,15 @@ fn play_flow_walk_chat_attack_pickup_e2e() {
             SessionEvent::Message(m) if m.contains("max hit is now") => {
                 max_hit_seen = true;
             }
+            SessionEvent::Inventory(items) if items.iter().any(|i| i.name == "Logs") => {
+                got_logs = true;
+            }
+            SessionEvent::ObjectUpdate(obj) if obj.obj_id == 1276 && obj.depleted == 1 => {
+                tree_chopped = true;
+            }
+            SessionEvent::Skill { skill: 8, xp, .. } => {
+                woodcutting_xp = woodcutting_xp.max(xp as i64);
+            }
             SessionEvent::Disconnected(_) => break,
             _ => {}
         }
@@ -213,7 +226,22 @@ fn play_flow_walk_chat_attack_pickup_e2e() {
             session.send(Command::Pickup { x, y, item_id });
             pickup_sent = true;
         }
-        if killed && attack_xp > 0 && arrived && pos_replied && picked_up && max_hit_seen {
+        // once the loot is in the pack, chop the tutorial tree by the spawn
+        // (the chase logic walks the player back from the corpse)
+        if picked_up && !chop_sent {
+            session.send(Command::ObjectAction { x: 3223, y: 3217 });
+            chop_sent = true;
+        }
+        if killed
+            && attack_xp > 0
+            && arrived
+            && pos_replied
+            && picked_up
+            && max_hit_seen
+            && got_logs
+            && tree_chopped
+            && woodcutting_xp > 0
+        {
             break;
         }
     }
@@ -234,6 +262,12 @@ fn play_flow_walk_chat_attack_pickup_e2e() {
     assert!(picked_up, "the loot was picked up into the pack");
     assert!(equipped, "the bronze sword reached the equipment panel");
     assert!(max_hit_seen, "the new max hit is announced after equipping");
+    assert!(got_logs, "chopping put Logs into the pack");
+    assert!(tree_chopped, "the tree depleted into a stump");
+    assert!(
+        woodcutting_xp > 0,
+        "Woodcutting XP arrived ({woodcutting_xp})"
+    );
 
     session.send(Command::Logout);
     // drain any leftover world updates until the disconnect arrives

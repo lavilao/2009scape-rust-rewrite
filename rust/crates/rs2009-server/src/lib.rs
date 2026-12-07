@@ -22,6 +22,7 @@ pub mod login_service;
 pub mod movement;
 pub mod net;
 pub mod player;
+pub mod skilling;
 pub mod skills;
 pub mod world;
 

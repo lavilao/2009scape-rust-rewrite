@@ -262,7 +262,7 @@ pub async fn handle_game_connection(
         &packets::encode_run_energy(100),
     )
     .await?;
-    let (position, npc_list, ground_list) = {
+    let (position, npc_list, ground_list, object_list) = {
         let w = world.read().await;
         let player = w
             .players
@@ -272,6 +272,7 @@ pub async fn handle_game_connection(
             player.position,
             w.npc_list_frame(),
             w.ground_item_list_frame(),
+            w.object_list_frame(),
         )
     };
     send_frame(
@@ -282,6 +283,7 @@ pub async fn handle_game_connection(
     .await?;
     send_frame(&mut stream, &mut encode_cipher, &npc_list).await?;
     send_frame(&mut stream, &mut encode_cipher, &ground_list).await?;
+    send_frame(&mut stream, &mut encode_cipher, &object_list).await?;
     let (inv_frame, equip_frame) = {
         let w = world.read().await;
         let player = w
@@ -435,6 +437,15 @@ async fn session_loop(
                     w.item_action(username, slot, action);
                 }
                 Err(err) => warn!(username, err, "bad item action payload"),
+            },
+            packets::OPCODE_OBJECT_ACTION => match packets::decode_object_action(&payload) {
+                Ok((x, y)) => {
+                    let mut w = world.write().await;
+                    if !w.object_action(username, x, y) {
+                        tracing::debug!(username, x, y, "object action missed");
+                    }
+                }
+                Err(err) => warn!(username, err, "bad object action payload"),
             },
             _ => {
                 tracing::debug!(opcode, size, "unhandled opcode");

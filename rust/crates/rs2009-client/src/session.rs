@@ -168,6 +168,7 @@ async fn run_session(
                 Command::AttackNpc(index) => packets::encode_attack_npc(index),
                 Command::Pickup { x, y, item_id } => packets::encode_pickup(x, y, item_id),
                 Command::ItemAction { slot, action } => packets::encode_item_action(slot, action),
+                Command::ObjectAction { x, y } => packets::encode_object_action(x, y),
                 Command::Logout => packets::encode_logout(),
             };
             if writer_frame_tx.send(frame).is_err() {
@@ -319,6 +320,12 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
         packets::OPCODE_EQUIPMENT => packets::decode_equipment(payload)
             .ok()
             .map(SessionEvent::Equipment),
+        packets::OPCODE_OBJECTS => packets::decode_object_list(payload)
+            .ok()
+            .map(SessionEvent::ObjectList),
+        packets::OPCODE_OBJECT_UPDATE => packets::decode_object_update(payload)
+            .ok()
+            .map(SessionEvent::ObjectUpdate),
         _ => None,
     }
 }

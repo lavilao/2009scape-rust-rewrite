@@ -3,7 +3,7 @@
 
 use crate::render::{pack, Font, Screen, BLACK, CYAN, DARK, GOLD, GRAY, GREEN, RED, WHITE};
 use crate::world::{Camera, WorldMap};
-use rs2009_protocol::packets::{item_action, GroundItemView, InvItemView, NpcView};
+use rs2009_protocol::packets::{item_action, GroundItemView, InvItemView, NpcView, ObjectView};
 use std::collections::{HashMap, VecDeque};
 
 /// Commands the UI wants the session to send.
@@ -14,6 +14,7 @@ pub enum Command {
     AttackNpc(u16),
     Pickup { x: u16, y: u16, item_id: u16 },
     ItemAction { slot: u8, action: u8 },
+    ObjectAction { x: u16, y: u16 },
     Logout,
 }
 
@@ -36,6 +37,8 @@ pub enum SessionEvent {
     GroundItemRemove { x: u16, y: u16, item_id: u16 },
     Inventory(Vec<InvItemView>),
     Equipment(Vec<InvItemView>),
+    ObjectList(Vec<ObjectView>),
+    ObjectUpdate(ObjectView),
     Disconnected(String),
 }
 
@@ -74,7 +77,23 @@ pub fn item_name(id: u16) -> &'static str {
         558 => "Mind rune",
         559 => "Body rune",
         1511 => "Logs",
+        1521 => "Oak logs",
+        317 => "Raw shrimps",
+        436 => "Copper ore",
+        438 => "Tin ore",
         _ => "Item",
+    }
+}
+
+/// Interactive object id → label (client-side mirror of the server table).
+pub fn object_name(obj_id: u16) -> &'static str {
+    match obj_id {
+        1276 => "Tree",
+        1278 => "Oak",
+        316 => "Fishing spot",
+        2090 => "Copper rock",
+        2094 => "Tin rock",
+        _ => "Object",
     }
 }
 
@@ -107,6 +126,8 @@ pub struct GameState {
     pub player: LocalPlayer,
     pub npcs: HashMap<u16, NpcView>,
     pub ground_items: Vec<GroundItemView>,
+    /// Interactive objects (trees, rocks, fishing spots) by tile.
+    pub objects: Vec<ObjectView>,
     /// Backpack contents (slot, id, amount, name).
     pub inventory: Vec<InvItemView>,
     /// Worn equipment (slot, id, amount, name).
@@ -134,6 +155,7 @@ impl GameState {
             player: LocalPlayer::default(),
             npcs: HashMap::new(),
             ground_items: Vec::new(),
+            objects: Vec::new(),
             inventory: Vec::new(),
             equipment: Vec::new(),
             inv_open: true,
@@ -200,6 +222,20 @@ impl GameState {
             SessionEvent::Equipment(items) => {
                 self.equipment = items;
             }
+            SessionEvent::ObjectList(objects) => {
+                self.objects = objects;
+            }
+            SessionEvent::ObjectUpdate(obj) => {
+                if let Some(slot) = self
+                    .objects
+                    .iter_mut()
+                    .find(|o| o.x == obj.x && o.y == obj.y && o.plane == obj.plane)
+                {
+                    *slot = obj;
+                } else {
+                    self.objects.push(obj);
+                }
+            }
             SessionEvent::LoginFailed(_)
             | SessionEvent::Connected
             | SessionEvent::Disconnected(_) => {}
@@ -258,6 +294,10 @@ impl GameState {
                 item_id: item.item_id,
             });
         }
+        if let Some(obj) = self.object_at(screen_w, screen_h, sx, sy) {
+            self.click_marker = None;
+            return Some(Command::ObjectAction { x: obj.x, y: obj.y });
+        }
         let (tx, ty) = self.camera.screen_to_world(screen_w, screen_h, sx, sy);
         if self.map.blocked(tx, ty, self.player.plane) {
             self.push_chat("You can't walk there.");
@@ -312,6 +352,27 @@ impl GameState {
             }
         }
         best.map(|(item, _)| item)
+    }
+
+    /// Interactive-object hit test (depleted objects are skipped so clicks
+    /// fall through to walking).
+    fn object_at(&self, screen_w: f32, screen_h: f32, sx: f32, sy: f32) -> Option<ObjectView> {
+        let mut best: Option<(ObjectView, f32)> = None;
+        for obj in &self.objects {
+            if obj.plane != self.player.plane || obj.depleted != 0 {
+                continue;
+            }
+            let (ox, oy) = self
+                .camera
+                .world_to_screen(screen_w, screen_h, obj.x, obj.y);
+            let dist_sq = (ox - sx) * (ox - sx) + (oy - sy) * (oy - sy);
+            if dist_sq <= (self.camera.zoom * 0.7).powi(2) {
+                if best.map(|(_, d)| dist_sq < d).unwrap_or(true) {
+                    best = Some((*obj, dist_sq));
+                }
+            }
+        }
+        best.map(|(obj, _)| obj)
     }
 
     // ---- item panels (inventory + equipment) --------------------------------
@@ -565,6 +626,41 @@ impl GameState {
                 let label = item_name(item.item_id);
                 let tw = font.width(10, label);
                 font.draw(screen, cx - tw / 2, cy + rad + 3, 10, CYAN, false, label);
+            }
+        }
+
+        // interactive objects: green squares (dimmed when depleted)
+        for obj in &self.objects {
+            if obj.plane != self.player.plane {
+                continue;
+            }
+            let (sx, sy) = self.camera.world_to_screen(w, h, obj.x, obj.y);
+            let size = ((zoom * 0.8).ceil() as i32).max(4);
+            let (x0, y0) = (sx as i32 - size / 2, sy as i32 - size / 2);
+            let color = if obj.depleted != 0 {
+                0x35_35_35 // stump / empty rock: dark grey
+            } else {
+                0x1F_7A_1F // healthy tree / rock / spot: deep green
+            };
+            screen.fill_rect(x0, y0, size, size, color);
+            screen.rect_outline(x0, y0, size, size, BLACK);
+            if zoom >= 14.0 {
+                let label = object_name(obj.obj_id);
+                let tw = font.width(10, label);
+                let ty = if obj.depleted != 0 {
+                    y0 + size + 2
+                } else {
+                    y0 - 14
+                };
+                font.draw(
+                    screen,
+                    x0 + size / 2 - tw / 2,
+                    ty,
+                    10,
+                    if obj.depleted != 0 { GRAY } else { GREEN },
+                    false,
+                    label,
+                );
             }
         }
 
@@ -912,6 +1008,53 @@ mod tests {
         // closed panel swallows nothing
         s.inv_open = false;
         assert_eq!(s.click_panel(w, sx, sy, false), None);
+    }
+
+    #[test]
+    fn object_events_update_and_clicks() {
+        let mut s = state();
+        let tree = ObjectView {
+            x: 3223,
+            y: 3217,
+            plane: 0,
+            obj_id: 1276,
+            depleted: 0,
+        };
+        s.handle_event(SessionEvent::ObjectList(vec![tree]));
+        assert_eq!(s.objects.len(), 1);
+        // depletion update flips the state
+        let mut stump = tree;
+        stump.depleted = 1;
+        s.handle_event(SessionEvent::ObjectUpdate(stump));
+        assert_eq!(s.objects[0].depleted, 1);
+        // clicking a depleted object falls through to walking
+        let (tx, ty) = s.camera.world_to_screen(640.0, 480.0, 3223, 3217);
+        match s.click(640.0, 480.0, tx, ty, false).unwrap() {
+            Command::Walk { .. } => {}
+            other => panic!("stump click should walk, got {other:?}"),
+        }
+        // a healthy tree is clickable
+        let mut alive = tree;
+        alive.depleted = 0;
+        s.handle_event(SessionEvent::ObjectUpdate(alive));
+        let cmd = s.click(640.0, 480.0, tx, ty, false).unwrap();
+        assert_eq!(cmd, Command::ObjectAction { x: 3223, y: 3217 });
+    }
+
+    #[test]
+    fn draw_includes_object_pixels() {
+        let mut s = state();
+        s.objects.push(ObjectView {
+            x: 3223,
+            y: 3217,
+            plane: 0,
+            obj_id: 1276,
+            depleted: 0,
+        });
+        let mut screen = Screen::new(640, 480);
+        let mut font = Font::embedded();
+        s.draw(&mut screen, &mut font);
+        assert!(screen.differs_from(screen.buf[0], 0.02));
     }
 
     #[test]

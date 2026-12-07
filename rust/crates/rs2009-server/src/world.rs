@@ -8,7 +8,8 @@
 use crate::ge::GrandExchange;
 use crate::items::ItemDefs;
 use crate::movement::{OpenWorldMap, TileMap};
-use crate::player::Player;
+use crate::player::{Player, SkillAction};
+use crate::skilling::{lumbridge_skill_objects, skill_object_def, SkillObjectDef};
 use crate::skills::SkillGain;
 use crate::ServerError;
 use rand::Rng;
@@ -306,7 +307,36 @@ pub fn item_name(id: u16) -> &'static str {
         558 => "Mind rune",
         559 => "Body rune",
         1511 => "Logs",
+        1521 => "Oak logs",
+        317 => "Raw shrimps",
+        436 => "Copper ore",
+        438 => "Tin ore",
         _ => "Item",
+    }
+}
+
+/// A live interactive object (tree / rock / fishing spot).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LiveObject {
+    pub obj_id: u16,
+    pub position: Position,
+    /// None = ready, Some(tick) = depleted until that tick.
+    pub respawn_at: Option<u64>,
+}
+
+impl LiveObject {
+    pub fn view(&self) -> packets::ObjectView {
+        packets::ObjectView {
+            x: self.position.x,
+            y: self.position.y,
+            plane: self.position.plane,
+            obj_id: self.obj_id,
+            depleted: u8::from(!self.ready()),
+        }
+    }
+
+    pub fn ready(&self) -> bool {
+        self.respawn_at.is_none()
     }
 }
 
@@ -325,6 +355,8 @@ pub struct WorldState {
     pub ground_items: Vec<GroundItem>,
     /// Item definitions (upstream JSON data file or the classic fallback).
     pub item_defs: ItemDefs,
+    /// Interactive skilling objects (trees, rocks, fishing spots).
+    pub objects: Vec<LiveObject>,
     /// Terrain collision when a real 530 cache is available; otherwise the
     /// pass-all map keeps the game playable.
     pub terrain: Option<crate::movement::TerrainMap>,
@@ -360,6 +392,14 @@ impl WorldState {
             sessions: HashMap::new(),
             ground_items: Vec::new(),
             item_defs: ItemDefs::fallback(),
+            objects: lumbridge_skill_objects()
+                .into_iter()
+                .map(|(obj_id, position)| LiveObject {
+                    obj_id,
+                    position,
+                    respawn_at: None,
+                })
+                .collect(),
             terrain: None,
         };
         // Tests (and a cache-less install) can opt into terrain collisions via
@@ -432,6 +472,12 @@ impl WorldState {
         packets::encode_ground_item_list(&views)
     }
 
+    /// Snapshot of every interactive object on the wire format.
+    pub fn object_list_frame(&self) -> Vec<u8> {
+        let views: Vec<packets::ObjectView> = self.objects.iter().map(|o| o.view()).collect();
+        packets::encode_object_list(&views)
+    }
+
     /// Spawns an item on a tile and broadcasts the spawn to every session.
     pub fn spawn_ground_item(&mut self, item_id: u16, amount: u32, position: Position) {
         self.ground_items.push(GroundItem {
@@ -459,6 +505,216 @@ impl WorldState {
         self.tick_npcs();
         self.tick_combat();
         self.tick_ground_items();
+        self.tick_objects();
+        self.tick_skilling();
+    }
+
+    /// Regrows depleted objects.
+    fn tick_objects(&mut self) {
+        let tick = self.tick_count;
+        let regrown: Vec<LiveObject> = self
+            .objects
+            .iter()
+            .filter(|o| o.respawn_at.is_some_and(|at| tick >= at))
+            .map(|o| LiveObject {
+                respawn_at: None,
+                ..*o
+            })
+            .collect();
+        if regrown.is_empty() {
+            return;
+        }
+        for obj in self.objects.iter_mut() {
+            if obj.respawn_at.is_some_and(|at| tick >= at) {
+                obj.respawn_at = None;
+            }
+        }
+        for obj in regrown {
+            self.broadcast(&packets::encode_object_update(&obj.view()));
+        }
+    }
+
+    /// Advances every player's skilling action: chase to the object, roll
+    /// success every few ticks, grant the product + XP, deplete.
+    fn tick_skilling(&mut self) {
+        let tick = self.tick_count;
+        let usernames: Vec<String> = self.players.keys().cloned().collect();
+        let mut chat: Vec<(String, String)> = Vec::new();
+        let mut xp_gains: Vec<(String, usize, f64)> = Vec::new();
+        let mut inventory_full: Vec<String> = Vec::new();
+        let mut depletions: Vec<LiveObject> = Vec::new();
+        let mut player_moves: Vec<(String, Position)> = Vec::new();
+        let mut stop_action: Vec<String> = Vec::new();
+        let mut panel_updates: Vec<String> = Vec::new();
+
+        for name in usernames {
+            let Some(player) = self.players.get_mut(&name) else {
+                continue;
+            };
+            let Some(action) = player.skill_action else {
+                continue;
+            };
+            // the object must still exist, be ready, and be a skilling object
+            let Some(obj) = self
+                .objects
+                .iter()
+                .find(|o| o.position == action.target && o.obj_id == action.obj_id)
+            else {
+                stop_action.push(name.clone());
+                continue;
+            };
+            if !obj.ready() {
+                chat.push((name.clone(), "This tree has no more logs left.".into()));
+                stop_action.push(name.clone());
+                continue;
+            }
+            let Some(def) = skill_object_def(obj.obj_id) else {
+                stop_action.push(name.clone());
+                continue;
+            };
+            // walk to the object first
+            let dist = chebyshev(&player.position, &obj.position);
+            if dist > 1 {
+                if let Some(next) = player.chase_step(&obj.position) {
+                    player_moves.push((name.clone(), next));
+                }
+                continue;
+            }
+            // roll on the cooldown
+            if player.skilling_cooldown > 0 {
+                player.skilling_cooldown -= 1;
+                continue;
+            }
+            player.skilling_cooldown = def.roll_ticks;
+            let level = player.skills.levels()[def.skill];
+            let chance = crate::skilling::success_chance(level, def.req_level);
+            if !rand::thread_rng().gen_bool(chance) {
+                continue; // try again next roll
+            }
+            // success: product into the pack
+            if !player.add_item(def.product, 1) {
+                inventory_full.push(name.clone());
+                stop_action.push(name.clone());
+                continue;
+            }
+            chat.push((name.clone(), format!("You get some {}.", def.product_name)));
+            xp_gains.push((name.clone(), def.skill, def.xp));
+            panel_updates.push(name.clone());
+            if def.respawn_ticks > 0 {
+                depletions.push(LiveObject {
+                    respawn_at: Some(tick + def.respawn_ticks),
+                    ..*obj
+                });
+                stop_action.push(name.clone());
+            }
+            // fishing spots never deplete: keep going until the pack fills
+        }
+
+        for (name, pos) in player_moves {
+            if let Some(player) = self.players.get_mut(&name) {
+                player.position = pos;
+            }
+        }
+        for name in stop_action {
+            if let Some(player) = self.players.get_mut(&name) {
+                player.skill_action = None;
+                player.skilling_cooldown = 0;
+            }
+        }
+        for (name, text) in chat {
+            self.message(&name, &text);
+        }
+        for name in panel_updates {
+            self.send_item_panels(&name);
+        }
+        for name in inventory_full {
+            self.message(&name, "Your pack is too full to hold any more.");
+        }
+        // deplete: stamp the respawn tick + broadcast the stump
+        for mut obj in depletions {
+            if let Some(live) = self
+                .objects
+                .iter_mut()
+                .find(|o| o.position == obj.position && o.obj_id == obj.obj_id)
+            {
+                live.respawn_at = obj.respawn_at;
+                obj = *live;
+            }
+            self.broadcast(&packets::encode_object_update(&obj.view()));
+        }
+        for (name, skill, base_xp) in xp_gains {
+            let Some(gain) = self.add_player_xp(&name, skill, base_xp) else {
+                continue;
+            };
+            let xp_after = self
+                .players
+                .get(&name)
+                .map(|p| p.skills.xp[skill])
+                .unwrap_or(0);
+            self.send_to(
+                &name,
+                &packets::encode_skill_update(skill, gain.new_level, xp_after as i32),
+            );
+            if gain.level_up {
+                let label = crate::SKILL_NAMES.get(skill).copied().unwrap_or("skill");
+                self.message(
+                    &name,
+                    &format!("Congratulations, you just advanced a {label} level."),
+                );
+            }
+        }
+    }
+
+    /// Starts a skilling action on the object at a tile (click).
+    pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
+        let Some(player) = self.players.get(username) else {
+            return false;
+        };
+        let Some(obj) = self
+            .objects
+            .iter()
+            .find(|o| o.position.x == x && o.position.y == y && o.ready())
+        else {
+            return false;
+        };
+        let Some(def) = skill_object_def(obj.obj_id) else {
+            return false;
+        };
+        // tool gate: pack or worn
+        let has_tool = player
+            .inventory
+            .iter()
+            .chain(player.equipment.iter())
+            .any(|s| s.id == def.tool);
+        if !has_tool {
+            self.message(username, &format!("You need {} to do that.", def.tool_name));
+            return true; // handled: no action starts
+        }
+        // level gate
+        let level = player.skills.levels()[def.skill];
+        if level < def.req_level {
+            let label = crate::SKILL_NAMES
+                .get(def.skill)
+                .copied()
+                .unwrap_or("skill");
+            self.message(
+                username,
+                &format!("You need {label} level {} to do that.", def.req_level),
+            );
+            return true;
+        }
+        let Some(player) = self.players.get_mut(username) else {
+            return false;
+        };
+        player.skill_action = Some(SkillAction {
+            obj_id: obj.obj_id,
+            target: obj.position,
+        });
+        player.skilling_cooldown = 0;
+        player.walk_target = None;
+        player.combat_target = None;
+        self.message(username, def.verb);
+        true
     }
 
     /// Removes ground items past their despawn tick.
@@ -829,6 +1085,8 @@ impl WorldState {
                 return false;
             };
             player.combat_target = None; // walking cancels combat
+            player.skill_action = None; // ...and any skilling action
+            player.skilling_cooldown = 0;
             player.running = run && player.run_energy > 0;
             player.walk_target = Some(Position {
                 x,
@@ -1807,5 +2065,203 @@ mod tests {
             }
         }
         assert!(saw_spawn, "dropping broadcasts a ground item spawn");
+    }
+
+    #[test]
+    fn chopping_yields_logs_xp_depletes_and_regrows() {
+        let mut world = test_world();
+        world.login_player("woodcutter", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("woodcutter", tx);
+        // the tutorial tree next to the spawn; the starter pack has an axe
+        let tree_tile = world
+            .objects
+            .iter()
+            .find(|o| o.obj_id == crate::skilling::OBJECT_TREE && o.ready())
+            .expect("a ready tree exists")
+            .position;
+        // stand adjacent and start chopping
+        world.players.get_mut("woodcutter").unwrap().position = Position {
+            x: tree_tile.x,
+            y: tree_tile.y + 1,
+            plane: 0,
+        };
+        assert!(world.object_action("woodcutter", tree_tile.x, tree_tile.y));
+        // run ticks until the tree depletes (~65% per roll, 4-tick rolls)
+        let mut logs = false;
+        for _ in 0..600 {
+            world.step_tick();
+            if world
+                .players
+                .get("woodcutter")
+                .unwrap()
+                .inventory
+                .iter()
+                .any(|s| s.id == 1511)
+            {
+                logs = true;
+                break;
+            }
+        }
+        assert!(logs, "chopping eventually yields logs");
+        let player = world.players.get("woodcutter").unwrap();
+        assert!(player.skills.xp[skill_id::WOODCUTTING] > 0);
+        // the tree is depleted and a stump frame went out
+        let tree_now = world
+            .objects
+            .iter()
+            .find(|o| o.position == tree_tile)
+            .unwrap();
+        assert!(!tree_now.ready(), "the tree is a stump after a success");
+        let mut saw_update = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame[0] == packets::OPCODE_OBJECT_UPDATE {
+                saw_update = true;
+            }
+        }
+        assert!(saw_update, "depletion broadcasts an object update");
+        // and it regrows
+        for _ in 0..20 {
+            world.step_tick();
+        }
+        let tree_then = world
+            .objects
+            .iter()
+            .find(|o| o.position == tree_tile)
+            .unwrap();
+        assert!(tree_then.ready(), "the tree regrows after its respawn");
+    }
+
+    #[test]
+    fn skilling_gates_tool_and_level() {
+        let mut world = test_world();
+        world.login_player("barehands", "pw").unwrap();
+        let tree_tile = world
+            .objects
+            .iter()
+            .find(|o| o.obj_id == crate::skilling::OBJECT_TREE)
+            .unwrap()
+            .position;
+        // remove the axe from the pack
+        {
+            let player = world.players.get_mut("barehands").unwrap();
+            player
+                .inventory
+                .retain(|s| s.id != crate::skilling::TOOL_AXE);
+        }
+        assert!(world.object_action("barehands", tree_tile.x, tree_tile.y));
+        assert!(
+            world
+                .players
+                .get("barehands")
+                .unwrap()
+                .skill_action
+                .is_none(),
+            "no axe: the action never starts"
+        );
+        // oak requires level 15 woodcutting
+        let oak_tile = world
+            .objects
+            .iter()
+            .find(|o| o.obj_id == crate::skilling::OBJECT_OAK)
+            .unwrap()
+            .position;
+        assert!(world.object_action("barehands", oak_tile.x, oak_tile.y));
+        assert!(
+            world
+                .players
+                .get("barehands")
+                .unwrap()
+                .skill_action
+                .is_none(),
+            "low level: the action never starts"
+        );
+    }
+
+    #[test]
+    fn fishing_repeats_until_pack_full() {
+        let mut world = test_world();
+        world.login_player("fisher", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("fisher", tx);
+        let spot = world
+            .objects
+            .iter()
+            .find(|o| o.obj_id == crate::skilling::OBJECT_FISHING_SPOT)
+            .unwrap()
+            .position;
+        world.players.get_mut("fisher").unwrap().position = Position {
+            x: spot.x - 1,
+            y: spot.y,
+            plane: 0,
+        };
+        assert!(world.object_action("fisher", spot.x, spot.y));
+        // shrimp pile up; the spot never depletes
+        let mut shrimps = 0;
+        for _ in 0..2000 {
+            world.step_tick();
+            shrimps = world
+                .players
+                .get("fisher")
+                .unwrap()
+                .inventory
+                .iter()
+                .filter(|s| s.id == 317)
+                .count();
+            if shrimps >= 2 {
+                break;
+            }
+        }
+        assert!(shrimps >= 2, "multiple catches without depleting the spot");
+        assert!(
+            world
+                .objects
+                .iter()
+                .find(|o| o.obj_id == crate::skilling::OBJECT_FISHING_SPOT)
+                .unwrap()
+                .ready(),
+            "fishing spots never deplete"
+        );
+        // a full pack ends the action
+        {
+            let player = world.players.get_mut("fisher").unwrap();
+            while player.add_item(526, 1) {}
+        }
+        for _ in 0..40 {
+            world.step_tick();
+        }
+        assert!(
+            world.players.get("fisher").unwrap().skill_action.is_none(),
+            "a full pack stops fishing"
+        );
+    }
+
+    #[test]
+    fn walking_cancels_skilling() {
+        let mut world = test_world();
+        world.login_player("wanderer", "pw").unwrap();
+        let tree_tile = world
+            .objects
+            .iter()
+            .find(|o| o.obj_id == crate::skilling::OBJECT_TREE)
+            .unwrap()
+            .position;
+        assert!(world.object_action("wanderer", tree_tile.x, tree_tile.y));
+        assert!(world
+            .players
+            .get("wanderer")
+            .unwrap()
+            .skill_action
+            .is_some());
+        assert!(world.set_walk_target("wanderer", 3222, 3218, false));
+        assert!(
+            world
+                .players
+                .get("wanderer")
+                .unwrap()
+                .skill_action
+                .is_none(),
+            "walking cancels the skilling action"
+        );
     }
 }

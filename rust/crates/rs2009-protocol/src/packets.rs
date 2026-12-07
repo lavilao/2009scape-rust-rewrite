@@ -63,6 +63,16 @@ pub const OPCODE_EQUIPMENT: u8 = 81;
 /// `[slot u8][action u8]`.
 pub const OPCODE_ITEM_ACTION: u8 = 82;
 
+/// Server → client: full interactive-object snapshot. Payload `[count u16]`
+/// then per object `[x u16][y u16][plane u8][obj_id u16][depleted u8]`.
+pub const OPCODE_OBJECTS: u8 = 83;
+/// Server → client: one object changed (depleted / regrown). Same layout
+/// minus the count.
+pub const OPCODE_OBJECT_UPDATE: u8 = 84;
+/// Client → server: interact with the object on a tile. Payload
+/// `[x u16][y u16]`.
+pub const OPCODE_OBJECT_ACTION: u8 = 85;
+
 /// Item actions for [`OPCODE_ITEM_ACTION`].
 pub mod item_action {
     /// Wear an inventory item (weapon/cape/...).
@@ -484,6 +494,91 @@ pub fn decode_item_action(payload: &[u8]) -> Result<(u8, u8), &'static str> {
     Ok((payload[0], payload[1]))
 }
 
+/// One interactive world object as seen on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ObjectView {
+    pub x: u16,
+    pub y: u16,
+    pub plane: u8,
+    pub obj_id: u16,
+    /// 1 while the object is depleted (stump / empty rock).
+    pub depleted: u8,
+}
+
+fn encode_object_into(w: &mut super::buffer::PacketWriter, obj: &ObjectView) {
+    w.write_u16(obj.x);
+    w.write_u16(obj.y);
+    w.write_u8(obj.plane);
+    w.write_u16(obj.obj_id);
+    w.write_u8(obj.depleted);
+}
+
+fn decode_object_view(r: &mut super::buffer::PacketReader) -> Result<ObjectView, &'static str> {
+    Ok(ObjectView {
+        x: r.read_u16().map_err(|_| "x")?,
+        y: r.read_u16().map_err(|_| "y")?,
+        plane: r.read_u8().map_err(|_| "plane")?,
+        obj_id: r.read_u16().map_err(|_| "obj_id")?,
+        depleted: r.read_u8().map_err(|_| "depleted")?,
+    })
+}
+
+/// Builds the object list frame: `[opcode][count u16]` + per-object records.
+pub fn encode_object_list(objects: &[ObjectView]) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_OBJECTS);
+    w.write_u16(objects.len() as u16);
+    for obj in objects {
+        encode_object_into(&mut w, obj);
+    }
+    w.into_bytes()
+}
+
+/// Decodes an object list payload (after the opcode byte).
+pub fn decode_object_list(payload: &[u8]) -> Result<Vec<ObjectView>, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let count = r.read_u16().map_err(|_| "count")? as usize;
+    let mut objects = Vec::with_capacity(count);
+    for _ in 0..count {
+        objects.push(decode_object_view(&mut r)?);
+    }
+    Ok(objects)
+}
+
+/// Builds the single-object update frame.
+pub fn encode_object_update(obj: &ObjectView) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_OBJECT_UPDATE);
+    encode_object_into(&mut w, obj);
+    w.into_bytes()
+}
+
+/// Decodes an object update payload.
+pub fn decode_object_update(payload: &[u8]) -> Result<ObjectView, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    decode_object_view(&mut r)
+}
+
+/// Builds the object-action frame: `[opcode][x u16][y u16]`.
+pub fn encode_object_action(x: u16, y: u16) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_OBJECT_ACTION);
+    w.write_u16(x);
+    w.write_u16(y);
+    w.into_bytes()
+}
+
+/// Decodes an object-action payload: `(x, y)`.
+pub fn decode_object_action(payload: &[u8]) -> Result<(u16, u16), &'static str> {
+    if payload.len() != 4 {
+        return Err("object action payload must be 4 bytes");
+    }
+    let mut r = super::buffer::PacketReader::new(payload);
+    let x = r.read_u16().map_err(|_| "x")?;
+    let y = r.read_u16().map_err(|_| "y")?;
+    Ok((x, y))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -656,5 +751,37 @@ mod tests {
             (5, item_action::EQUIP)
         );
         assert!(decode_item_action(&[0]).is_err());
+    }
+
+    #[test]
+    fn object_frames_round_trip() {
+        let objects = vec![
+            ObjectView {
+                x: 3223,
+                y: 3217,
+                plane: 0,
+                obj_id: 1276,
+                depleted: 0,
+            },
+            ObjectView {
+                x: 3210,
+                y: 3230,
+                plane: 0,
+                obj_id: 316,
+                depleted: 1,
+            },
+        ];
+        let list = encode_object_list(&objects);
+        assert_eq!(list[0], OPCODE_OBJECTS);
+        assert_eq!(decode_object_list(&list[1..]).unwrap(), objects);
+
+        let update = encode_object_update(&objects[1]);
+        assert_eq!(update[0], OPCODE_OBJECT_UPDATE);
+        assert_eq!(decode_object_update(&update[1..]).unwrap(), objects[1]);
+
+        let action = encode_object_action(3223, 3217);
+        assert_eq!(action[0], OPCODE_OBJECT_ACTION);
+        assert_eq!(decode_object_action(&action[1..]).unwrap(), (3223, 3217));
+        assert!(decode_object_action(&[1, 2]).is_err());
     }
 }

@@ -155,6 +155,7 @@ impl App {
                     game.push_chat(&format!("Logged in with rights {rights}."));
                     game.push_chat("Left click: walk | NPC: attack | item: pick up | Enter: chat");
                     game.push_chat("[I] items: click equips, right-click drops");
+                    game.push_chat("Click trees/rocks/fishing spots to train skills");
                     self.game = Some(game);
                     self.state = ClientState::Playing;
                 }
