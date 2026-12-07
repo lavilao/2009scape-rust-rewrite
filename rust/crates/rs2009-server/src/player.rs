@@ -89,14 +89,6 @@ impl Player {
         }
     }
 
-    /// Strength bonus from equipment (item-set placeholder: +0 for now; item
-    /// definitions land with the item system).
-    pub fn strength_bonus(&self) -> i32 {
-        // TODO(#4): item definition table bonus lookup
-        let _ = &self.equipment;
-        0
-    }
-
     /// Consumes run energy for a distance. 1 energy per tile run is the
     /// classic approximation (doubled when carrying weight — not modelled).
     pub fn drain_run_energy(&mut self, tiles: usize) {
@@ -204,12 +196,6 @@ mod tests {
             p.energy_tick(tick);
         }
         assert_eq!(p.run_energy, 73, "+1 per 30 ticks (30, 60, 90)");
-    }
-
-    #[test]
-    fn strength_bonus_defaults_zero() {
-        let p = Player::from_save(1, "t", Rights::Player, IronManMode::None, &save(), 0);
-        assert_eq!(p.strength_bonus(), 0);
     }
 
     #[test]

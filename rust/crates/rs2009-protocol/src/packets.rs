@@ -54,6 +54,25 @@ pub const OPCODE_GROUND_ITEM_REMOVE: u8 = 78;
 /// `[x u16][y u16][item_id u16]`.
 pub const OPCODE_PICKUP: u8 = 79;
 
+/// Server → client: full inventory snapshot (28 slots max). Payload
+/// `[count u8]` then per item `[slot u8][item_id u16][amount u32][name jagstr10]`.
+pub const OPCODE_INVENTORY: u8 = 80;
+/// Server → client: full equipment snapshot. Same per-item layout.
+pub const OPCODE_EQUIPMENT: u8 = 81;
+/// Client → server: act on an inventory/equipment slot. Payload
+/// `[slot u8][action u8]`.
+pub const OPCODE_ITEM_ACTION: u8 = 82;
+
+/// Item actions for [`OPCODE_ITEM_ACTION`].
+pub mod item_action {
+    /// Wear an inventory item (weapon/cape/...).
+    pub const EQUIP: u8 = 0;
+    /// Take an equipped item off.
+    pub const UNEQUIP: u8 = 1;
+    /// Drop an inventory item onto the current tile.
+    pub const DROP: u8 = 2;
+}
+
 /// Skill id constants for [`encode_skill_update`].
 pub mod skill_id {
     pub const ATTACK: usize = 0;
@@ -383,6 +402,88 @@ pub fn decode_pickup(payload: &[u8]) -> Result<(u16, u16, u16), &'static str> {
     decode_ground_item_remove(payload)
 }
 
+/// One inventory/equipment slot as seen on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InvItemView {
+    pub slot: u8,
+    pub item_id: u16,
+    pub amount: u32,
+    pub name: String,
+}
+
+fn encode_inv_item_into(w: &mut super::buffer::PacketWriter, item: &InvItemView) {
+    w.write_u8(item.slot);
+    w.write_u16(item.item_id);
+    w.write_u32(item.amount);
+    w.write_jagstr10(&item.name);
+}
+
+fn decode_inv_item(r: &mut super::buffer::PacketReader) -> Result<InvItemView, &'static str> {
+    Ok(InvItemView {
+        slot: r.read_u8().map_err(|_| "slot")?,
+        item_id: r.read_u16().map_err(|_| "item_id")?,
+        amount: r.read_u32().map_err(|_| "amount")?,
+        name: r.read_jagstr10().map_err(|_| "name")?,
+    })
+}
+
+fn encode_inv_list(opcode: u8, items: &[InvItemView]) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(opcode);
+    w.write_u8(items.len() as u8);
+    for item in items {
+        encode_inv_item_into(&mut w, item);
+    }
+    w.into_bytes()
+}
+
+fn decode_inv_list(payload: &[u8]) -> Result<Vec<InvItemView>, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let count = r.read_u8().map_err(|_| "count")? as usize;
+    let mut items = Vec::with_capacity(count);
+    for _ in 0..count {
+        items.push(decode_inv_item(&mut r)?);
+    }
+    Ok(items)
+}
+
+/// Builds the inventory frame (`[opcode][count u8]` + records).
+pub fn encode_inventory(items: &[InvItemView]) -> Vec<u8> {
+    encode_inv_list(OPCODE_INVENTORY, items)
+}
+
+/// Decodes an inventory payload (after the opcode byte).
+pub fn decode_inventory(payload: &[u8]) -> Result<Vec<InvItemView>, &'static str> {
+    decode_inv_list(payload)
+}
+
+/// Builds the equipment frame (same layout as the inventory frame).
+pub fn encode_equipment(items: &[InvItemView]) -> Vec<u8> {
+    encode_inv_list(OPCODE_EQUIPMENT, items)
+}
+
+/// Decodes an equipment payload.
+pub fn decode_equipment(payload: &[u8]) -> Result<Vec<InvItemView>, &'static str> {
+    decode_inv_list(payload)
+}
+
+/// Builds the item-action frame: `[opcode][slot u8][action u8]`.
+pub fn encode_item_action(slot: u8, action: u8) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_ITEM_ACTION);
+    w.write_u8(slot);
+    w.write_u8(action);
+    w.into_bytes()
+}
+
+/// Decodes an item-action payload: `(slot, action)`.
+pub fn decode_item_action(payload: &[u8]) -> Result<(u8, u8), &'static str> {
+    if payload.len() != 2 {
+        return Err("item action payload must be 2 bytes");
+    }
+    Ok((payload[0], payload[1]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -522,5 +623,38 @@ mod tests {
         assert_eq!(pickup[0], OPCODE_PICKUP);
         assert_eq!(decode_pickup(&pickup[1..]).unwrap(), (3222, 3218, 526));
         assert!(decode_pickup(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn inventory_frames_round_trip() {
+        let items = vec![
+            InvItemView {
+                slot: 0,
+                item_id: 1351,
+                amount: 1,
+                name: "Bronze axe".to_string(),
+            },
+            InvItemView {
+                slot: 4,
+                item_id: 995,
+                amount: 250,
+                name: "Coins".to_string(),
+            },
+        ];
+        let inv = encode_inventory(&items);
+        assert_eq!(inv[0], OPCODE_INVENTORY);
+        assert_eq!(decode_inventory(&inv[1..]).unwrap(), items);
+
+        let equip = encode_equipment(&items);
+        assert_eq!(equip[0], OPCODE_EQUIPMENT);
+        assert_eq!(decode_equipment(&equip[1..]).unwrap(), items);
+
+        let action = encode_item_action(5, item_action::EQUIP);
+        assert_eq!(action[0], OPCODE_ITEM_ACTION);
+        assert_eq!(
+            decode_item_action(&action[1..]).unwrap(),
+            (5, item_action::EQUIP)
+        );
+        assert!(decode_item_action(&[0]).is_err());
     }
 }

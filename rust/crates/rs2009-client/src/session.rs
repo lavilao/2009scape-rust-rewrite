@@ -167,6 +167,7 @@ async fn run_session(
                 Command::Chat(text) => packets::encode_chat(&text),
                 Command::AttackNpc(index) => packets::encode_attack_npc(index),
                 Command::Pickup { x, y, item_id } => packets::encode_pickup(x, y, item_id),
+                Command::ItemAction { slot, action } => packets::encode_item_action(slot, action),
                 Command::Logout => packets::encode_logout(),
             };
             if writer_frame_tx.send(frame).is_err() {
@@ -312,6 +313,12 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
         packets::OPCODE_GROUND_ITEM_REMOVE => packets::decode_ground_item_remove(payload)
             .ok()
             .map(|(x, y, item_id)| SessionEvent::GroundItemRemove { x, y, item_id }),
+        packets::OPCODE_INVENTORY => packets::decode_inventory(payload)
+            .ok()
+            .map(SessionEvent::Inventory),
+        packets::OPCODE_EQUIPMENT => packets::decode_equipment(payload)
+            .ok()
+            .map(SessionEvent::Equipment),
         _ => None,
     }
 }

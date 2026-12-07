@@ -16,6 +16,7 @@
 
 pub mod combat;
 pub mod ge;
+pub mod items;
 pub mod js5_fileserver;
 pub mod login_service;
 pub mod movement;
@@ -31,7 +32,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use thiserror::Error;
 use tokio::sync::{watch, RwLock};
-use tracing::{error, info};
+use tracing::{error, info, warn};
 
 pub use world::{WorldState, WorldStateHandle};
 
@@ -120,6 +121,26 @@ pub async fn run_with_listeners(
             let npcs = w.npcs.clone();
             map.preload_around(&npcs, world::SPAWN);
             w.terrain = Some(map);
+        }
+        // Item definitions from the upstream data file when present
+        // (singleplayer layout: game/data/item_configs.json).
+        let defs_path = cache_dir
+            .parent()
+            .map(|data| data.join("item_configs.json"))
+            .filter(|p| p.is_file());
+        if let Some(path) = defs_path {
+            match items::ItemDefs::load(&path) {
+                Ok(defs) if !defs.is_empty() => {
+                    info!(items = defs.len(), path = %path.display(), "item definitions loaded");
+                    w.item_defs = defs;
+                }
+                Ok(_) => {
+                    warn!(path = %path.display(), "item config file had no entries; using fallback");
+                }
+                Err(err) => {
+                    warn!(error = %err, path = %path.display(), "item config file failed; using fallback");
+                }
+            }
         }
     }
 

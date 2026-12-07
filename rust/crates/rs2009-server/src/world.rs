@@ -6,6 +6,7 @@
 //! regeneration, and pushes wire frames to every connected session.
 
 use crate::ge::GrandExchange;
+use crate::items::ItemDefs;
 use crate::movement::{OpenWorldMap, TileMap};
 use crate::player::Player;
 use crate::skills::SkillGain;
@@ -16,7 +17,7 @@ use rs2009_db::accounts::{LoginResult, Rights};
 use rs2009_db::ge::GeSide;
 use rs2009_db::saves::Position;
 use rs2009_db::Db;
-use rs2009_protocol::packets::{self, GroundItemView, NpcView};
+use rs2009_protocol::packets::{self, skill_id, GroundItemView, NpcView};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
@@ -322,6 +323,8 @@ pub struct WorldState {
     pub sessions: HashMap<String, SessionSender>,
     /// Items lying on the ground (NPC drops, player drops).
     pub ground_items: Vec<GroundItem>,
+    /// Item definitions (upstream JSON data file or the classic fallback).
+    pub item_defs: ItemDefs,
     /// Terrain collision when a real 530 cache is available; otherwise the
     /// pass-all map keeps the game playable.
     pub terrain: Option<crate::movement::TerrainMap>,
@@ -356,6 +359,7 @@ impl WorldState {
             ge,
             sessions: HashMap::new(),
             ground_items: Vec::new(),
+            item_defs: ItemDefs::fallback(),
             terrain: None,
         };
         // Tests (and a cache-less install) can opt into terrain collisions via
@@ -641,7 +645,7 @@ impl WorldState {
             player.combat_cooldown = 4;
             let max = crate::combat::max_hit(
                 player.skills.levels()[rs2009_protocol::packets::skill_id::STRENGTH],
-                player.strength_bonus(),
+                self.item_defs.strength_bonus(&player.equipment),
             );
             let dmg = if max == 0 {
                 0
@@ -895,6 +899,204 @@ impl WorldState {
         };
         self.message(username, &text);
         self.broadcast(&packets::encode_ground_item_remove(x, y, item.item_id));
+        true
+    }
+
+    /// Builds the wire snapshot of a player's inventory.
+    pub fn inventory_views(player: &Player, defs: &ItemDefs) -> Vec<packets::InvItemView> {
+        player
+            .inventory
+            .iter()
+            .enumerate()
+            .map(|(slot, stack)| packets::InvItemView {
+                slot: slot as u8,
+                item_id: stack.id,
+                amount: stack.amount,
+                name: defs.name(stack.id).to_string(),
+            })
+            .collect()
+    }
+
+    /// Pushes the current inventory + equipment frames to one player.
+    pub fn send_item_panels(&self, username: &str) {
+        let Some(player) = self.players.get(username) else {
+            return;
+        };
+        self.send_to(
+            username,
+            &packets::encode_inventory(&Self::inventory_views(player, &self.item_defs)),
+        );
+        self.send_to(
+            username,
+            &packets::encode_equipment(&Self::equipment_views(player, &self.item_defs)),
+        );
+    }
+
+    pub fn equipment_views(player: &Player, defs: &ItemDefs) -> Vec<packets::InvItemView> {
+        player
+            .equipment
+            .iter()
+            .enumerate()
+            .map(|(slot, stack)| packets::InvItemView {
+                slot: slot as u8,
+                item_id: stack.id,
+                amount: stack.amount,
+                name: defs.name(stack.id).to_string(),
+            })
+            .collect()
+    }
+
+    /// Announces the player's melee max hit after gear changes.
+    fn announce_max_hit(&self, username: &str) {
+        let Some(player) = self.players.get(username) else {
+            return;
+        };
+        let bonus = self.item_defs.strength_bonus(&player.equipment);
+        let str_level = player.skills.levels()[skill_id::STRENGTH];
+        let max = crate::combat::max_hit(str_level, bonus);
+        self.message(username, &format!("Your max hit is now {max}."));
+    }
+
+    /// Applies an inventory/equipment action (equip / unequip / drop).
+    /// Returns true when something changed.
+    pub fn item_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
+        match action {
+            packets::item_action::EQUIP => self.equip_item(username, slot),
+            packets::item_action::UNEQUIP => self.unequip_item(username, slot),
+            packets::item_action::DROP => self.drop_item(username, slot),
+            _ => false,
+        }
+    }
+
+    fn equip_item(&mut self, username: &str, slot: u8) -> bool {
+        // phase 1: validate against the definition + skill levels
+        let (stack, def_slot, two_handed, item_name) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize).copied() else {
+                return false;
+            };
+            let Some(def) = self.item_defs.get(stack.id) else {
+                self.message(username, "You can't wear that.");
+                return false;
+            };
+            if !def.equipable {
+                self.message(username, "You can't wear that.");
+                return false;
+            }
+            let levels = player.skills.levels();
+            for (skill, level) in &def.requirements {
+                if levels[*skill as usize] < *level {
+                    let label = crate::SKILL_NAMES
+                        .get(*skill as usize)
+                        .copied()
+                        .unwrap_or("that skill");
+                    self.message(
+                        username,
+                        &format!("You need {label} level {level} to equip this."),
+                    );
+                    return false;
+                }
+            }
+            (stack, def.equipment_slot, def.two_handed, def.name.clone())
+        };
+        // phase 2: mutate the pack / worn items
+        let equipped = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            // same-slot conflict (a 2h weapon also displaces the shield and
+            // vice versa): the worn item returns to the pack
+            let conflict = player.equipment.iter().position(|s| {
+                let Some(d) = self.item_defs.get(s.id) else {
+                    return false;
+                };
+                let same_slot = d.equipment_slot == def_slot;
+                let shield_vs_2h = def_slot == crate::items::slot::SHIELD
+                    && d.equipment_slot == crate::items::slot::WEAPON
+                    && d.two_handed;
+                let twoh_vs_shield = def_slot == crate::items::slot::WEAPON
+                    && two_handed
+                    && d.equipment_slot == crate::items::slot::SHIELD;
+                same_slot || shield_vs_2h || twoh_vs_shield
+            });
+            let swap_ok = match conflict {
+                Some(idx) => {
+                    let removed = player.equipment.swap_remove(idx);
+                    if player.add_item(removed.id, removed.amount) {
+                        true
+                    } else {
+                        // no pack space: put the worn item back and refuse
+                        player.equipment.push(removed);
+                        false
+                    }
+                }
+                None => true,
+            };
+            if !swap_ok {
+                None
+            } else {
+                player.inventory.remove(slot as usize);
+                player.equipment.push(stack);
+                Some(())
+            }
+        };
+        if equipped.is_none() {
+            self.message(username, "You don't have enough inventory space.");
+            return false;
+        }
+        self.message(username, &format!("You equip the {item_name}."));
+        self.send_item_panels(username);
+        self.announce_max_hit(username);
+        true
+    }
+
+    /// Takes one equipped item off into the pack.
+    fn unequip_item(&mut self, username: &str, slot: u8) -> bool {
+        let outcome = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            let Some(stack) = player.equipment.get(slot as usize).copied() else {
+                return false;
+            };
+            if !player.add_item(stack.id, stack.amount) {
+                None
+            } else {
+                player.equipment.remove(slot as usize);
+                Some(stack)
+            }
+        };
+        let Some(stack) = outcome else {
+            self.message(username, "You don't have enough inventory space.");
+            return false;
+        };
+        let name = self.item_defs.name(stack.id).to_string();
+        self.message(username, &format!("You remove the {name}."));
+        self.send_item_panels(username);
+        self.announce_max_hit(username);
+        true
+    }
+
+    /// Drops an inventory item onto the player's tile.
+    fn drop_item(&mut self, username: &str, slot: u8) -> bool {
+        let outcome = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize).copied() else {
+                return false;
+            };
+            let tile = player.position;
+            player.inventory.remove(slot as usize);
+            (stack, tile)
+        };
+        let (stack, tile) = outcome;
+        self.spawn_ground_item(stack.id, stack.amount, tile);
+        let name = self.item_defs.name(stack.id).to_string();
+        self.message(username, &format!("You drop the {name}."));
+        self.send_item_panels(username);
         true
     }
 
@@ -1469,5 +1671,141 @@ mod tests {
             let drops = roll_npc_drops(id);
             assert!(drops.contains(&(ITEM_BONES, 1)), "npc {id} drops bones");
         }
+    }
+
+    #[test]
+    fn equip_moves_item_and_boosts_strength() {
+        let mut world = test_world();
+        world.login_player("knight", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("knight", tx);
+        // find the bronze sword in the default starter pack
+        let sword_slot = {
+            let player = world.players.get("knight").unwrap();
+            player
+                .inventory
+                .iter()
+                .position(|s| s.id == 1277)
+                .expect("starter pack has the bronze sword") as u8
+        };
+        // sword (+5 str) + shield (0): total bonus 5
+        assert!(world.item_action("knight", sword_slot, packets::item_action::EQUIP));
+        let player = world.players.get("knight").unwrap();
+        assert!(player.equipment.iter().any(|s| s.id == 1277));
+        assert!(!player.inventory.iter().any(|s| s.id == 1277));
+        assert_eq!(world.item_defs.strength_bonus(&player.equipment), 5);
+        // wire: inventory + equipment frames pushed
+        let (mut saw_inv, mut saw_equip) = (false, false);
+        while let Ok(frame) = rx.try_recv() {
+            match frame[0] {
+                packets::OPCODE_INVENTORY => saw_inv = true,
+                packets::OPCODE_EQUIPMENT => saw_equip = true,
+                _ => {}
+            }
+        }
+        assert!(saw_inv && saw_equip);
+        // unequip returns it to the pack
+        assert!(world.item_action("knight", 0, packets::item_action::UNEQUIP));
+        let player = world.players.get("knight").unwrap();
+        assert!(player.inventory.iter().any(|s| s.id == 1277));
+        assert_eq!(world.item_defs.strength_bonus(&player.equipment), 0);
+    }
+
+    #[test]
+    fn equip_rejects_nonwearables_and_unknown() {
+        let mut world = test_world();
+        world.login_player("fashion", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("fashion", tx);
+        // bones (slot 0 after clearing? find bones if present; use tinderbox 590)
+        let tinder = {
+            let player = world.players.get("fashion").unwrap();
+            player
+                .inventory
+                .iter()
+                .position(|s| s.id == 590)
+                .expect("starter pack has a tinderbox") as u8
+        };
+        assert!(!world.item_action("fashion", tinder, packets::item_action::EQUIP));
+        // unknown slot
+        assert!(!world.item_action("fashion", 27, packets::item_action::EQUIP));
+        // unknown action id
+        assert!(!world.item_action("fashion", 0, 99));
+        let _ = &mut rx; // messages may be queued; nothing to assert
+    }
+
+    #[test]
+    fn equip_respects_level_requirements() {
+        let mut world = test_world();
+        world.login_player("noob", "pw").unwrap();
+        // rune axe 1359: str +29 but requires Mining/Axe... our fallback has
+        // no rune axe, so use a custom defs table with requirements
+        let mut defs = crate::items::ItemDefs::fallback();
+        defs.insert(crate::items::ItemDef {
+            id: 1359,
+            name: "Rune axe".into(),
+            examine: String::new(),
+            equipable: true,
+            equipment_slot: crate::items::slot::WEAPON,
+            melee_strength: 29,
+            two_handed: false,
+            requirements: vec![(rs2009_protocol::packets::skill_id::MINING as u8, 41)],
+        });
+        world.item_defs = defs;
+        {
+            let player = world.players.get_mut("noob").unwrap();
+            player.inventory.clear();
+            player.inventory.push(rs2009_db::saves::ItemStack {
+                id: 1359,
+                amount: 1,
+            });
+        }
+        assert!(!world.item_action("noob", 0, packets::item_action::EQUIP));
+        assert!(
+            world.players.get("noob").unwrap().equipment.is_empty(),
+            "requirement blocks equipping"
+        );
+        // grant the level and it works
+        world.players.get_mut("noob").unwrap().skills.add_xp(
+            rs2009_protocol::packets::skill_id::MINING,
+            50_000.0,
+            1.0,
+        );
+        assert!(world.item_action("noob", 0, packets::item_action::EQUIP));
+        assert_eq!(
+            world
+                .item_defs
+                .strength_bonus(&world.players.get("noob").unwrap().equipment),
+            29
+        );
+    }
+
+    #[test]
+    fn drop_item_spawns_ground_item_at_player_tile() {
+        let mut world = test_world();
+        world.login_player("litterbug", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("litterbug", tx);
+        let bones = {
+            let player = world.players.get_mut("litterbug").unwrap();
+            player.inventory.clear();
+            player
+                .inventory
+                .push(rs2009_db::saves::ItemStack { id: 526, amount: 1 });
+            player.position
+        };
+        assert!(world.item_action("litterbug", 0, packets::item_action::DROP));
+        assert!(world
+            .ground_items
+            .iter()
+            .any(|i| i.item_id == 526 && i.position == bones));
+        assert!(world.players.get("litterbug").unwrap().inventory.is_empty());
+        let mut saw_spawn = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame[0] == packets::OPCODE_GROUND_ITEM_SPAWN {
+                saw_spawn = true;
+            }
+        }
+        assert!(saw_spawn, "dropping broadcasts a ground item spawn");
     }
 }

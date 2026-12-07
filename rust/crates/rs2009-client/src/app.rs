@@ -154,6 +154,7 @@ impl App {
                     }
                     game.push_chat(&format!("Logged in with rights {rights}."));
                     game.push_chat("Left click: walk | NPC: attack | item: pick up | Enter: chat");
+                    game.push_chat("[I] items: click equips, right-click drops");
                     self.game = Some(game);
                     self.state = ClientState::Playing;
                 }
@@ -366,6 +367,9 @@ impl App {
                             game.chat_input.clear();
                         }
                     }
+                    KeyCode::KeyI if !game.chat_open => {
+                        game.inv_open = !game.inv_open;
+                    }
                     _ => {
                         if game.chat_open {
                             if let Some(text) = text {
@@ -456,17 +460,25 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseInput {
                 state: ElementState::Pressed,
-                button: MouseButton::Left,
+                button,
                 ..
             } => {
                 if self.state == ClientState::Playing {
+                    let right = button == MouseButton::Right;
                     if let (Some(game), Some(session)) = (&mut self.game, &self.session) {
                         let (w, h) = (self.screen.width as f32, self.screen.height as f32);
-                        if let Some(cmd) = game.click(w, h, self.mouse.0, self.mouse.1, false) {
+                        // the item panel swallows clicks first
+                        let panel_cmd = game.click_panel(w, self.mouse.0, self.mouse.1, right);
+                        let cmd = match panel_cmd {
+                            Some(cmd) => Some(cmd),
+                            None if !right => game.click(w, h, self.mouse.0, self.mouse.1, false),
+                            None => None,
+                        };
+                        if let Some(cmd) = cmd {
                             session.send(cmd);
                         }
                     }
-                } else {
+                } else if button == MouseButton::Left {
                     // clicking a field focuses it
                     self.login.focus_password = self.mouse.1 > self.screen.height as f32 * 0.5;
                 }

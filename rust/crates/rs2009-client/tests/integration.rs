@@ -132,6 +132,10 @@ fn play_flow_walk_chat_attack_pickup_e2e() {
     let mut loot_dropped: Option<(u16, u16, u16)> = None;
     let mut pickup_sent = false;
     let mut picked_up = false;
+    let mut sword_slot: Option<u8> = None;
+    let mut equip_sent = false;
+    let mut equipped = false;
+    let mut max_hit_seen = false;
 
     let deadline = Instant::now() + Duration::from_secs(150);
     while Instant::now() < deadline {
@@ -178,8 +182,30 @@ fn play_flow_walk_chat_attack_pickup_e2e() {
             SessionEvent::Message(m) if m.contains("pick up") => {
                 picked_up = true;
             }
+            SessionEvent::Inventory(items) if sword_slot.is_none() => {
+                // remember where the bronze sword sits in the pack
+                if let Some(sword) = items.iter().find(|i| i.name == "Bronze sword") {
+                    sword_slot = Some(sword.slot);
+                }
+            }
+            SessionEvent::Equipment(items) if !items.is_empty() => {
+                if items.iter().any(|i| i.name == "Bronze sword") {
+                    equipped = true;
+                }
+            }
+            SessionEvent::Message(m) if m.contains("max hit is now") => {
+                max_hit_seen = true;
+            }
             SessionEvent::Disconnected(_) => break,
             _ => {}
+        }
+        // equip the starter sword once the login inventory arrived
+        if let (Some(slot), false) = (sword_slot, equip_sent) {
+            session.send(Command::ItemAction {
+                slot,
+                action: rs2009_protocol::packets::item_action::EQUIP,
+            });
+            equip_sent = true;
         }
         if killed && loot_dropped.is_some() && !pickup_sent {
             // the corpse dropped loot: grab it (the player is adjacent from melee)
@@ -187,7 +213,7 @@ fn play_flow_walk_chat_attack_pickup_e2e() {
             session.send(Command::Pickup { x, y, item_id });
             pickup_sent = true;
         }
-        if killed && attack_xp > 0 && arrived && pos_replied && picked_up {
+        if killed && attack_xp > 0 && arrived && pos_replied && picked_up && max_hit_seen {
             break;
         }
     }
@@ -206,6 +232,8 @@ fn play_flow_walk_chat_attack_pickup_e2e() {
     assert!(attack_xp > 0, "attack XP packets arrived ({attack_xp})");
     assert!(loot_dropped.is_some(), "the corpse dropped ground loot");
     assert!(picked_up, "the loot was picked up into the pack");
+    assert!(equipped, "the bronze sword reached the equipment panel");
+    assert!(max_hit_seen, "the new max hit is announced after equipping");
 
     session.send(Command::Logout);
     // drain any leftover world updates until the disconnect arrives

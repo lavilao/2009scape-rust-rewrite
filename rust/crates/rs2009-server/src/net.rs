@@ -282,6 +282,21 @@ pub async fn handle_game_connection(
     .await?;
     send_frame(&mut stream, &mut encode_cipher, &npc_list).await?;
     send_frame(&mut stream, &mut encode_cipher, &ground_list).await?;
+    let (inv_frame, equip_frame) = {
+        let w = world.read().await;
+        let player = w
+            .players
+            .get(&session.username)
+            .expect("player just logged in");
+        let inv = crate::world::WorldState::inventory_views(player, &w.item_defs);
+        let equip = crate::world::WorldState::equipment_views(player, &w.item_defs);
+        (
+            packets::encode_inventory(&inv),
+            packets::encode_equipment(&equip),
+        )
+    };
+    send_frame(&mut stream, &mut encode_cipher, &inv_frame).await?;
+    send_frame(&mut stream, &mut encode_cipher, &equip_frame).await?;
     for skill in 0..SKILL_COUNT {
         let (level, xp) = {
             let w = world.read().await;
@@ -408,9 +423,18 @@ async fn session_loop(
                     let mut w = world.write().await;
                     if !w.pickup_item(username, x, y, item_id) {
                         tracing::debug!(username, x, y, item_id, "pickup missed");
+                    } else {
+                        w.send_item_panels(username);
                     }
                 }
                 Err(err) => warn!(username, err, "bad pickup payload"),
+            },
+            packets::OPCODE_ITEM_ACTION => match packets::decode_item_action(&payload) {
+                Ok((slot, action)) => {
+                    let mut w = world.write().await;
+                    w.item_action(username, slot, action);
+                }
+                Err(err) => warn!(username, err, "bad item action payload"),
             },
             _ => {
                 tracing::debug!(opcode, size, "unhandled opcode");

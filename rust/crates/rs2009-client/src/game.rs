@@ -3,7 +3,7 @@
 
 use crate::render::{pack, Font, Screen, BLACK, CYAN, DARK, GOLD, GRAY, GREEN, RED, WHITE};
 use crate::world::{Camera, WorldMap};
-use rs2009_protocol::packets::{GroundItemView, NpcView, OPCODE_SKILLS};
+use rs2009_protocol::packets::{item_action, GroundItemView, InvItemView, NpcView};
 use std::collections::{HashMap, VecDeque};
 
 /// Commands the UI wants the session to send.
@@ -13,6 +13,7 @@ pub enum Command {
     Chat(String),
     AttackNpc(u16),
     Pickup { x: u16, y: u16, item_id: u16 },
+    ItemAction { slot: u8, action: u8 },
     Logout,
 }
 
@@ -33,6 +34,8 @@ pub enum SessionEvent {
     GroundItemList(Vec<GroundItemView>),
     GroundItemSpawn(GroundItemView),
     GroundItemRemove { x: u16, y: u16, item_id: u16 },
+    Inventory(Vec<InvItemView>),
+    Equipment(Vec<InvItemView>),
     Disconnected(String),
 }
 
@@ -104,6 +107,12 @@ pub struct GameState {
     pub player: LocalPlayer,
     pub npcs: HashMap<u16, NpcView>,
     pub ground_items: Vec<GroundItemView>,
+    /// Backpack contents (slot, id, amount, name).
+    pub inventory: Vec<InvItemView>,
+    /// Worn equipment (slot, id, amount, name).
+    pub equipment: Vec<InvItemView>,
+    /// Whether the inventory panel is visible (I toggles).
+    pub inv_open: bool,
     pub chat: VecDeque<String>,
     pub chat_input: String,
     pub chat_open: bool,
@@ -125,6 +134,9 @@ impl GameState {
             player: LocalPlayer::default(),
             npcs: HashMap::new(),
             ground_items: Vec::new(),
+            inventory: Vec::new(),
+            equipment: Vec::new(),
+            inv_open: true,
             chat: VecDeque::new(),
             chat_input: String::new(),
             chat_open: false,
@@ -181,6 +193,12 @@ impl GameState {
             SessionEvent::GroundItemRemove { x, y, item_id } => {
                 self.ground_items
                     .retain(|i| !(i.x == x && i.y == y && i.item_id == item_id));
+            }
+            SessionEvent::Inventory(items) => {
+                self.inventory = items;
+            }
+            SessionEvent::Equipment(items) => {
+                self.equipment = items;
             }
             SessionEvent::LoginFailed(_)
             | SessionEvent::Connected
@@ -294,6 +312,141 @@ impl GameState {
             }
         }
         best.map(|(item, _)| item)
+    }
+
+    // ---- item panels (inventory + equipment) --------------------------------
+
+    /// Panel geometry: (x, y, w, h) on a screen of the given width. Contains
+    /// an equipment strip (5 cells) and a 4x7 inventory grid.
+    pub fn panel_rect(screen_w: i32) -> (i32, i32, i32, i32) {
+        let w = 250;
+        let h = 330;
+        (screen_w - w - 8, 30, w, h)
+    }
+
+    /// Handles a click on the item panel: left click equips a pack item (or
+    /// takes an equipped item off), right click drops a pack item. Returns
+    /// None when the click misses the panel so the caller can fall through
+    /// to the world click.
+    pub fn click_panel(
+        &mut self,
+        screen_w: f32,
+        sx: f32,
+        sy: f32,
+        right_click: bool,
+    ) -> Option<Command> {
+        if !self.inv_open {
+            return None;
+        }
+        let (px, py, pw, ph) = Self::panel_rect(screen_w as i32);
+        let (sx, sy) = (sx as i32, sy as i32);
+        if !(px..px + pw).contains(&sx) || !(py..py + ph).contains(&sy) {
+            return None;
+        }
+        let cell = 44;
+        // equipment strip: one row of cells under the "Equipment" caption
+        let strip_y = py + 26;
+        if (strip_y..strip_y + cell).contains(&sy) {
+            let col = (sx - px - 4) / cell;
+            let Some(item) = self.equipment.iter().find(|i| i.slot as i32 == col) else {
+                return None;
+            };
+            if right_click {
+                return None; // equipped items are not dropped
+            }
+            return Some(Command::ItemAction {
+                slot: item.slot,
+                action: item_action::UNEQUIP,
+            });
+        }
+        // inventory grid: 4 columns below the strip
+        let grid_y = strip_y + cell + 26;
+        if sy < grid_y {
+            return None;
+        }
+        let col = (sx - px - 4) / cell;
+        let row = (sy - grid_y) / cell;
+        let slot = row * 4 + col;
+        let Some(item) = self.inventory.iter().find(|i| i.slot == slot as u8) else {
+            return None;
+        };
+        Some(Command::ItemAction {
+            slot: item.slot,
+            action: if right_click {
+                item_action::DROP
+            } else {
+                item_action::EQUIP
+            },
+        })
+    }
+
+    /// Draws the equipment strip + inventory grid when the panel is open.
+    fn draw_item_panel(&mut self, screen: &mut Screen, font: &mut Font) {
+        if !self.inv_open {
+            return;
+        }
+        let (px, py, pw, _ph) = Self::panel_rect(screen.width as i32);
+        screen.blend_rect(px, py, pw, 330, BLACK, 200);
+        screen.rect_outline(px, py, pw, 330, GRAY);
+        font.draw(screen, px + 8, py + 6, 13, GOLD, true, "Equipment");
+        let cell = 44;
+        let strip_y = py + 26;
+        for col in 0..5u8 {
+            let cx = px + 4 + col as i32 * cell;
+            screen.rect_outline(cx, strip_y, cell, cell, GRAY);
+            if let Some(item) = self.equipment.iter().find(|i| i.slot == col) {
+                font.draw(
+                    screen,
+                    cx + 3,
+                    strip_y + 4,
+                    9,
+                    WHITE,
+                    false,
+                    first_word(&item.name),
+                );
+                font.draw(screen, cx + 3, strip_y + 16, 9, GRAY, false, "worn");
+            }
+        }
+        let grid_y = strip_y + cell + 26;
+        font.draw(
+            screen,
+            px + 8,
+            strip_y + cell + 6,
+            13,
+            GOLD,
+            true,
+            "Inventory",
+        );
+        for row in 0..7i32 {
+            for col in 0..4i32 {
+                let slot = (row * 4 + col) as u8;
+                let cx = px + 4 + col * cell;
+                let cy = grid_y + row * cell;
+                screen.rect_outline(cx, cy, cell, cell, DARK);
+                if let Some(item) = self.inventory.iter().find(|i| i.slot == slot) {
+                    font.draw(
+                        screen,
+                        cx + 3,
+                        cy + 3,
+                        10,
+                        WHITE,
+                        false,
+                        first_word(&item.name),
+                    );
+                    if item.amount > 1 {
+                        font.draw(
+                            screen,
+                            cx + 3,
+                            cy + 15,
+                            10,
+                            CYAN,
+                            false,
+                            &item.amount.to_string(),
+                        );
+                    }
+                }
+            }
+        }
     }
 
     // ---- rendering --------------------------------------------------------
@@ -441,6 +594,7 @@ impl GameState {
         );
 
         self.draw_hud(screen, font);
+        self.draw_item_panel(screen, font);
     }
 
     fn draw_hud(&mut self, screen: &mut Screen, font: &mut Font) {
@@ -474,7 +628,7 @@ impl GameState {
         let prompt = if self.chat_open {
             format!("> {}_", self.chat_input)
         } else {
-            "> [Enter] chat | :: commands | click walk/NPC/item | shift+click run".to_string()
+            "> [Enter] chat | [I] items | click walk/NPC/item | shift+click run".to_string()
         };
         screen.blend_rect(4, h - 22, w - 8, 20, DARK, 220);
         font.draw(
@@ -497,6 +651,11 @@ fn blend_rect_alpha(alpha: f32, r: u8, g: u8, b: u8) -> u32 {
         (g as f32 * f) as u8,
         (b as f32 * f) as u8,
     )
+}
+
+/// The first word of an item name (fits the panel cells).
+fn first_word(name: &str) -> &str {
+    name.split(' ').next().unwrap_or(name)
 }
 
 #[cfg(test)]
@@ -676,6 +835,95 @@ mod tests {
             amount: 1,
         });
         let mut screen = Screen::new(640, 480);
+        let mut font = Font::embedded();
+        s.draw(&mut screen, &mut font);
+        assert!(screen.differs_from(screen.buf[0], 0.02));
+    }
+
+    #[test]
+    fn item_events_update_panels() {
+        let mut s = state();
+        let pack = vec![InvItemView {
+            slot: 0,
+            item_id: 1351,
+            amount: 1,
+            name: "Bronze axe".into(),
+        }];
+        let worn = vec![InvItemView {
+            slot: 0,
+            item_id: 1277,
+            amount: 1,
+            name: "Bronze sword".into(),
+        }];
+        s.handle_event(SessionEvent::Inventory(pack.clone()));
+        s.handle_event(SessionEvent::Equipment(worn.clone()));
+        assert_eq!(s.inventory, pack);
+        assert_eq!(s.equipment, worn);
+    }
+
+    #[test]
+    fn panel_click_equips_drops_and_unequips() {
+        let mut s = state();
+        let w = 640.0;
+        let (px, py, _, _) = GameState::panel_rect(640);
+        let cell = 44.0;
+        s.inventory = vec![InvItemView {
+            slot: 0,
+            item_id: 1277,
+            amount: 1,
+            name: "Bronze sword".into(),
+        }];
+        // click the first grid cell (row 0, col 0): equip
+        let grid_y = py + 26 + 44 + 26;
+        let sx = (px + 4) as f32 + cell / 2.0;
+        let sy = grid_y as f32 + cell / 2.0;
+        assert_eq!(
+            s.click_panel(w, sx, sy, false),
+            Some(Command::ItemAction {
+                slot: 0,
+                action: item_action::EQUIP
+            })
+        );
+        // right click the same cell: drop
+        assert_eq!(
+            s.click_panel(w, sx, sy, true),
+            Some(Command::ItemAction {
+                slot: 0,
+                action: item_action::DROP
+            })
+        );
+        // equipment strip: click the first worn cell unequips
+        s.equipment = vec![InvItemView {
+            slot: 0,
+            item_id: 1277,
+            amount: 1,
+            name: "Bronze sword".into(),
+        }];
+        let strip_y = py + 26;
+        assert_eq!(
+            s.click_panel(w, sx, strip_y as f32 + cell / 2.0, false),
+            Some(Command::ItemAction {
+                slot: 0,
+                action: item_action::UNEQUIP
+            })
+        );
+        // a click outside the panel falls through (None)
+        assert_eq!(s.click_panel(w, 10.0, 10.0, false), None);
+        // closed panel swallows nothing
+        s.inv_open = false;
+        assert_eq!(s.click_panel(w, sx, sy, false), None);
+    }
+
+    #[test]
+    fn draw_item_panel_renders_slot_labels() {
+        let mut s = state();
+        s.inventory = vec![InvItemView {
+            slot: 0,
+            item_id: 995,
+            amount: 42,
+            name: "Coins".into(),
+        }];
+        let mut screen = Screen::new(1024, 768);
         let mut font = Font::embedded();
         s.draw(&mut screen, &mut font);
         assert!(screen.differs_from(screen.buf[0], 0.02));
