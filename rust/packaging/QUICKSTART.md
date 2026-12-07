@@ -5,14 +5,13 @@
 | File | What it is / Qué es |
 | --- | --- |
 | `rs2009-launcher` (`.exe` on Windows) | Game server + launcher (Rust). The only program you need to start. |
-| `rs2009-client` (`.exe` on Windows) | Headless protocol smoke client — a quick test that the server works. |
+| `rs2009-client` (`.exe` on Windows) | The native graphical client (Rust + software renderer, no Java). |
 | `run-windows.cmd` / `run-linux.sh` / `run-macos.sh` | One-click launcher script for your OS. |
-| `game/` | Runtime data: `config.json`, `worldprops/`, and (after first run) the SQLite database in `game/data/global.db`. |
+| `game/` | Runtime data: `config.json`, `worldprops/`, item definitions, XTEA keys, the 530 `data/cache/` (when included), and the SQLite database in `game/data/global.db` (created on first run). |
 | `QUICKSTART.md`, `LICENSE` | This guide + AGPL-3.0 license. |
 
-**Requirements / Requisitos:** none for the server itself. Java 8 is only
-needed if you want the original graphics client (see below).
-**Ninguno** para el servidor; Java 8 solo si quieres el cliente gráfico.
+**Requirements / Requisitos:** none. No Java, no GPU drivers — the client
+renders in software. / **Ninguno**: sin Java y sin drivers de GPU.
 
 ## Run it / Ejecutarlo
 
@@ -30,10 +29,11 @@ chmod +x run-*.sh rs2009-launcher rs2009-client
 ./run-linux.sh        # or ./run-macos.sh on macOS
 ```
 
-The server starts on ports **43594** (game), **5555** (world list) and
-**43593** (JS5). Keep them free. Stop with `Ctrl+C` (or close the window).
-El servidor usa los puertos **43594 / 5555 / 43593**; déjalos libres. Para
-con el `Ctrl+C` o cerrando la ventana.
+The launcher starts the server on ports **43594** (game), **5555** (world
+list) and **43593** (JS5), then opens the native client window. Stop with
+`Ctrl+C` (or close the window).
+El launcher arranca el servidor en los puertos **43594 / 5555 / 43593** y
+abre la ventana del cliente nativo. Para con `Ctrl+C`.
 
 ## Log in / Entrar al juego
 
@@ -45,37 +45,46 @@ con el `Ctrl+C` o cerrando la ventana.
 - More admins later / más admins después:
   `rs2009-launcher grant-admin <username>` (after that account has logged in once).
 
-## Graphics client (original Java client) / Cliente gráfico
+## Controls / Controles
 
-The Rust graphics client does not exist yet; this build boots the **original
-`client.jar`** (Java 8) against the Rust server:
+| Input / Entrada | Action / Acción |
+| --- | --- |
+| Left click | Walk; attack an NPC; pick up a ground item; chop/mine/fish a tree/rock/spot |
+| Shift + click | Run to the target |
+| Right click (item panel) | Drop an inventory item |
+| Mouse wheel / arrows / WASD | Zoom / pan the camera |
+| Enter | Chat (`::pos`, `::energy`, `::npcs`, `::home`) |
+| I | Toggle the inventory + equipment panel (click equips) |
 
-1. Install a **Java 8 JRE** / instala un JRE de Java 8.
-2. Put the original 2009Scape `client.jar` into `game/` — details in
-   `game/PLACE_CLIENT_JAR_HERE.txt`.
-3. (Recommended) put the original cache files into `game/data/cache/` —
-   the launcher syncs them to `~/.runite_rs/runescape` on each run.
-4. Run the launcher again; it now starts server + client window together.
-   Vuelve a ejecutar el launcher: arranca servidor y cliente juntos.
+## The cache / La caché
 
-Without a cache/client.jar the server still runs headless — everything in
-this README's "log in" section applies via any RS2 protocol client.
+The zip may already contain the real 530 cache (`game/data/cache/`), which
+gives you the real Lumbridge map with real walls and collisions. If it
+does not, download it with:
+
+```bash
+./rs2009-launcher fetch-cache        # ~90 MB from the upstream distribution
+```
+
+Without the cache the game still runs on the procedural fallback world.
+Sin caché el juego funciona igualmente en el mundo procedural de respaldo.
+
+## Original Java client (optional) / Cliente Java original (opcional)
+
+The native Rust client is the default. To use the original `client.jar`
+instead: install a **Java 8 JRE**, drop the original 2009Scape
+`client.jar` into `game/` (see `game/PLACE_CLIENT_JAR_HERE.txt`) and run
+the launcher again — it now starts server + Java client together.
 
 ## Useful commands / Comandos útiles
 
 ```bash
-./rs2009-launcher validate-config   # check game/config.json + worldprops
-./rs2009-launcher init-db           # create/reset data dirs + SQLite schema
-./rs2009-launcher sync-cache        # copy game/data/cache -> ~/.runite_rs/runescape
-./rs2009-launcher reset-db --yes    # wipe accounts, saves and GE book
-./rs2009-client                     # headless smoke test against a running server
-```
-
-Example smoke test / ejemplo:
-```bash
-./run-linux.sh &          # server in background
-sleep 2 && ./rs2009-client
-# expect the last line: SMOKE TEST PASSED
+./rs2009-launcher validate-config    # check game/config.json + worldprops
+./rs2009-launcher init-db            # create/reset data dirs + SQLite schema
+./rs2009-launcher fetch-cache        # download the real 530 cache (~90 MB)
+./rs2009-launcher sync-cache         # copy game/data/cache -> ~/.runite_rs/runescape
+./rs2009-launcher reset-db --yes     # wipe accounts, saves and GE book
+./rs2009-client                      # open the native client directly
 ```
 
 ## Troubleshooting / Problemas frecuentes
@@ -84,8 +93,8 @@ sleep 2 && ./rs2009-client
   2009Scape) is running; close it first. / Otro servidor ocupa el puerto.
 - **"path contains spaces"** — move the folder (e.g. not `C:\Program Files\...`)
   or pass `--allow-spaces-in-path` to `run`. / Mueve la carpeta o usa la flag.
-- **Java 8 not found** — install Java 8 or skip the graphics client; the
-  headless server does not need Java. / El servidor no necesita Java; solo
-  el cliente gráfico.
+- **No window opens** — run `./rs2009-client` directly to see the client
+  error; the server keeps running headless in the meantime. / Ejecuta
+  `rs2009-client` a mano para ver el error.
 - **Database reset** — delete `game/data/global.db` (or `reset-db --yes`);
   everything is recreated on the next run. / Se recrea todo al arrancar.

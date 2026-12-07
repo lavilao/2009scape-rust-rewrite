@@ -1630,6 +1630,7 @@ dependencies = [
  "clap",
  "rs2009-config",
  "rs2009-db",
+ "rs2009-protocol",
  "rs2009-server",
  "thiserror 2.0.21",
  "tokio",

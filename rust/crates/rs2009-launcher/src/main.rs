@@ -6,9 +6,11 @@
 //! 2. first-run init: data directories + embedded SQLite database
 //!    (replaces the original mysqld --skip-grant-tables bootstrap)
 //! 3. cache sync: `data/cache` → `~/.runite_rs/runescape`
-//!    (replaces the robocopy step)
+//!    (replaces the robocopy step); `fetch-cache` downloads the real 530
+//!    cache from the upstream singleplayer distribution
 //! 4. start the Rust game server (worldprops/default.json)
-//! 5. launch `client.jar` via Java 8 when present, otherwise run headless
+//! 5. launch `client.jar` via Java 8 when present, otherwise run the native
+//!    Rust client
 
 use clap::{Parser, Subcommand};
 use rs2009_config::{ClientConfig, WorldProps};
@@ -23,6 +25,19 @@ use thiserror::Error;
 use tokio::process::Command;
 use tokio::sync::watch;
 use tracing::{info, warn};
+
+/// Where the upstream singleplayer distribution hosts the real 530 cache.
+const CACHE_BASE: &str =
+    "https://raw.githubusercontent.com/2009scape/Singleplayer-Edition-Linux/master/data/cache";
+/// The cache files: dat2 + idx0..=28 + idx255.
+fn cache_files() -> Vec<String> {
+    let mut files = vec!["main_file_cache.dat2".to_string()];
+    for i in 0..=28 {
+        files.push(format!("main_file_cache.idx{i}"));
+    }
+    files.push("main_file_cache.idx255".to_string());
+    files
+}
 
 #[derive(Debug, Error)]
 enum LauncherError {
@@ -44,6 +59,12 @@ enum LauncherError {
     NoSuchAccount(String),
     #[error("environment variable HOME/USERPROFILE not set; cannot locate cache dir")]
     NoHomeDir,
+    #[error("curl not found; install curl to download the cache")]
+    CurlMissing,
+    #[error("download failed for {file}: {detail}")]
+    DownloadFailed { file: String, detail: String },
+    #[error("downloaded cache failed validation: {0}")]
+    CacheValidation(String),
 }
 
 #[derive(Parser)]
@@ -86,6 +107,13 @@ enum Commands {
     ValidateConfig,
     /// Copies data/cache into ~/.runite_rs/runescape (robocopy step equivalent).
     SyncCache,
+    /// Downloads the real 530 cache (~90 MB) from the upstream singleplayer
+    /// distribution into the game data directory.
+    FetchCache {
+        /// Re-download even when files already exist.
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[tokio::main]
@@ -167,6 +195,16 @@ async fn dispatch(cli: Cli) -> Result<(), LauncherError> {
             let (_, props) = load_configs(&cli.game_dir)?;
             sync_cache(&cli.game_dir, &props)?;
             println!("Cache synced to ~/.runite_rs/runescape.");
+            Ok(())
+        }
+        Commands::FetchCache { force } => {
+            let (_, props) = load_configs(&cli.game_dir)?;
+            let bytes = fetch_cache(&cli.game_dir, &props, force).await?;
+            println!(
+                "Cache ready: {:.1} MB in {}",
+                bytes as f64 / 1024.0 / 1024.0,
+                cli.game_dir.join(&props.cache_path).display()
+            );
             Ok(())
         }
         Commands::Run {
@@ -320,6 +358,99 @@ fn sync_cache(game_dir: &Path, props: &WorldProps) -> Result<(), LauncherError> 
     Ok(())
 }
 
+/// A cache file needs downloading when missing, empty, or force is set.
+fn needs_download(dest: &Path, force: bool) -> bool {
+    force || fs::metadata(dest).map(|m| m.len() == 0).unwrap_or(true)
+}
+
+/// Downloads the real 530 cache into the game data directory using
+/// `curl` (present on Windows 10+, macOS and Linux). Skips files that
+/// already exist and are non-empty (unless `force`). Returns the total bytes
+/// present after the download.
+async fn fetch_cache(
+    game_dir: &Path,
+    props: &WorldProps,
+    force: bool,
+) -> Result<u64, LauncherError> {
+    let dest_dir = game_dir.join(&props.cache_path);
+    fs::create_dir_all(&dest_dir)?;
+    // probe curl once
+    let probe = Command::new("curl")
+        .arg("--version")
+        .output()
+        .await
+        .map_err(|_| LauncherError::CurlMissing)?;
+    if !probe.status.success() {
+        return Err(LauncherError::CurlMissing);
+    }
+    let mut downloaded = 0u64;
+    let mut skipped = 0usize;
+    for file in cache_files() {
+        let dest = dest_dir.join(&file);
+        if !needs_download(&dest, force) {
+            skipped += 1;
+            continue;
+        }
+        let url = format!("{CACHE_BASE}/{file}");
+        let part = dest_dir.join(format!("{file}.part"));
+        info!(%url, "downloading");
+        let output = Command::new("curl")
+            .arg("-L")
+            .arg("-f")
+            .arg("-sS")
+            .arg("--retry")
+            .arg("3")
+            .arg("--retry-delay")
+            .arg("2")
+            .arg("-o")
+            .arg(&part)
+            .arg(&url)
+            .output()
+            .await
+            .map_err(|err| LauncherError::DownloadFailed {
+                file: file.clone(),
+                detail: err.to_string(),
+            })?;
+        if !output.status.success() {
+            let _ = fs::remove_file(&part);
+            return Err(LauncherError::DownloadFailed {
+                file,
+                detail: format!(
+                    "curl exit {}: {}",
+                    output.status.code().unwrap_or(-1),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+            });
+        }
+        fs::rename(&part, &dest)?;
+        downloaded += fs::metadata(&dest).map(|m| m.len()).unwrap_or(0);
+    }
+    // validate: the cache must open and expose the Lumbridge terrain
+    let cache = rs2009_protocol::cache::DiskCache::open(&dest_dir)
+        .map_err(|err| LauncherError::CacheValidation(err.to_string()))?;
+    let has_lumbridge = cache
+        .find_archive(5, "m50_50")
+        .map_err(|err| LauncherError::CacheValidation(err.to_string()))?
+        .is_some();
+    if !has_lumbridge {
+        return Err(LauncherError::CacheValidation(
+            "the map index is missing m50_50 (Lumbridge)".into(),
+        ));
+    }
+    if skipped > 0 {
+        info!(
+            skipped,
+            "existing cache files kept (use --force to re-download)"
+        );
+    }
+    let total: u64 = cache_files()
+        .iter()
+        .map(|f| fs::metadata(dest_dir.join(f)).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    let _ = downloaded;
+    Ok(total)
+}
+
 async fn run_singleplayer(
     game_dir: &Path,
     skip_java_check: bool,
@@ -347,6 +478,19 @@ async fn run_singleplayer(
     init_store(game_dir, &props, &db)?;
     sync_cache(game_dir, &props)?;
 
+    // real-cache hint: the game runs without it (procedural world), but the
+    // real map needs the 530 cache
+    let has_cache = game_dir
+        .join(&props.cache_path)
+        .join("main_file_cache.dat2")
+        .exists();
+    if !has_cache {
+        info!(
+            "no 530 cache found: running on the procedural world; \n         \
+             run './rs2009-launcher fetch-cache' to download the real map (~90 MB)"
+        );
+    }
+
     let (tx, rx) = watch::channel(false);
     let server_handle = tokio::spawn(run_singleplayer_server(
         client_cfg.clone(),
@@ -365,6 +509,8 @@ async fn run_singleplayer(
         "2009Scape Rust singleplayer running"
     );
 
+    // client priority: original client.jar (Java 8, opt-in by presence) →
+    // the native Rust client (no Java anywhere) → headless server
     if client_jar.exists() {
         info!("Launching client.jar against the Rust server");
         let mut child = Command::new(java_cmd)
@@ -382,10 +528,28 @@ async fn run_singleplayer(
         let _ = child.wait().await;
         let _ = tx.send(true);
     } else {
-        info!("No client.jar found; running headless Rust server until Ctrl+C");
-        info!("(place the original client.jar into the game dir to enable the graphics client)");
-        tokio::signal::ctrl_c().await?;
-        let _ = tx.send(true);
+        // native client: next to the launcher binary
+        let exe_dir = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(Path::to_path_buf));
+        let native = exe_dir
+            .as_ref()
+            .map(|d| d.join("rs2009-client"))
+            .filter(|p| p.exists());
+        if let Some(native) = native {
+            info!(client = %native.display(), "Launching the native Rust client");
+            let mut child = Command::new(&native)
+                .stdout(Stdio::inherit())
+                .stderr(Stdio::inherit())
+                .spawn()?;
+            let _ = child.wait().await;
+            let _ = tx.send(true);
+        } else {
+            info!("No client found; running headless Rust server until Ctrl+C");
+            info!("(place the original client.jar into the game dir for the Java client)");
+            tokio::signal::ctrl_c().await?;
+            let _ = tx.send(true);
+        }
     }
 
     if let Err(err) = server_handle.await {
@@ -476,6 +640,34 @@ mod tests {
         assert!(PathBuf::from(&home)
             .join(".runite_rs/runescape/main_file_cache.dat2")
             .exists());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn cache_file_list_matches_the_530_layout() {
+        let files = cache_files();
+        assert_eq!(files.len(), 31, "dat2 + idx0..=28 + idx255");
+        assert_eq!(files.first().unwrap(), "main_file_cache.dat2");
+        assert_eq!(files[1], "main_file_cache.idx0");
+        assert_eq!(files[29], "main_file_cache.idx28");
+        assert_eq!(files.last().unwrap(), "main_file_cache.idx255");
+    }
+
+    #[test]
+    fn needs_download_skips_existing_files() {
+        let dir = std::env::temp_dir().join(format!("rs2009launcher5-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("main_file_cache.dat2");
+        fs::write(&file, b"x").unwrap();
+        assert!(!needs_download(&file, false), "present file skipped");
+        assert!(needs_download(&file, true), "force re-downloads");
+        let empty = dir.join("main_file_cache.idx0");
+        fs::write(&empty, b"").unwrap();
+        assert!(needs_download(&empty, false), "empty file re-downloads");
+        assert!(
+            needs_download(&dir.join("missing"), false),
+            "missing file downloads"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 }

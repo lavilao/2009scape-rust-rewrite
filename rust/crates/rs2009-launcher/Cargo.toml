@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 clap.workspace = true
 rs2009-config = { path = "../rs2009-config" }
+rs2009-protocol = { path = "../rs2009-protocol" }
 rs2009-server = { path = "../rs2009-server" }
 rs2009-db = { path = "../rs2009-db" }
 thiserror.workspace = true

@@ -27,6 +27,12 @@ cp "$BIN_DIR/rs2009-launcher" "$STAGE/"
 cp "$BIN_DIR/rs2009-client" "$STAGE/"
 cp "$ROOT/rust/game/config.json" "$STAGE/game/"
 cp "$ROOT/rust/game/worldprops/"* "$STAGE/game/worldprops/"
+# runtime data: item definitions, XTEA keys and (when downloaded in CI) the
+# real 530 cache — copied wholesale from game/data
+if [ -d "$ROOT/rust/game/data" ]; then
+    mkdir -p "$STAGE/game"
+    cp -R "$ROOT/rust/game/data" "$STAGE/game/"
+fi
 cp "$ROOT/rust/packaging/QUICKSTART.md" "$STAGE/"
 cp "$ROOT/rust/packaging/$RUN_SCRIPT" "$STAGE/"
 cp "$ROOT/rust/packaging/PLACE_CLIENT_JAR_HERE.txt" "$STAGE/game/"

@@ -2,14 +2,21 @@ name: Build binaries
 
 # Builds release binaries for Windows / Linux / macOS and packages them into
 # downloadable zips:
-#   - every run (push, PR on main, manual dispatch) -> Actions artifacts
-#   - pushing a `v*` tag (e.g. v0.1.0)             -> GitHub Release with the zips
+#   - every run (manual dispatch)                 -> Actions artifacts
+#   - pushing a `v*` tag (e.g. v0.1.0)           -> GitHub Release with the zips
+#
+# The zips are complete games: binaries + runtime data (config, worldprops,
+# item definitions, XTEA keys) + the real 530 cache downloaded from the
+# upstream singleplayer distribution (~90 MB). When the cache download
+# fails, the zips build without it and `rs2009-launcher fetch-cache` can
+# fetch it on the player's machine.
 #
 # Zip layout (identical on every platform):
 #   rs2009-launcher(.exe)   server + launcher, entry point
-#   rs2009-client(.exe)     headless protocol smoke client
+#   rs2009-client(.exe)     native graphical client (no Java)
 #   run-windows.cmd / run-linux.sh / run-macos.sh
-#   game/config.json, game/worldprops/, game/data/   (runtime data, auto-created)
+#   game/config.json, game/worldprops/, game/data/
+#   game/data/cache/        real 530 cache (when downloaded)
 #   QUICKSTART.md, LICENSE
 
 on:
@@ -64,6 +71,30 @@ jobs:
         run: cargo build --release --workspace
         working-directory: rust
 
+      - name: Download the 530 cache (best effort)
+        shell: bash
+        run: |
+          set -uo pipefail
+          CACHE_DIR="rust/game/data/cache"
+          mkdir -p "$CACHE_DIR"
+          BASE="https://raw.githubusercontent.com/2009scape/Singleplayer-Edition-Linux/master/data/cache"
+          ok=1
+          for f in main_file_cache.dat2 $(seq -f "main_file_cache.idx%g" 0 28) main_file_cache.idx255; do
+            if [ -s "$CACHE_DIR/$f" ]; then continue; fi
+            if ! curl -L -f -sS --retry 3 --retry-delay 2 -o "$CACHE_DIR/$f.part" "$BASE/$f"; then
+              echo "::warning::download failed for $f — the zip will ship without the cache"
+              ok=0
+              break
+            fi
+            mv "$CACHE_DIR/$f.part" "$CACHE_DIR/$f"
+          done
+          if [ "$ok" -eq 1 ] && [ -s "$CACHE_DIR/main_file_cache.dat2" ]; then
+            echo "cache downloaded: $(du -sh "$CACHE_DIR" | cut -f1)"
+          else
+            rm -f "$CACHE_DIR"/*.part
+            echo "no cache this run; keeping the zips lean"
+          fi
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -75,6 +106,9 @@ jobs:
           Copy-Item rust/target/release/rs2009-client.exe   $stage/
           Copy-Item rust/game/config.json                    $stage/game/
           Copy-Item rust/game/worldprops/*                   $stage/game/worldprops/
+          if (Test-Path rust/game/data) {
+            Copy-Item rust/game/data $stage/game/ -Recurse
+          }
           Copy-Item rust/packaging/QUICKSTART.md             $stage/
           Copy-Item rust/packaging/${{ matrix.run_script }}  $stage/
           Copy-Item rust/packaging/PLACE_CLIENT_JAR_HERE.txt $stage/game/
