@@ -757,41 +757,39 @@ impl WorldState {
                 player.combat_cooldown -= 1;
             }
 
-            // movement: greedy 1-tile steps toward the target
+            // movement: follow the precomputed A* path, 1-2 tiles per tick
             let mut steps = if player.running { 2 } else { 1 };
             while steps > 0 {
-                let Some(target) = player.walk_target else {
-                    break;
-                };
-                if player.position == target {
-                    player.walk_target = None;
-                    break;
-                }
                 if player.running && player.run_energy == 0 {
                     player.running = false;
-                    break;
                 }
-                let next = step_toward(&player.position, &target);
-                // disjoint field borrows: terrain (immutable) vs players (mutable)
-                let flags = match &self.terrain {
-                    Some(map) => map.flags(next.x, next.y, next.plane),
-                    None => OpenWorldMap.flags(next.x, next.y, next.plane),
-                };
-                if flags.blocks_entry() || next.plane != player.position.plane {
+                let Some(next) = player.walk_path.front().copied() else {
                     player.walk_target = None;
+                    break;
+                };
+                if next == player.position {
+                    player.walk_path.pop_front();
+                    continue;
+                }
+                // re-validate (the world may have changed since planning)
+                // disjoint field borrows: terrain (immutable) vs players (mutable)
+                let ok = match &self.terrain {
+                    Some(map) => crate::movement::step_allowed(map, player.position, next),
+                    None => crate::movement::step_allowed(&OpenWorldMap, player.position, next),
+                };
+                if !ok {
+                    player.walk_target = None;
+                    player.walk_path.clear();
                     break;
                 }
                 if player.running {
                     player.drain_run_energy(1);
-                    if player.run_energy == 0 {
-                        player.running = false;
-                    }
                 }
+                player.walk_path.pop_front();
                 player.position = next;
                 moved.push((name.clone(), player.position));
-                if player.position == target {
+                if player.walk_path.is_empty() {
                     player.walk_target = None;
-                    break;
                 }
                 steps -= 1;
             }
@@ -1078,9 +1076,11 @@ impl WorldState {
         }
     }
 
-    /// Sets (or clears with None) a player's walk destination.
+    /// Sets a player's walk destination and plans the route with A*
+    /// (walls, water and corners respected from the real cache locs).
+    /// Returns true when the walk is reachable.
     pub fn set_walk_target(&mut self, username: &str, x: u16, y: u16, run: bool) -> bool {
-        let (px, py) = {
+        let from = {
             let Some(player) = self.players.get_mut(username) else {
                 return false;
             };
@@ -1088,16 +1088,32 @@ impl WorldState {
             player.skill_action = None; // ...and any skilling action
             player.skilling_cooldown = 0;
             player.running = run && player.run_energy > 0;
-            player.walk_target = Some(Position {
-                x,
-                y,
-                plane: player.position.plane,
-            });
-            (player.position.x, player.position.y)
+            player.position
         };
         if let Some(map) = &mut self.terrain {
-            map.ensure_chunk(px as i32 / 64, py as i32 / 64);
+            map.ensure_chunk(from.x as i32 / 64, from.y as i32 / 64);
             map.ensure_chunk(x as i32 / 64, y as i32 / 64);
+        }
+        let to = Position {
+            x,
+            y,
+            plane: from.plane,
+        };
+        let path = match &self.terrain {
+            Some(map) => crate::movement::find_path(map, from, to, 4_000),
+            None => crate::movement::find_path(&OpenWorldMap, from, to, 4_000),
+        };
+        let Some(steps) = path else {
+            self.message(username, "You can't reach that.");
+            if let Some(player) = self.players.get_mut(username) {
+                player.walk_target = None;
+                player.walk_path.clear();
+            }
+            return false;
+        };
+        if let Some(player) = self.players.get_mut(username) {
+            player.walk_target = Some(to);
+            player.walk_path = steps.into();
         }
         true
     }
@@ -1594,17 +1610,6 @@ pub fn chebyshev(a: &Position, b: &Position) -> i32 {
     (a.x as i32 - b.x as i32)
         .abs()
         .max((a.y as i32 - b.y as i32).abs())
-}
-
-/// One greedy step from `from` toward `target`.
-fn step_toward(from: &Position, target: &Position) -> Position {
-    let dx = (target.x as i32 - from.x as i32).clamp(-1, 1);
-    let dy = (target.y as i32 - from.y as i32).clamp(-1, 1);
-    Position {
-        x: (from.x as i32 + dx) as u16,
-        y: (from.y as i32 + dy) as u16,
-        plane: from.plane,
-    }
 }
 
 #[cfg(test)]

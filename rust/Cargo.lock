@@ -1644,6 +1644,7 @@ dependencies = [
  "bzip2",
  "flate2",
  "hex",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 

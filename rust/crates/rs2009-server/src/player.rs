@@ -5,6 +5,7 @@ use crate::world::chebyshev;
 use rs2009_db::accounts::{IronManMode, Rights};
 use rs2009_db::saves::{Appearance, ItemStack, PlayerSave, Position};
 use rs2009_protocol::packets::skill_id;
+use std::collections::VecDeque;
 
 /// A skilling action in progress (clicked object).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,8 @@ pub struct Player {
     pub online_since_tick: u64,
     /// Walk destination chosen by the player (click-to-walk).
     pub walk_target: Option<Position>,
+    /// A*-computed steps toward the walk destination.
+    pub walk_path: VecDeque<Position>,
     /// Whether the current walk uses the run speed.
     pub running: bool,
     /// Current hitpoints (regenerates; max from the Hitpoints level).
@@ -75,6 +78,7 @@ impl Player {
             run_energy: save.run_energy,
             online_since_tick: tick,
             walk_target: None,
+            walk_path: VecDeque::new(),
             running: false,
             current_hp: 0,
             combat_target: None,

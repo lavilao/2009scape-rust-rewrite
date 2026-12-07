@@ -1,31 +1,56 @@
-//! Movement: walking/running queue with tile-flag hooks.
+//! Movement: pathfinding (A* with corner clipping) over tile collision data.
 //!
-//! Upstream uses a tile-flag map (blocked tiles, walls). The full map
-//! definitions land with the map system; for now the movement queue works
-//! on any `TileFlags` implementor, with a pass-all default so headless
-//! clients can move around Lumbridge freely.
+//! Collision comes from two sources, merged by [`TerrainMap`]:
+//! * terrain (`mX_Y` files: water, cliffs, bridges) — blocked tiles
+//! * objects (`lX_Y` locs: walls, corners, solid scenery) — wall bits per
+//!   edge plus diagonal corner bits, using the upstream `ChunkFlags` layout
+//!
+//! The pass-all [`OpenWorldMap`] keeps cache-less installs playable.
 
 use rs2009_db::saves::Position;
+use rs2009_protocol::cache::LocEntry;
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
 
-/// Per-tile collision flags (upstream shape: bit 0 = blocked, bit 1 = west
-/// wall, ... kept minimal for now).
-#[derive(Debug, Default, Clone, Copy)]
+/// Wall bit layout (upstream `ChunkFlags.flagDoorObject`): a bit set on a
+/// tile blocks stepping from that tile in the given direction. Diagonal bits
+/// block the matching diagonal crossing.
+pub mod wall {
+    /// blocks stepping north (y+1)
+    pub const NORTH: u8 = 0x2;
+    /// blocks stepping east (x+1)
+    pub const EAST: u8 = 0x8;
+    /// blocks stepping south (y-1)
+    pub const SOUTH: u8 = 0x20;
+    /// blocks stepping west (x-1)
+    pub const WEST: u8 = 0x80;
+    /// blocks the diagonal crossing to the north-west
+    pub const NORTH_WEST: u8 = 0x1;
+    /// blocks the diagonal crossing to the north-east
+    pub const NORTH_EAST: u8 = 0x4;
+    /// blocks the diagonal crossing to the south-east
+    pub const SOUTH_EAST: u8 = 0x10;
+    /// blocks the diagonal crossing to the south-west
+    pub const SOUTH_WEST: u8 = 0x40;
+}
+
+/// Per-tile collision flags.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct TileFlags {
+    /// Terrain-blocked (water, cliff) or solid object.
     pub blocked: bool,
-    pub wall_west: bool,
-    pub wall_east: bool,
-    pub wall_north: bool,
-    pub wall_south: bool,
+    /// Wall bits (see [`wall`]); zero when unobstructed.
+    pub walls: u8,
 }
 
 impl TileFlags {
-    /// Blocks stepping from `from` onto this tile coming from direction.
+    /// Legacy helper: any reason not to enter this tile at all.
     pub fn blocks_entry(&self) -> bool {
         self.blocked
     }
 }
 
-/// Tile-collision source. The map system provides a real implementation.
+/// Tile-collision source.
 pub trait TileMap: Send + Sync {
     fn flags(&self, x: u16, y: u16, plane: u8) -> TileFlags;
 }
@@ -40,20 +65,164 @@ impl TileMap for OpenWorldMap {
     }
 }
 
-/// Collision from real 530 terrain (`mX_Y` chunks decoded from the cache).
+/// Collision from the real 530 cache: terrain chunks plus loc-derived walls.
 ///
-/// Terrain flags cover water, cliffs and bridges; wall objects (the XTEA
-/// encrypted `l` files) are tracked by issue #34. Chunks load lazily per
-/// 64x64 map square; absent chunks behave as open terrain.
+/// Chunks (64x64 map squares) load lazily; a chunk merges the `mX_Y`
+/// terrain blocking with the `lX_Y` loc wall bits. Absent chunks behave as
+/// open terrain.
 pub struct TerrainMap {
     cache: rs2009_protocol::cache::DiskCache,
-    chunks: std::collections::HashMap<(i32, i32), Option<rs2009_protocol::cache::TerrainChunk>>,
+    chunks: std::collections::HashMap<(i32, i32), Option<ChunkCollisions>>,
+}
+
+/// Merged collision grid for one 64x64 map square.
+struct ChunkCollisions {
+    /// `[plane][x][y]` blocked tiles (terrain + solid locs).
+    blocked: Vec<Vec<Vec<bool>>>,
+    /// `[plane][x][y]` wall bits.
+    walls: Vec<Vec<Vec<u8>>>,
+}
+
+impl ChunkCollisions {
+    fn build(terrain: Option<&rs2009_protocol::cache::TerrainChunk>, locs: &[LocEntry]) -> Self {
+        let mut blocked = vec![vec![vec![false; 64]; 64]; 4];
+        let mut walls = vec![vec![vec![0u8; 64]; 64]; 4];
+        if let Some(terrain) = terrain {
+            for plane in 0..4usize {
+                for x in 0..64usize {
+                    for y in 0..64usize {
+                        blocked[plane][x][y] = terrain.tiles
+                            [terrain.collision_plane(x, y, plane as u8) as usize][x][y]
+                            .blocked();
+                    }
+                }
+            }
+        }
+        for loc in locs {
+            let (x, y, plane) = (loc.x as usize, loc.y as usize, loc.plane as usize);
+            if plane > 3 || x >= 64 || y >= 64 {
+                continue;
+            }
+            match loc.loc_type {
+                // walls and corners: set bits on both tiles sharing the edge
+                0..=3 => {
+                    let (fx, fy) = (x as i32, y as i32);
+                    let bit = |w: &mut u8, b: u8| *w |= b;
+                    match (loc.loc_type, loc.rotation) {
+                        (0, 0) => {
+                            bit(&mut walls[plane][x][y], wall::WEST);
+                            if fx - 1 >= 0 {
+                                bit(&mut walls[plane][(fx - 1) as usize][y], wall::EAST);
+                            }
+                        }
+                        (0, 1) => {
+                            bit(&mut walls[plane][x][y], wall::NORTH);
+                            if fy + 1 < 64 {
+                                bit(&mut walls[plane][x][(fy + 1) as usize], wall::SOUTH);
+                            }
+                        }
+                        (0, 2) => {
+                            bit(&mut walls[plane][x][y], wall::EAST);
+                            if fx + 1 < 64 {
+                                bit(&mut walls[plane][(fx + 1) as usize][y], wall::WEST);
+                            }
+                        }
+                        (0, 3) => {
+                            bit(&mut walls[plane][x][y], wall::SOUTH);
+                            if fy - 1 >= 0 {
+                                bit(&mut walls[plane][x][(fy - 1) as usize], wall::NORTH);
+                            }
+                        }
+                        (1 | 3, 0) => {
+                            bit(&mut walls[plane][x][y], wall::NORTH_WEST);
+                            if fx - 1 >= 0 && fy + 1 < 64 {
+                                bit(
+                                    &mut walls[plane][(fx - 1) as usize][(fy + 1) as usize],
+                                    wall::SOUTH_EAST,
+                                );
+                            }
+                        }
+                        (1 | 3, 1) => {
+                            bit(&mut walls[plane][x][y], wall::NORTH_EAST);
+                            if fx + 1 < 64 && fy + 1 < 64 {
+                                bit(
+                                    &mut walls[plane][(fx + 1) as usize][(fy + 1) as usize],
+                                    wall::SOUTH_WEST,
+                                );
+                            }
+                        }
+                        (1 | 3, 2) => {
+                            bit(&mut walls[plane][x][y], wall::SOUTH_EAST);
+                            if fx + 1 < 64 && fy - 1 >= 0 {
+                                bit(
+                                    &mut walls[plane][(fx + 1) as usize][(fy - 1) as usize],
+                                    wall::NORTH_WEST,
+                                );
+                            }
+                        }
+                        (1 | 3, 3) => {
+                            bit(&mut walls[plane][x][y], wall::SOUTH_WEST);
+                            if fx - 1 >= 0 && fy - 1 >= 0 {
+                                bit(
+                                    &mut walls[plane][(fx - 1) as usize][(fy - 1) as usize],
+                                    wall::NORTH_EAST,
+                                );
+                            }
+                        }
+                        // T-junctions: two orthogonal walls at once
+                        (2, 0) => {
+                            bit(&mut walls[plane][x][y], wall::WEST | wall::NORTH);
+                            if fx - 1 >= 0 {
+                                bit(&mut walls[plane][(fx - 1) as usize][y], wall::EAST);
+                            }
+                            if fy + 1 < 64 {
+                                bit(&mut walls[plane][x][(fy + 1) as usize], wall::SOUTH);
+                            }
+                        }
+                        (2, 1) => {
+                            bit(&mut walls[plane][x][y], wall::NORTH | wall::EAST);
+                            if fy + 1 < 64 {
+                                bit(&mut walls[plane][x][(fy + 1) as usize], wall::SOUTH);
+                            }
+                            if fx + 1 < 64 {
+                                bit(&mut walls[plane][(fx + 1) as usize][y], wall::WEST);
+                            }
+                        }
+                        (2, 2) => {
+                            bit(&mut walls[plane][x][y], wall::EAST | wall::SOUTH);
+                            if fx + 1 < 64 {
+                                bit(&mut walls[plane][(fx + 1) as usize][y], wall::WEST);
+                            }
+                            if fy - 1 >= 0 {
+                                bit(&mut walls[plane][x][(fy - 1) as usize], wall::NORTH);
+                            }
+                        }
+                        (2, 3) => {
+                            bit(&mut walls[plane][x][y], wall::SOUTH | wall::WEST);
+                            if fy - 1 >= 0 {
+                                bit(&mut walls[plane][x][(fy - 1) as usize], wall::NORTH);
+                            }
+                            if fx - 1 >= 0 {
+                                bit(&mut walls[plane][(fx - 1) as usize][y], wall::EAST);
+                            }
+                        }
+                        _ => unreachable!(),
+                    }
+                }
+                // wall decorations and floor markings: no collision
+                9 | 11..=21 | 22 => {}
+                // interactive scenery (fences, crates, altars): solid
+                _ => blocked[plane][x][y] = true,
+            }
+        }
+        Self { blocked, walls }
+    }
 }
 
 impl TerrainMap {
     pub fn open(dir: &std::path::Path) -> Option<Self> {
         let cache = rs2009_protocol::cache::DiskCache::open_optional(dir)?;
-        tracing::info!(dir = %dir.display(), "terrain collisions enabled from cache");
+        tracing::info!(dir = %dir.display(), "terrain + loc collisions enabled from cache");
         Some(Self {
             cache,
             chunks: std::collections::HashMap::new(),
@@ -66,7 +235,14 @@ impl TerrainMap {
             return;
         }
         let chunk = match self.cache.terrain_chunk(chunk_x, chunk_y) {
-            Ok(chunk) => chunk,
+            Ok(terrain) => {
+                let locs = self
+                    .cache
+                    .locs_chunk(chunk_x, chunk_y)
+                    .map(|maybe| maybe.unwrap_or_default())
+                    .unwrap_or_default();
+                Some(ChunkCollisions::build(terrain.as_ref(), &locs))
+            }
             Err(err) => {
                 tracing::warn!(error = %err, chunk_x, chunk_y, "terrain chunk failed");
                 None
@@ -81,17 +257,10 @@ impl TerrainMap {
         let Some(Some(chunk)) = self.chunks.get(&(chunk_x, chunk_y)) else {
             return TileFlags::default();
         };
-        let lx = (x % 64) as usize;
-        let ly = (y % 64) as usize;
-        let effective = chunk.collision_plane(lx, ly, plane);
-        let tile = &chunk.tiles[effective as usize][lx][ly];
-        if tile.blocked() {
-            TileFlags {
-                blocked: true,
-                ..Default::default()
-            }
-        } else {
-            TileFlags::default()
+        let (lx, ly) = ((x % 64) as usize, (y % 64) as usize);
+        TileFlags {
+            blocked: chunk.blocked[plane as usize][lx][ly],
+            walls: chunk.walls[plane as usize][lx][ly],
         }
     }
 
@@ -119,6 +288,184 @@ impl TileMap for TerrainMap {
     fn flags(&self, x: u16, y: u16, plane: u8) -> TileFlags {
         self.chunk_flags(x, y, plane)
     }
+}
+
+/// Whether one step from `from` to `to` (adjacent tiles) is legal, honouring
+/// wall bits and the corner-clipping rule (a diagonal step needs both
+/// orthogonal neighbours passable and no diagonal wall).
+pub fn step_allowed(map: &dyn TileMap, from: Position, to: Position) -> bool {
+    if from.plane != to.plane {
+        return false;
+    }
+    let dx = to.x as i32 - from.x as i32;
+    let dy = to.y as i32 - from.y as i32;
+    if !(-1..=1).contains(&dx) || !(-1..=1).contains(&dy) || (dx == 0 && dy == 0) {
+        return false; // only single steps
+    }
+    let target = map.flags(to.x, to.y, to.plane);
+    if target.blocked {
+        return false;
+    }
+    let here = map.flags(from.x, from.y, from.plane);
+    if dx == 1 && here.walls & wall::EAST != 0 {
+        return false;
+    }
+    if dx == -1 && here.walls & wall::WEST != 0 {
+        return false;
+    }
+    if dy == 1 && here.walls & wall::NORTH != 0 {
+        return false;
+    }
+    if dy == -1 && here.walls & wall::SOUTH != 0 {
+        return false;
+    }
+    if dx != 0 && dy != 0 {
+        // corner clipping: both orthogonal neighbours must be enterable
+        let ex = map.flags((from.x as i32 + dx) as u16, from.y, from.plane);
+        let ey = map.flags(from.x, (from.y as i32 + dy) as u16, from.plane);
+        if ex.blocked || ey.blocked {
+            return false;
+        }
+        // diagonal walls block the crossing
+        let (from_bit, to_bit) = match (dx > 0, dy > 0) {
+            (true, true) => (wall::NORTH_EAST, wall::SOUTH_EAST),
+            (false, true) => (wall::NORTH_WEST, wall::SOUTH_EAST),
+            (true, false) => (wall::SOUTH_EAST, wall::NORTH_EAST),
+            (false, false) => (wall::SOUTH_WEST, wall::NORTH_WEST),
+        };
+        if here.walls & from_bit != 0 || target.walls & to_bit != 0 {
+            return false;
+        }
+    }
+    true
+}
+
+/// An A* search node (min-heap ordered by `f`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Node {
+    f: u32,
+    g: u32,
+    x: i32,
+    y: i32,
+}
+
+impl Ord for Node {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        other.f.cmp(&self.f) // reversed: min-heap
+    }
+}
+
+impl PartialOrd for Node {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+/// A* pathfinding over any [`TileMap`]. Returns the steps (excluding the
+/// start tile) or None when the goal is unreachable / too far away.
+///
+/// `limit` caps expanded nodes so a click across the map cannot stall the
+/// tick loop; beyond the limit the walk is treated as unreachable.
+pub fn find_path(
+    map: &dyn TileMap,
+    from: Position,
+    to: Position,
+    limit: usize,
+) -> Option<Vec<Position>> {
+    if from == to {
+        return Some(Vec::new());
+    }
+    if from.plane != to.plane {
+        return None;
+    }
+    if map.flags(to.x, to.y, to.plane).blocked {
+        return None; // clicked a wall/water tile
+    }
+    let (sx, sy, gx, gy, plane) = (
+        from.x as i32,
+        from.y as i32,
+        to.x as i32,
+        to.y as i32,
+        from.plane,
+    );
+    let heuristic = |x: i32, y: i32| -> u32 { (x - gx).abs().max((y - gy).abs()) as u32 * 10 };
+    let mut open = BinaryHeap::new();
+    let mut g_score: HashMap<(i32, i32), u32> = HashMap::new();
+    let mut parent: HashMap<(i32, i32), (i32, i32)> = HashMap::new();
+    g_score.insert((sx, sy), 0);
+    open.push(Node {
+        f: heuristic(sx, sy),
+        g: 0,
+        x: sx,
+        y: sy,
+    });
+    let mut expanded = 0usize;
+    while let Some(Node { g, x, y, .. }) = open.pop() {
+        if expanded >= limit {
+            return None;
+        }
+        expanded += 1;
+        if (x, y) == (gx, gy) {
+            // walk parents back to the start
+            let mut path = Vec::new();
+            let mut cur = (x, y);
+            while let Some(&p) = parent.get(&cur) {
+                path.push(Position {
+                    x: cur.0 as u16,
+                    y: cur.1 as u16,
+                    plane,
+                });
+                cur = p;
+            }
+            path.reverse();
+            return Some(path);
+        }
+        // skip stale queue entries
+        if g > *g_score.get(&(x, y)).unwrap_or(&u32::MAX) {
+            continue;
+        }
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                if dx == 0 && dy == 0 {
+                    continue;
+                }
+                let (nx, ny) = (x + dx, y + dy);
+                if !(0..=30_000).contains(&nx) || !(0..=30_000).contains(&ny) {
+                    continue;
+                }
+                let step = Position {
+                    x: nx as u16,
+                    y: ny as u16,
+                    plane,
+                };
+                if !step_allowed(
+                    map,
+                    Position {
+                        x: x as u16,
+                        y: y as u16,
+                        plane,
+                    },
+                    step,
+                ) {
+                    continue;
+                }
+                let cost = if dx != 0 && dy != 0 { 14 } else { 10 };
+                let next_g = g + cost;
+                let key = (nx, ny);
+                if next_g < *g_score.get(&key).unwrap_or(&u32::MAX) {
+                    g_score.insert(key, next_g);
+                    parent.insert(key, (x, y));
+                    open.push(Node {
+                        f: next_g + heuristic(nx, ny),
+                        g: next_g,
+                        x: nx,
+                        y: ny,
+                    });
+                }
+            }
+        }
+    }
+    None
 }
 
 /// A queued destination (single-step queue; client sends walk/run targets).
@@ -178,11 +525,11 @@ impl MovementQueue {
 
 /// Applies a step if the map allows it. Returns the new position.
 pub fn apply_step(map: &dyn TileMap, current: Position, step: Position) -> Position {
-    let flags = map.flags(step.x, step.y, step.plane);
-    if flags.blocks_entry() || step.plane != current.plane {
-        return current;
+    if step_allowed(map, current, step) {
+        step
+    } else {
+        current
     }
-    step
 }
 
 #[cfg(test)]
@@ -265,7 +612,7 @@ mod tests {
             if x == 3223 {
                 TileFlags {
                     blocked: true,
-                    ..Default::default()
+                    walls: 0,
                 }
             } else {
                 TileFlags::default()
@@ -298,18 +645,237 @@ mod tests {
     }
 
     #[test]
-    fn open_world_passes_everything() {
+    fn open_world_passes_adjacent_steps() {
         let map = OpenWorldMap;
         let current = Position {
             x: 0,
             y: 0,
             plane: 0,
         };
-        let anywhere = Position {
+        let adjacent = Position {
+            x: 1,
+            y: 1,
+            plane: 0,
+        };
+        assert_eq!(apply_step(&map, current, adjacent), adjacent);
+        // non-adjacent jumps are rejected (single steps only)
+        let far = Position {
             x: 9999,
             y: 9999,
             plane: 0,
         };
-        assert_eq!(apply_step(&map, current, anywhere), anywhere);
+        assert_eq!(apply_step(&map, current, far), current);
+    }
+
+    // ---- wall + pathfinding tests -------------------------------------------
+
+    /// A map with a full vertical wall at x=5 (y 0..=10) with a gate at y=5.
+    struct WallMap {
+        gate_y: i32,
+    }
+
+    impl TileMap for WallMap {
+        fn flags(&self, x: u16, y: u16, _p: u8) -> TileFlags {
+            let (x, y) = (x as i32, y as i32);
+            if x == 5 && y != self.gate_y {
+                TileFlags {
+                    blocked: true,
+                    walls: 0,
+                }
+            } else {
+                TileFlags::default()
+            }
+        }
+    }
+
+    fn pos(x: i32, y: i32) -> Position {
+        Position {
+            x: x as u16,
+            y: y as u16,
+            plane: 0,
+        }
+    }
+
+    #[test]
+    fn path_routes_around_a_wall() {
+        let map = WallMap { gate_y: 5 };
+        // from (2,2) to (8,2): the wall at x=5 blocks everything but y=5
+        let path = find_path(&map, pos(2, 2), pos(8, 2), 10_000).expect("path exists");
+        assert_eq!(path.last(), Some(&pos(8, 2)));
+        // no step crosses a blocked tile
+        let mut cur = pos(2, 2);
+        for step in &path {
+            assert!(step_allowed(&map, cur, *step), "step {cur:?} -> {step:?}");
+            cur = *step;
+        }
+        assert_eq!(cur, pos(8, 2));
+    }
+
+    #[test]
+    fn path_returns_none_for_unreachable() {
+        // a wall with no gate: x=5 blocked for all y
+        struct Solid;
+        impl TileMap for Solid {
+            fn flags(&self, x: u16, _y: u16, _p: u8) -> TileFlags {
+                if x == 5 {
+                    TileFlags {
+                        blocked: true,
+                        walls: 0,
+                    }
+                } else {
+                    TileFlags::default()
+                }
+            }
+        }
+        assert!(find_path(&Solid, pos(2, 2), pos(8, 2), 10_000).is_none());
+    }
+
+    #[test]
+    fn path_refuses_blocked_target() {
+        let map = WallMap { gate_y: 5 };
+        assert!(find_path(&map, pos(2, 2), pos(5, 3), 10_000).is_none());
+    }
+
+    #[test]
+    fn path_limit_stops_huge_searches() {
+        // an open world 20000 tiles away: the node limit must kick in
+        let map = OpenWorldMap;
+        assert!(find_path(&map, pos(1000, 1000), pos(25000, 25000), 500).is_none());
+    }
+
+    /// Wall bits on the tile's east edge block crossing; the neighbour's
+    /// west bit blocks crossing back.
+    #[test]
+    fn wall_bits_block_crossing() {
+        struct EastWall;
+        impl TileMap for EastWall {
+            fn flags(&self, x: u16, _y: u16, _p: u8) -> TileFlags {
+                if x == 10 {
+                    TileFlags {
+                        blocked: false,
+                        walls: wall::EAST,
+                    }
+                } else {
+                    TileFlags::default()
+                }
+            }
+        }
+        let map = EastWall;
+        // stepping east from x=10 is blocked
+        assert!(!step_allowed(&map, pos(10, 10), pos(11, 10)));
+        // west from x=11 is fine (the west wall bit is on tile 10 only)
+        assert!(step_allowed(&map, pos(11, 10), pos(10, 10)));
+        // other directions from x=10 are fine
+        assert!(step_allowed(&map, pos(10, 10), pos(10, 11)));
+        assert!(step_allowed(&map, pos(10, 10), pos(10, 9)));
+    }
+
+    /// Diagonal corner clipping: a diagonal step is illegal when either
+    /// orthogonal neighbour is blocked.
+    #[test]
+    fn diagonal_steps_need_both_neighbours_open() {
+        struct CornerWall;
+        impl TileMap for CornerWall {
+            fn flags(&self, _x: u16, y: u16, _p: u8) -> TileFlags {
+                if y == 11 {
+                    // a horizontal wall along y=11
+                    TileFlags {
+                        blocked: true,
+                        walls: 0,
+                    }
+                } else {
+                    TileFlags::default()
+                }
+            }
+        }
+        let map = CornerWall;
+        // from (10,10) diagonal to (11,11): orthogonal neighbour (10,11) is
+        // blocked, so the diagonal must be refused even though the target is open
+        assert!(!step_allowed(&map, pos(10, 10), pos(11, 11)));
+        // straight steps north stay fine
+        assert!(step_allowed(&map, pos(10, 10), pos(10, 9)));
+    }
+
+    /// Diagonal wall bits block the diagonal crossing.
+    #[test]
+    fn diagonal_wall_bits_block_diagonal() {
+        struct DiagWall;
+        impl TileMap for DiagWall {
+            fn flags(&self, x: u16, y: u16, _p: u8) -> TileFlags {
+                if x == 10 && y == 10 {
+                    TileFlags {
+                        blocked: false,
+                        walls: wall::NORTH_EAST,
+                    }
+                } else {
+                    TileFlags::default()
+                }
+            }
+        }
+        let map = DiagWall;
+        // NE crossing from (10,10) is blocked by the local bit
+        assert!(!step_allowed(&map, pos(10, 10), pos(11, 11)));
+        // the mirrored bit on the target blocks the crossing back
+        struct DiagWallTarget;
+        impl TileMap for DiagWallTarget {
+            fn flags(&self, x: u16, y: u16, _p: u8) -> TileFlags {
+                if x == 11 && y == 11 {
+                    TileFlags {
+                        blocked: false,
+                        walls: wall::SOUTH_EAST,
+                    }
+                } else {
+                    TileFlags::default()
+                }
+            }
+        }
+        assert!(!step_allowed(&DiagWallTarget, pos(10, 10), pos(11, 11)));
+        // other diagonals are unaffected
+        assert!(step_allowed(&map, pos(10, 10), pos(11, 9)));
+    }
+
+    /// End-to-end against the real 530 cache when present locally (ignored
+    /// otherwise). Run with:
+    /// `RS2009_CACHE_DIR=... cargo test -p rs2009-server -- --ignored`
+    #[test]
+    #[ignore]
+    fn real_cache_lumbridge_walls_block_and_path_routes_around() {
+        let dir = std::env::var("RS2009_CACHE_DIR")
+            .unwrap_or_else(|_| "/home/z/my-project/realcache".to_string());
+        let Some(mut map) = TerrainMap::open(std::path::Path::new(&dir)) else {
+            eprintln!("cache not present; skipping");
+            return;
+        };
+        map.ensure_chunk(50, 50);
+        let pos = |x: u16, y: u16| Position { x, y, plane: 0 };
+        // 1) real locs must produce wall bits around Lumbridge castle
+        let wall_tiles = (3200..3264)
+            .flat_map(|x| (3200..3264).map(move |y| (x, y)))
+            .filter(|&(x, y)| map.flags(x, y, 0).walls != 0)
+            .count();
+        assert!(wall_tiles > 500, "expected castle walls, got {wall_tiles}");
+        // 2) some straight crossings must be blocked by walls
+        let blocked_crossings = (3200..3264)
+            .flat_map(|x| (3200..3264).map(move |y| (x, y)))
+            .filter(|&(x, y)| !step_allowed(&map, pos(x, y), pos(x + 1, y)))
+            .count();
+        assert!(blocked_crossings > 100, "walls block crossings");
+        // 3) a long walk across Lumbridge paths around every obstacle
+        let path =
+            find_path(&map, pos(3222, 3218), pos(3256, 3246), 8000).expect("Lumbridge is walkable");
+        assert_eq!(path.last(), Some(&pos(3256, 3246)));
+        let mut cur = pos(3222, 3218);
+        for step in &path {
+            assert!(step_allowed(&map, cur, *step), "illegal step in path");
+            cur = *step;
+        }
+        assert_eq!(cur, pos(3256, 3246));
+    }
+
+    #[test]
+    fn straight_path_is_short() {
+        let map = OpenWorldMap;
+        let path = find_path(&map, pos(3222, 3218), pos(3232, 3218), 10_000).unwrap();
+        assert_eq!(path.len(), 10);
     }
 }

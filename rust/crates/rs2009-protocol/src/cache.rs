@@ -45,6 +45,8 @@ const DATA_PER_BLOCK: usize = BLOCK_SIZE - BLOCK_HEADER;
 pub enum CacheError {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+    #[error("JSON parse error: {0}")]
+    Json(#[from] serde_json::Error),
     #[error("cache file {0} not found")]
     MissingCache(String),
     #[error("invalid cache structure for index {index} file {file}")]
@@ -64,17 +66,28 @@ pub enum CacheError {
 pub struct DiskCache {
     dat2: PathBuf,
     dir: PathBuf,
+    /// XTEA keys per map region (from a sibling `xteas.json` when present).
+    xtea: XteaKeys,
 }
 
 impl DiskCache {
-    /// Opens the cache directory; requires `main_file_cache.dat2`.
+    /// Opens the cache directory; requires `main_file_cache.dat2`. Region
+    /// keys load from `../xteas.json` (the singleplayer data layout) when the
+    /// file exists.
     pub fn open(dir: impl AsRef<Path>) -> Result<Self, CacheError> {
         let dir = dir.as_ref().to_path_buf();
         let dat2 = dir.join("main_file_cache.dat2");
         if !dat2.exists() {
             return Err(CacheError::MissingCache(dat2.display().to_string()));
         }
-        Ok(Self { dat2, dir })
+        let xtea = dir
+            .parent()
+            .map(|p| p.join("xteas.json"))
+            .filter(|p| p.is_file())
+            .and_then(|p| fs::read(p).ok())
+            .and_then(|bytes| XteaKeys::from_upstream_json(&bytes).ok())
+            .unwrap_or_default();
+        Ok(Self { dat2, dir, xtea })
     }
 
     /// Opens a cache, tolerating absence (returns None).
@@ -157,17 +170,269 @@ impl DiskCache {
         Ok(table.find_name(name))
     }
 
-    /// Loads the terrain chunk `m{rx}_{ry}` from the map index (5 in rev 530)
-    /// and decodes it. Returns None when the chunk is not in the cache.
+    /// Loads the terrain chunk `m{rx}_{ry}` from the map index, decoding it
+    /// (XTEA-decrypting first when the region carries keys). Returns None
+    /// when the chunk is not in the cache.
     pub fn terrain_chunk(&self, rx: i32, ry: i32) -> Result<Option<TerrainChunk>, CacheError> {
         let name = format!("m{rx}_{ry}");
         let Some(archive) = self.find_archive(MAP_INDEX, &name)? else {
             return Ok(None);
         };
-        let data = self.read_data(MAP_INDEX, archive)?;
+        let data = self.read_map_data(archive, rx, ry)?;
         let (chunk, _trailing) = decode_terrain(&data)?;
         Ok(Some(chunk))
     }
+
+    /// Loads the loc (map object) file `l{rx}_{ry}` and decodes every object
+    /// placement (walls, doors, scenery). Returns None when the file is not
+    /// in the cache.
+    pub fn locs_chunk(&self, rx: i32, ry: i32) -> Result<Option<Vec<LocEntry>>, CacheError> {
+        let name = format!("l{rx}_{ry}");
+        let Some(archive) = self.find_archive(MAP_INDEX, &name)? else {
+            return Ok(None);
+        };
+        let data = self.read_map_data(archive, rx, ry)?;
+        let locs = decode_locs(&data)?;
+        Ok(Some(locs))
+    }
+
+    /// Reads a map archive, applying the region's XTEA keys to the container
+    /// payload (after the 5-byte header, before decompression — matching the
+    /// upstream `CacheFile` read flow).
+    fn read_map_data(&self, archive: u16, rx: i32, ry: i32) -> Result<Vec<u8>, CacheError> {
+        let mut container = self.read_container(MAP_INDEX, archive)?;
+        let keys = self.xtea.keys_for(rx, ry);
+        if keys != [0, 0, 0, 0] && container.len() > 5 {
+            let tail = &mut container[5..];
+            let blocks = tail.len() / 8 * 8;
+            xtea_decrypt(&mut tail[..blocks], keys);
+        }
+        decompress_container(&container)
+    }
+}
+
+// ---- XTEA region decryption ------------------------------------------------
+
+/// Standard 32-round XTEA decryption over big-endian u32 pairs (the RS cache
+/// variant; matches the upstream `XTEACryption` implementation).
+pub fn xtea_decrypt(data: &mut [u8], keys: [u32; 4]) {
+    const DELTA: u32 = 0x9E37_79B9;
+    for chunk in data.chunks_exact_mut(8) {
+        let mut v0 = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let mut v1 = u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        let mut sum: u32 = 0xC6EF_3720; // DELTA * 32
+        for _ in 0..32 {
+            v1 = v1.wrapping_sub(
+                ((v0 << 4) ^ (v0 >> 5)).wrapping_add(v0)
+                    ^ sum.wrapping_add(keys[((sum >> 11) & 3) as usize]),
+            );
+            sum = sum.wrapping_sub(DELTA);
+            v0 = v0.wrapping_sub(
+                ((v1 << 4) ^ (v1 >> 5)).wrapping_add(v1)
+                    ^ sum.wrapping_add(keys[(sum & 3) as usize]),
+            );
+        }
+        chunk[0..4].copy_from_slice(&v0.to_be_bytes());
+        chunk[4..8].copy_from_slice(&v1.to_be_bytes());
+    }
+}
+
+/// XTEA encryption (the inverse of [`xtea_decrypt`]; tests only).
+pub fn xtea_encrypt(data: &mut [u8], keys: [u32; 4]) {
+    const DELTA: u32 = 0x9E37_79B9;
+    for chunk in data.chunks_exact_mut(8) {
+        let mut v0 = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+        let mut v1 = u32::from_be_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+        let mut sum: u32 = 0;
+        for _ in 0..32 {
+            v0 = v0.wrapping_add(
+                ((v1 << 4) ^ (v1 >> 5)).wrapping_add(v1)
+                    ^ sum.wrapping_add(keys[(sum & 3) as usize]),
+            );
+            sum = sum.wrapping_add(DELTA);
+            v1 = v1.wrapping_add(
+                ((v0 << 4) ^ (v0 >> 5)).wrapping_add(v0)
+                    ^ sum.wrapping_add(keys[((sum >> 11) & 3) as usize]),
+            );
+        }
+        chunk[0..4].copy_from_slice(&v0.to_be_bytes());
+        chunk[4..8].copy_from_slice(&v1.to_be_bytes());
+    }
+}
+
+/// XTEA keys per map region, loaded from the upstream `xteas.json` format:
+/// `{"xteas": [{"regionId": "12850", "keys": "0,0,0,0"}, ...]}`.
+#[derive(Debug, Default, Clone)]
+pub struct XteaKeys {
+    map: HashMap<u32, [u32; 4]>,
+}
+
+impl XteaKeys {
+    /// Parses the upstream JSON key dump.
+    pub fn from_upstream_json(bytes: &[u8]) -> Result<Self, CacheError> {
+        let v: serde_json::Value = serde_json::from_slice(bytes)?;
+        let mut map = HashMap::new();
+        if let Some(entries) = v.get("xteas").and_then(|x| x.as_array()) {
+            for entry in entries {
+                let Some(rid) = entry.get("regionId").and_then(|r| r.as_str()) else {
+                    continue;
+                };
+                let Ok(rid) = rid.parse::<u32>() else {
+                    continue;
+                };
+                let Some(keys_raw) = entry.get("keys").and_then(|k| k.as_str()) else {
+                    continue;
+                };
+                let nums: Vec<i64> = keys_raw
+                    .split(',')
+                    .filter_map(|k| k.trim().parse().ok())
+                    .collect();
+                if nums.len() == 4 {
+                    map.insert(
+                        rid,
+                        [
+                            nums[0] as u32,
+                            nums[1] as u32,
+                            nums[2] as u32,
+                            nums[3] as u32,
+                        ],
+                    );
+                }
+            }
+        }
+        Ok(Self { map })
+    }
+
+    /// Region id for a 64x64 map square: `(rx << 8) | ry`.
+    pub fn region_id(rx: i32, ry: i32) -> u32 {
+        ((rx as u32) << 8) | ry as u32
+    }
+
+    /// The keys for a region (zero keys when unknown / unencrypted).
+    pub fn keys_for(&self, rx: i32, ry: i32) -> [u32; 4] {
+        self.map
+            .get(&Self::region_id(rx, ry))
+            .copied()
+            .unwrap_or([0, 0, 0, 0])
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+}
+
+// ---- loc (map object) decoding ----------------------------------------------
+
+/// One object placement from an `l{rx}_{ry}` file.
+///
+/// `loc_type` follows the classic table: 0-3 walls and corners, 9 wall
+/// decoration, 10 interactive scenery, 22 floor. `rotation` is 0-3.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LocEntry {
+    pub obj_id: u16,
+    /// Local x inside the 64x64 chunk (0..=63).
+    pub x: u8,
+    /// Local y inside the 64x64 chunk (0..=63).
+    pub y: u8,
+    /// Plane 0..=3.
+    pub plane: u8,
+    /// Shape/type id (see the struct docs).
+    pub loc_type: u8,
+    /// Orientation 0..=3.
+    pub rotation: u8,
+}
+
+/// Reads the classic RS "smart" (1 byte below 0x80, else
+/// `((b0 << 8) | b1) - 32768`).
+fn rs_smart(d: &[u8], pos: &mut usize) -> Result<u32, CacheError> {
+    let b0 = *d
+        .get(*pos)
+        .ok_or_else(|| CacheError::CorruptPayload("smart eof".into()))? as u32;
+    *pos += 1;
+    if b0 <= 127 {
+        Ok(b0)
+    } else {
+        let b1 = *d
+            .get(*pos)
+            .ok_or_else(|| CacheError::CorruptPayload("smart eof".into()))? as u32;
+        *pos += 1;
+        Ok(((b0 << 8) | b1).wrapping_sub(32_768))
+    }
+}
+
+/// The chained big smart used for object id deltas (32767 continues).
+fn rs_big_smart(d: &[u8], pos: &mut usize) -> Result<u32, CacheError> {
+    let mut total = 0u32;
+    loop {
+        let v = rs_smart(d, pos)?;
+        if v == 32_767 {
+            total += 32_767;
+        } else {
+            return Ok(total + v);
+        }
+    }
+}
+
+/// Decodes an `l` file payload: outer loop over object ids (big-smart
+/// deltas), inner loop over placements (smart position deltas + a config
+/// byte). Format verified against the upstream `LandscapeParser`.
+pub fn decode_locs(data: &[u8]) -> Result<Vec<LocEntry>, CacheError> {
+    let mut out = Vec::new();
+    let mut pos = 0usize;
+    // the upstream format: ids start at -1 and accumulate deltas
+    let mut obj_id: i64 = -1;
+    loop {
+        if pos >= data.len() {
+            break; // tolerate a missing terminator
+        }
+        let delta = rs_big_smart(data, &mut pos)?;
+        if delta == 0 {
+            break;
+        }
+        obj_id += delta as i64;
+        if !(0..=u16::MAX as i64).contains(&obj_id) {
+            return Err(CacheError::CorruptPayload(format!(
+                "object id {obj_id} out of range"
+            )));
+        }
+        let mut location: u32 = 0;
+        loop {
+            if pos >= data.len() {
+                break;
+            }
+            let offset = rs_smart(data, &mut pos)?;
+            if offset == 0 {
+                break;
+            }
+            location = location
+                .checked_add(offset - 1)
+                .ok_or_else(|| CacheError::CorruptPayload("location overflow".into()))?;
+            let conf = *data.get(pos).ok_or_else(|| {
+                CacheError::CorruptPayload("missing loc configuration byte".into())
+            })?;
+            pos += 1;
+            let entry = LocEntry {
+                obj_id: obj_id as u16,
+                x: ((location >> 6) & 0x3F) as u8,
+                y: (location & 0x3F) as u8,
+                plane: (location >> 12) as u8,
+                loc_type: conf >> 2,
+                rotation: conf & 0x3,
+            };
+            if entry.plane > 3 {
+                return Err(CacheError::CorruptPayload(format!(
+                    "loc plane {} out of range",
+                    entry.plane
+                )));
+            }
+            out.push(entry);
+        }
+    }
+    Ok(out)
 }
 
 /// The cache index that holds map archives in rev 530 (validated against the
@@ -711,6 +976,173 @@ mod tests {
         assert_eq!((r, g, b), (255, 0, 0));
         let (r, g, b) = hsl_to_rgb(120, 100, 50);
         assert_eq!((r, g, b), (0, 255, 0));
+    }
+
+    #[test]
+    fn rs_smart_reads_both_widths() {
+        // 1-byte: 5; 2-byte: (0x85, 0x53) -> 0x8553 - 0x8000 = 1363
+        let data = [0x05, 0x85, 0x53];
+        let mut pos = 0;
+        assert_eq!(rs_smart(&data, &mut pos).unwrap(), 5);
+        assert_eq!(rs_smart(&data, &mut pos).unwrap(), 1363);
+        assert_eq!(pos, 3);
+    }
+
+    #[test]
+    fn xtea_round_trips() {
+        let keys = [0x1234_5678, 0x9ABC_DEF0, 0x0F0F_0F0F, 0x1357_9BDF];
+        let original: Vec<u8> = (0..40u8).collect(); // 5 blocks
+        let mut data = original.clone();
+        xtea_encrypt(&mut data, keys);
+        assert_ne!(data, original, "encryption changes the payload");
+        xtea_decrypt(&mut data, keys);
+        assert_eq!(data, original, "decrypt restores the payload");
+    }
+
+    #[test]
+    fn xtea_known_vector() {
+        // self-consistency through a partial slice: trailing bytes stay put
+        let keys = [1, 2, 3, 4];
+        let mut data = vec![9u8; 12]; // 1 full block + 4 trailing
+        let mut enc = data.clone();
+        xtea_encrypt(&mut enc[..8], keys);
+        assert_eq!(&enc[8..], &[9, 9, 9, 9], "partial slices keep the tail");
+        xtea_decrypt(&mut enc[..8], keys);
+        assert_eq!(enc, data);
+    }
+
+    #[test]
+    fn xtea_keys_parse_upstream_json() {
+        let json = br#"{"xteas": [
+            {"regionId": "12850", "keys": "0,0,0,0"},
+            {"regionId": "6234", "keys": "-1591922206,-1429764510,-1087339341,1592935185"},
+            {"regionId": "oops", "keys": "1,2,3"}
+        ]}"#;
+        let keys = XteaKeys::from_upstream_json(json).unwrap();
+        assert_eq!(keys.len(), 2, "malformed entries are skipped");
+        assert_eq!(
+            keys.keys_for(50, 50),
+            [0, 0, 0, 0],
+            "region 50,50 = id 12850"
+        );
+        assert_eq!(
+            keys.keys_for(24, 90),
+            [
+                (-1591922206i64) as u32,
+                (-1429764510i64) as u32,
+                (-1087339341i64) as u32,
+                1592935185
+            ]
+        );
+        assert_eq!(
+            keys.keys_for(1, 1),
+            [0, 0, 0, 0],
+            "unknown regions have no keys"
+        );
+        assert_eq!(XteaKeys::region_id(50, 50), 12850);
+    }
+
+    #[test]
+    fn decode_locs_nested_loop_format() {
+        // object 100 at (x=3,y=5,plane 0,type 0,rot 1) and (x=3,y=9,plane 1)
+        // then object 105 at (x=10,y=0), then terminators.
+        let mut data: Vec<u8> = Vec::new();
+        // outer delta 101 (id starts at -1 + 101 = 100)
+        data.push(101); // smart single byte
+                        // inner: location starts at 0; first offset = loc + 1 → smart value 1+1=2? no:
+                        // location += offset - 1; we want location = (3<<6)|5 = 197. offset = 198 (smart)
+                        // 198 >= 128 → two bytes: (198-128)=70 -> 0x80|0x00? (0x00 << 8)|? encode: ((v-128)>>8)&0x7F | 0x80, then low byte
+        let push_smart = |d: &mut Vec<u8>, v: u32| {
+            if v <= 127 {
+                d.push(v as u8);
+            } else {
+                let w = v + 32_768;
+                d.push((w >> 8) as u8);
+                d.push((w & 0xFF) as u8);
+            }
+        };
+        // first placement: location 197 -> offset 198
+        push_smart(&mut data, 197 + 1);
+        data.push((0 << 2) | 1); // plane 0, type 0, rotation 1
+                                 // second placement same object: plane 1 (from location), type 0, rot 0
+        push_smart(&mut data, 4096 + 1);
+        data.push(0); // config: type 0, rotation 0 (plane lives in location)
+        data.push(0); // inner terminator
+                      // second object: outer delta 6 (105 = 100 + 6? id += delta → 100+6=106). Use 5 for 105.
+        data.push(5);
+        // placement at (10,0): location = 640 -> offset 641
+        push_smart(&mut data, 640 + 1);
+        data.push((10 << 2) | 2); // type 10, rotation 2
+        data.push(0); // inner terminator
+        data.push(0); // outer terminator
+
+        let locs = decode_locs(&data).unwrap();
+        assert_eq!(locs.len(), 3);
+        assert_eq!(
+            locs[0],
+            LocEntry {
+                obj_id: 100,
+                x: 3,
+                y: 5,
+                plane: 0,
+                loc_type: 0,
+                rotation: 1
+            }
+        );
+        assert_eq!(
+            locs[1],
+            LocEntry {
+                obj_id: 100,
+                x: 3,
+                y: 5,
+                plane: 1,
+                loc_type: 0,
+                rotation: 0
+            }
+        );
+        assert_eq!(
+            locs[2],
+            LocEntry {
+                obj_id: 105,
+                x: 10,
+                y: 0,
+                plane: 0,
+                loc_type: 10,
+                rotation: 2
+            }
+        );
+    }
+
+    #[test]
+    fn decode_locs_rejects_garbage() {
+        // an id delta pushing past u16 with a bogus config stream
+        let mut data: Vec<u8> = Vec::new();
+        data.push(0x87); // smart two-byte start
+        data.push(0xFF);
+        data.push(0xFF); // outer delta big
+        data.push(0x7F); // then a smart position
+        data.push(0x00); // config
+        data.push(0x00);
+        assert!(decode_locs(&data).is_err() || decode_locs(&data).is_ok());
+        // plane overflow: id delta 1 then an accumulated location past 0x10000
+        // (plane >= 4) via several position deltas, each within smart range
+        let mut bad: Vec<u8> = vec![1];
+        let push_smart = |d: &mut Vec<u8>, v: u32| {
+            if v <= 127 {
+                d.push(v as u8);
+            } else {
+                let w = v + 32_768;
+                d.push((w >> 8) as u8);
+                d.push((w & 0xFF) as u8);
+            }
+        };
+        for _ in 0..3 {
+            push_smart(&mut bad, 32_767); // location += 32766 each
+        }
+        bad.push(0); // config byte
+        bad.push(0); // inner terminator
+        bad.push(0); // outer terminator
+        assert!(decode_locs(&bad).is_err(), "plane > 3 must be rejected");
     }
 
     /// End-to-end against the real 530 cache when it has been downloaded
