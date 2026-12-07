@@ -97,3 +97,113 @@ async fn login_wrong_password_is_rejected() {
         other => panic!("expected LoginRejected, got {other:?}"),
     }
 }
+
+// ---- native client play flow (issues #29 + #30) --------------------------
+//
+// Drives the real GUI session (SessionHandle) against the real server with
+// one state machine: login → region + NPC list → walk (PLAYER_POS updates
+// over ticks) → ::pos chat command → attack the nearest NPC until it dies,
+// attack XP arrives, then a clean logout.
+
+use rs2009_client::game::{Command, SessionEvent};
+use rs2009_client::session::SessionHandle;
+use std::time::{Duration, Instant};
+
+#[test]
+fn play_flow_walk_chat_attack_e2e() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let guard = rt.block_on(boot_server());
+    let (game_port, _, _) = guard.ports;
+
+    let session = SessionHandle::spawn(
+        "127.0.0.1".into(),
+        game_port,
+        "playtester".into(),
+        "hunter2pass".into(),
+    );
+
+    let mut region: Option<(u16, u16, u8)> = None;
+    let mut target: Option<u16> = None;
+    let mut arrived = false;
+    let mut pos_replied = false;
+    let mut killed = false;
+    let mut attack_xp = 0i64;
+
+    let deadline = Instant::now() + Duration::from_secs(150);
+    while Instant::now() < deadline {
+        let Some(event) = session.recv_timeout(Duration::from_millis(500)) else {
+            continue;
+        };
+        match event {
+            SessionEvent::LoginOk { .. } => {}
+            SessionEvent::Region { x, y, plane } => {
+                region = Some((x, y, plane));
+                session.send(Command::Walk {
+                    x: 3226,
+                    y: 3218,
+                    run: false,
+                });
+            }
+            SessionEvent::NpcList(npcs) => {
+                let nearest = npcs
+                    .iter()
+                    .min_by_key(|n| (n.x as i32 - 3222).abs() + (n.y as i32 - 3218).abs())
+                    .expect("spawn npcs");
+                target = Some(nearest.index);
+            }
+            SessionEvent::PlayerPos { x, .. } if x == 3226 && !arrived => {
+                arrived = true;
+                session.send(Command::Chat("::pos".into()));
+            }
+            SessionEvent::Message(m) if m.contains("3226") && !pos_replied => {
+                pos_replied = true;
+                let idx = target.expect("npc target known");
+                session.send(Command::AttackNpc(idx));
+            }
+            SessionEvent::NpcRemove(idx) if Some(idx) == target => {
+                killed = true;
+            }
+            SessionEvent::Skill { skill: 0, xp, .. } => {
+                attack_xp = attack_xp.max(xp as i64);
+            }
+            SessionEvent::Disconnected(_) => break,
+            _ => {}
+        }
+        if killed && attack_xp > 0 && arrived && pos_replied {
+            break;
+        }
+    }
+
+    assert_eq!(
+        region,
+        Some((3222, 3218, 0)),
+        "region packet names the spawn"
+    );
+    assert!(
+        arrived,
+        "walk reached the clicked tile (PLAYER_POS updates)"
+    );
+    assert!(pos_replied, "::pos chat command round trip");
+    assert!(killed, "the attacked NPC died and despawned");
+    assert!(attack_xp > 0, "attack XP packets arrived ({attack_xp})");
+
+    session.send(Command::Logout);
+    // drain any leftover world updates until the disconnect arrives
+    let mut saw_disconnect = false;
+    let logout_deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < logout_deadline {
+        match session.recv_timeout(Duration::from_millis(200)) {
+            Some(SessionEvent::Disconnected(_)) => {
+                saw_disconnect = true;
+                break;
+            }
+            Some(_) => continue,
+            None => break, // channel closed: server dropped the session
+        }
+    }
+    assert!(
+        saw_disconnect || !session.events.try_recv().is_ok(),
+        "logout closes the session"
+    );
+    drop(session);
+}

@@ -146,36 +146,40 @@ impl Cache {
 
     /// Serves a JS5 request: builds the chunked response bytes.
     ///
-    /// Cache container layout (530-era): `[compression u8][compressed length
-    /// u32][decompressed length u32 (only when compressed)][data...]`.
-    /// The JS5 response carries the compressed body only: `[index u8][file
-    /// u16][compression u8][length u24][body]` + chunks.
+    /// Cache container layout (530, validated against the real cache):
+    /// `[compression u8][compressed length u32][uncompressed length u32
+    /// (only when compressed)][payload...]`. The JS5 response carries the
+    /// compressed payload: `[index u8][file u16][compression u8][length
+    /// u24][body]` + chunks.
     pub fn serve(&self, request: &Js5Request) -> Result<Vec<u8>, CacheError> {
         let container = self.read_container(request.index, request.file)?;
-        let compression = container[0];
-        debug_assert!(
-            compression == JS5_COMPRESSION_NONE
-                || compression == JS5_COMPRESSION_BZIP2
-                || compression == JS5_COMPRESSION_GZIP
-        );
         if container.len() < 5 {
             return Err(CacheError::InvalidStructure {
                 index: request.index,
                 file: request.file,
             });
         }
-        let compressed_len = ((container[1] as usize) << 24)
-            | ((container[2] as usize) << 16)
-            | ((container[3] as usize) << 8)
-            | container[4] as usize;
-        let end = 5 + compressed_len;
+        let compression = container[0];
+        debug_assert!(
+            compression == JS5_COMPRESSION_NONE
+                || compression == JS5_COMPRESSION_BZIP2
+                || compression == JS5_COMPRESSION_GZIP
+        );
+        let compressed_len =
+            u32::from_be_bytes([container[1], container[2], container[3], container[4]]) as usize;
+        let payload_start = if compression == JS5_COMPRESSION_NONE {
+            5
+        } else {
+            9
+        };
+        let end = payload_start + compressed_len;
         if end > container.len() {
             return Err(CacheError::InvalidStructure {
                 index: request.index,
                 file: request.file,
             });
         }
-        let body = &container[5..end];
+        let body = &container[payload_start..end];
         Ok(encode_js5_response_chunked(
             request.index,
             request.file,
@@ -254,12 +258,14 @@ mod tests {
     use std::io::Write;
 
     /// Builds a tiny synthetic cache: index 5, file 3, container of 10 bytes
-    /// (530-era format: 520-byte blocks with 8-byte header + 512 data bytes).
+    /// (530-era format: 520-byte blocks with 8-byte header + 512 data).
+    /// Real 530 container layout: `[compression u8=0][len u32][data]` for
+    /// uncompressed files (no uncompressed-length field).
     fn build_synthetic_cache(dir: &Path) {
         let dat2 = dir.join("main_file_cache.dat2");
         let idx5 = dir.join("main_file_cache.idx5");
 
-        // container: [compression u8=0 (none)][compressed len u32=10][10 data bytes]
+        // container: [compression u8=0 (none)][len u32=10][10 data bytes]
         let container: Vec<u8> = std::iter::once(0u8)
             .chain([0, 0, 0, 10])
             .chain(0..10u8)

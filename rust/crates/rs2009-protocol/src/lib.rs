@@ -8,14 +8,18 @@
 //! * [`login`] — the login handshake and login block (ports 43594/5555)
 //! * [`worldlist`] — world list packet encoding
 //! * [`packets`] — game packet opcodes and small frame builders
+//! * [`cache`] — on-disk cache reader (dat2/idxN, containers, reference
+//!   tables, 32-bit jag name hash) and terrain (`mX_Y`) decoding
 //!
 //! Honesty note on the protocol line: the 530 client's exact wire layout is
 //! not fully documented publicly; this crate follows the *documented 508
 //! family* layouts (which 530 descends from) and marks every such spot with
-//! comments. The singleplayer edition's own client (`client.jar`) is what
-//! actually talks to this server.
+//! comments. The cache/terrain formats in [`cache`] were validated
+//! byte-for-byte against a real 530 cache (OpenRS2 archive build 530,
+//! 2009-02-01).
 
 pub mod buffer;
+pub mod cache;
 pub mod isaac;
 pub mod js5;
 pub mod login;
@@ -23,6 +27,10 @@ pub mod packets;
 pub mod worldlist;
 
 pub use buffer::{PacketReader, PacketWriter};
+pub use cache::{
+    decode_terrain, decompress_container, jag_name_hash, DiskCache, RefTable, TerrainChunk,
+    TerrainTile, COMPRESSION_BZIP2, COMPRESSION_GZIP, COMPRESSION_NONE,
+};
 pub use isaac::IsaacCipher;
 pub use js5::{decode_js5_request, encode_js5_response, Js5Request};
 pub use login::{decode_handshake, HandshakeFrame, LoginBlock, LoginBlockBuilder};

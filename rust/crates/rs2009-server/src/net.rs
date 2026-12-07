@@ -7,6 +7,11 @@
 //! Post-login frame format (rev 530 family, plain mode):
 //! incoming `[opcode(decipher)][size u8]` where size 0 means the real size
 //! is a u16 following; outgoing `[opcode(encipher, +50 rule)][size u8][payload]`.
+//!
+//! Each session splits its socket into a reader half (this task) and a
+//! writer task fed by an unbounded channel. The world tick loop pushes
+//! frames (NPC updates, positions, chat) into every player's channel, the
+//! writer task applies the ISAAC opcode obfuscation and flushes the socket.
 
 use crate::login_service::{
     encode_login_failure, encode_login_success, failure_code_for, LoginAttempt, LoginSession,
@@ -16,17 +21,19 @@ use crate::SKILL_COUNT;
 use rand::Rng;
 use rs2009_config::ClientConfig;
 use rs2009_db::accounts::LoginResult;
-use rs2009_protocol::buffer::PacketReader;
 use rs2009_protocol::isaac::IsaacCipher;
 use rs2009_protocol::login::{
     decode_handshake, encode_server_seed_reply, response_code, HandshakeFrame,
 };
 use rs2009_protocol::packets::{self, skill_id};
-use rs2009_protocol::{decode_singleplayer_world_list, encode_singleplayer_world_list};
+use rs2009_protocol::{
+    decode_singleplayer_world_list, encode_singleplayer_world_list, PacketReader,
+};
 use std::io::ErrorKind;
 use thiserror::Error;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
 use tracing::{info, warn};
 
 #[derive(Debug, Error)]
@@ -108,9 +115,11 @@ pub async fn handle_wl_connection(
 
 /// Game port: handshake → seed → login block → session loop.
 pub async fn handle_game_connection(
-    mut stream: TcpStream,
+    stream: TcpStream,
     world: WorldStateHandle,
 ) -> Result<(), NetError> {
+    let mut stream = stream;
+
     // ---- step 1: handshake [14][name_hash]
     let mut header = [0u8; 2];
     match stream.read_exact(&mut header).await {
@@ -240,7 +249,7 @@ pub async fn handle_game_connection(
 
     info!(username = %session.username, "player logged in");
 
-    // ---- step 6: initial packets (welcome, skills, run energy), ISAAC-encoded
+    // ---- step 6: initial packets (welcome, energy, skills, region, NPCs)
     send_frame(
         &mut stream,
         &mut encode_cipher,
@@ -253,6 +262,21 @@ pub async fn handle_game_connection(
         &packets::encode_run_energy(100),
     )
     .await?;
+    let (position, npc_list) = {
+        let w = world.read().await;
+        let player = w
+            .players
+            .get(&session.username)
+            .expect("player just logged in");
+        (player.position, w.npc_list_frame())
+    };
+    send_frame(
+        &mut stream,
+        &mut encode_cipher,
+        &packets::encode_region(position.x, position.y, position.plane),
+    )
+    .await?;
+    send_frame(&mut stream, &mut encode_cipher, &npc_list).await?;
     for skill in 0..SKILL_COUNT {
         let (level, xp) = {
             let w = world.read().await;
@@ -280,16 +304,50 @@ pub async fn handle_game_connection(
     )
     .await?;
 
-    // ---- step 7: session loop
-    session_loop(&mut stream, &mut decode_cipher, &session.username, world).await
+    // ---- step 7: register the outbound channel + writer task, then the
+    // session read loop.
+    let (tx, rx) = mpsc::unbounded_channel::<Vec<u8>>();
+    {
+        let mut w = world.write().await;
+        if !w.attach_session(&session.username, tx.clone()) {
+            warn!(username = %session.username, "player vanished before session attach");
+            return Ok(());
+        }
+    }
+    let (read_half, write_half) = stream.into_split();
+    let writer = tokio::spawn(async move {
+        let mut write_half = write_half;
+        let mut cipher = encode_cipher;
+        let mut rx = rx;
+        while let Some(frame) = rx.recv().await {
+            if send_frame(&mut write_half, &mut cipher, &frame)
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    let result = session_loop(read_half, &mut decode_cipher, &session.username, &world).await;
+
+    // teardown: writer ends when every sender drops (world + local tx)
+    drop(tx);
+    {
+        let mut w = world.write().await;
+        let _ = w.logout_player(&session.username);
+    }
+    writer.abort();
+    info!(username = %session.username, "session closed");
+    result
 }
 
 /// Reads and dispatches frames until the client disconnects or logs out.
 async fn session_loop(
-    stream: &mut TcpStream,
+    mut stream: tokio::net::tcp::OwnedReadHalf,
     decode_cipher: &mut IsaacCipher,
     username: &str,
-    world: WorldStateHandle,
+    world: &WorldStateHandle,
 ) -> Result<(), NetError> {
     loop {
         // [opcode(decipher)][size u8] (0 => u16 size follows)
@@ -312,16 +370,34 @@ async fn session_loop(
         }
 
         match opcode {
-            104 => {
-                // logout: save and acknowledge, then stop
-                {
-                    let mut w = world.write().await;
-                    w.logout_player(username)
-                        .map_err(|e| NetError::Server(e.to_string()))?;
-                }
+            packets::OPCODE_LOGOUT => {
+                // the teardown in handle_game_connection saves the player
                 info!(username, "player logged out");
                 return Ok(());
             }
+            packets::OPCODE_WALK => match packets::decode_walk(&payload) {
+                Ok((x, y, run)) => {
+                    let mut w = world.write().await;
+                    w.set_walk_target(username, x, y, run);
+                }
+                Err(err) => warn!(username, err, "bad walk payload"),
+            },
+            packets::OPCODE_CHAT => match packets::decode_chat(&payload) {
+                Ok(text) => {
+                    let mut w = world.write().await;
+                    w.chat(username, &text);
+                }
+                Err(err) => warn!(username, err, "bad chat payload"),
+            },
+            packets::OPCODE_ATTACK_NPC => match packets::decode_attack_npc(&payload) {
+                Ok(index) => {
+                    let mut w = world.write().await;
+                    if !w.attack_npc(username, index) {
+                        warn!(username, index, "attack on unknown npc");
+                    }
+                }
+                Err(err) => warn!(username, err, "bad attack payload"),
+            },
             _ => {
                 tracing::debug!(opcode, size, "unhandled opcode");
             }
@@ -331,11 +407,15 @@ async fn session_loop(
 }
 
 /// Sends one frame with the ISAAC-encrypted opcode.
-pub async fn send_frame(
-    stream: &mut TcpStream,
+pub async fn send_frame<W>(
+    stream: &mut W,
     encode_cipher: &mut IsaacCipher,
     frame: &[u8],
-) -> std::io::Result<()> {
+) -> std::io::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    use tokio::io::AsyncWriteExt;
     let opcode = frame[0];
     let payload = &frame[1..];
     let mut wire = vec![encode_cipher.encode_opcode(opcode)];
@@ -355,7 +435,6 @@ pub fn parse_world_list(bytes: &[u8]) -> Result<rs2009_protocol::WorldEntry, Net
     Ok(entry)
 }
 
-/// Silence unused warnings for PacketReader (kept for frame parsing growth).
 #[allow(dead_code)]
 fn _touch_reader() {
     let _ = PacketReader::new(&[]);

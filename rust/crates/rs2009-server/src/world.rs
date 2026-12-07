@@ -1,18 +1,110 @@
-//! World state: players, NPC spawns, tick systems, GE engine wiring.
+//! World state: players, live NPCs, tick systems, combat and session
+//! broadcasting.
+//!
+//! Every 600 ms tick advances movement queues (1 tile walking / 2 running),
+//! NPC wander, melee combat rounds (4-tick attack speed), respawns and HP
+//! regeneration, and pushes wire frames to every connected session.
 
 use crate::ge::GrandExchange;
+use crate::movement::{OpenWorldMap, TileMap};
 use crate::player::Player;
 use crate::skills::SkillGain;
 use crate::ServerError;
+use rand::Rng;
 use rs2009_config::WorldProps;
 use rs2009_db::accounts::{LoginResult, Rights};
 use rs2009_db::ge::GeSide;
 use rs2009_db::saves::Position;
 use rs2009_db::Db;
+use rs2009_protocol::packets::{self, NpcView};
 use std::collections::HashMap;
+use tokio::sync::mpsc;
 
 /// Handle type shared across tokio tasks.
 pub type WorldStateHandle = std::sync::Arc<tokio::sync::RwLock<WorldState>>;
+
+/// Outbound frame channel for one connected session (frames carry the opcode
+/// byte; ISAAC obfuscation happens in the writer task).
+pub type SessionSender = mpsc::UnboundedSender<Vec<u8>>;
+
+/// Lumbridge spawn tile (matches the upstream singleplayer default save).
+pub const SPAWN: Position = Position {
+    x: 3222,
+    y: 3218,
+    plane: 0,
+};
+
+/// Classic-era NPC stats for the seeded Lumbridge spawns (approximations of
+/// the upstream values; item drops land with the ground-item system).
+#[derive(Debug, Clone, Copy)]
+pub struct NpcDef {
+    pub name: &'static str,
+    pub max_hp: i16,
+    pub max_hit: u32,
+    pub xp: f64,
+    pub retaliates: bool,
+}
+
+pub fn npc_def(npc_id: u16) -> NpcDef {
+    match npc_id {
+        0 => NpcDef {
+            name: "Hans",
+            max_hp: 0,
+            max_hit: 0,
+            xp: 0.0,
+            retaliates: false,
+        },
+        1 | 2 => NpcDef {
+            name: "Man",
+            max_hp: 7,
+            max_hit: 1,
+            xp: 24.0,
+            retaliates: true,
+        },
+        3 | 4 => NpcDef {
+            name: "Woman",
+            max_hp: 7,
+            max_hit: 1,
+            xp: 24.0,
+            retaliates: true,
+        },
+        5 | 6 => NpcDef {
+            name: "Sheep",
+            max_hp: 8,
+            max_hit: 0,
+            xp: 16.0,
+            retaliates: false,
+        },
+        7 => NpcDef {
+            name: "Farmer",
+            max_hp: 12,
+            max_hit: 1,
+            xp: 37.0,
+            retaliates: true,
+        },
+        8 => NpcDef {
+            name: "Cook",
+            max_hp: 10,
+            max_hit: 1,
+            xp: 32.0,
+            retaliates: true,
+        },
+        9 => NpcDef {
+            name: "Guard",
+            max_hp: 22,
+            max_hit: 3,
+            xp: 47.0,
+            retaliates: true,
+        },
+        _ => NpcDef {
+            name: "Goblin",
+            max_hp: 5,
+            max_hit: 1,
+            xp: 20.0,
+            retaliates: true,
+        },
+    }
+}
 
 /// An NPC spawn (id, tile, wander radius).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +114,50 @@ pub struct NpcSpawn {
     pub wander_radius: u8,
 }
 
+/// The live, mutable counterpart of a spawn.
+#[derive(Debug, Clone)]
+pub struct LiveNpc {
+    pub index: u16,
+    pub npc_id: u16,
+    pub spawn: Position,
+    pub position: Position,
+    pub wander_radius: u8,
+    pub hp: i16,
+    /// Tick at which the NPC respawns (None while alive).
+    pub respawn_at: Option<u64>,
+    pub wander_cooldown: u8,
+    /// Player this NPC is fighting (retaliation target).
+    pub target: Option<String>,
+}
+
+impl LiveNpc {
+    pub fn alive(&self) -> bool {
+        self.respawn_at.is_none()
+    }
+
+    fn view(&self) -> NpcView {
+        let hp_pct = if self.hp > 0 {
+            ((self.hp as f32 / self.max_hp() as f32) * 100.0)
+                .round()
+                .clamp(1.0, 100.0) as u8
+        } else {
+            0
+        };
+        NpcView {
+            index: self.index,
+            npc_id: self.npc_id,
+            x: self.position.x,
+            y: self.position.y,
+            plane: self.position.plane,
+            hp_pct,
+        }
+    }
+
+    fn max_hp(&self) -> i16 {
+        npc_def(self.npc_id).max_hp
+    }
+}
+
 /// Seed NPC spawns around Lumbridge (home area) — an approximation of the
 /// upstream spawn list until full spawn definitions land. NPC ids follow the
 /// classic 317-era ids that the singleplayer edition reuses.
@@ -29,95 +165,59 @@ pub fn lumbridge_npc_spawns() -> Vec<NpcSpawn> {
     vec![
         NpcSpawn {
             npc_id: 0,
-            position: Position {
-                x: 3225,
-                y: 3244,
-                plane: 0,
-            },
+            position: p(3225, 3244),
             wander_radius: 3,
         }, // Hans
         NpcSpawn {
             npc_id: 1,
-            position: Position {
-                x: 3218,
-                y: 3242,
-                plane: 0,
-            },
+            position: p(3218, 3242),
             wander_radius: 4,
         }, // Man
         NpcSpawn {
             npc_id: 2,
-            position: Position {
-                x: 3235,
-                y: 3237,
-                plane: 0,
-            },
+            position: p(3235, 3237),
             wander_radius: 4,
-        }, // Man (Lumbridge east)
+        }, // Man
         NpcSpawn {
             npc_id: 3,
-            position: Position {
-                x: 3222,
-                y: 3225,
-                plane: 0,
-            },
+            position: p(3222, 3225),
             wander_radius: 5,
         }, // Woman
         NpcSpawn {
             npc_id: 4,
-            position: Position {
-                x: 3223,
-                y: 3229,
-                plane: 0,
-            },
+            position: p(3223, 3229),
             wander_radius: 4,
         }, // Woman
         NpcSpawn {
             npc_id: 5,
-            position: Position {
-                x: 3231,
-                y: 3206,
-                plane: 0,
-            },
+            position: p(3231, 3206),
             wander_radius: 5,
         }, // Sheep
         NpcSpawn {
             npc_id: 6,
-            position: Position {
-                x: 3238,
-                y: 3209,
-                plane: 0,
-            },
+            position: p(3238, 3209),
             wander_radius: 6,
         }, // Sheep
         NpcSpawn {
             npc_id: 7,
-            position: Position {
-                x: 3204,
-                y: 3232,
-                plane: 0,
-            },
+            position: p(3204, 3232),
             wander_radius: 4,
         }, // Farmer
         NpcSpawn {
             npc_id: 8,
-            position: Position {
-                x: 3212,
-                y: 3252,
-                plane: 0,
-            },
+            position: p(3212, 3252),
             wander_radius: 3,
-        }, // Cook (castle kitchen area)
+        }, // Cook
         NpcSpawn {
             npc_id: 9,
-            position: Position {
-                x: 3221,
-                y: 3232,
-                plane: 0,
-            },
+            position: p(3221, 3232),
             wander_radius: 3,
         }, // Guard
     ]
+}
+
+const fn p(x: u16, y: u16) -> Position {
+    Position { x, y, plane: 0 }
 }
 
 /// Mutable world state.
@@ -127,37 +227,541 @@ pub struct WorldState {
     pub tick_count: u64,
     /// Logged-in players by username (case preserved).
     pub players: HashMap<String, Player>,
-    pub npcs: Vec<NpcSpawn>,
+    pub npcs: Vec<LiveNpc>,
     pub ge: GrandExchange,
+    /// Outbound channels per logged-in player (username keyed).
+    pub sessions: HashMap<String, SessionSender>,
+    /// Terrain collision when a real 530 cache is available; otherwise the
+    /// pass-all map keeps the game playable.
+    pub terrain: Option<crate::movement::TerrainMap>,
 }
 
 impl WorldState {
     pub fn new(props: WorldProps, db: Db) -> Self {
         let ge = GrandExchange::new(0);
-        let npcs = if props.enable_bots {
-            lumbridge_npc_spawns()
-        } else {
-            Vec::new()
-        };
-        Self {
+        let enable_bots = props.enable_bots;
+        let mut npcs = Vec::new();
+        if enable_bots {
+            for (i, spawn) in lumbridge_npc_spawns().into_iter().enumerate() {
+                npcs.push(LiveNpc {
+                    index: i as u16 + 1,
+                    npc_id: spawn.npc_id,
+                    spawn: spawn.position,
+                    position: spawn.position,
+                    wander_radius: spawn.wander_radius,
+                    hp: npc_def(spawn.npc_id).max_hp,
+                    respawn_at: None,
+                    wander_cooldown: rand::thread_rng().gen_range(3..10),
+                    target: None,
+                });
+            }
+        }
+        let mut world = Self {
             props,
             db,
             tick_count: 0,
             players: HashMap::new(),
             npcs,
             ge,
+            sessions: HashMap::new(),
+            terrain: None,
+        };
+        // Tests (and a cache-less install) can opt into terrain collisions via
+        // RS2009_CACHE_DIR; the server wires the real cache dir in
+        // `run_with_listeners`.
+        if let Ok(dir) = std::env::var("RS2009_CACHE_DIR") {
+            if let Some(mut map) = crate::movement::TerrainMap::open(std::path::Path::new(&dir)) {
+                map.preload_around(&mut world.npcs, SPAWN);
+                world.terrain = Some(map);
+            }
         }
+        world
+    }
+
+    fn tile_flags(&self, pos: Position) -> crate::movement::TileFlags {
+        match &self.terrain {
+            Some(map) => map.flags(pos.x, pos.y, pos.plane),
+            None => OpenWorldMap.flags(pos.x, pos.y, pos.plane),
+        }
+    }
+
+    // ---- sessions -----------------------------------------------------------
+
+    /// Registers a session channel; returns whether the player was online.
+    pub fn attach_session(&mut self, username: &str, sender: SessionSender) -> bool {
+        if self.players.contains_key(username) {
+            self.sessions.insert(username.to_string(), sender);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn detach_session(&mut self, username: &str) {
+        self.sessions.remove(username);
+    }
+
+    /// Queues a frame to every online player.
+    pub fn broadcast(&self, frame: &[u8]) {
+        for tx in self.sessions.values() {
+            let _ = tx.send(frame.to_vec());
+        }
+    }
+
+    /// Queues a frame to one player (no-op when offline).
+    pub fn send_to(&self, username: &str, frame: &[u8]) {
+        if let Some(tx) = self.sessions.get(username) {
+            let _ = tx.send(frame.to_vec());
+        }
+    }
+
+    pub fn message(&self, username: &str, text: &str) {
+        self.send_to(username, &packets::encode_message(text));
+    }
+
+    /// Snapshot of every live NPC on the wire format.
+    pub fn npc_list_frame(&self) -> Vec<u8> {
+        let views: Vec<NpcView> = self
+            .npcs
+            .iter()
+            .filter(|n| n.alive())
+            .map(|n| n.view())
+            .collect();
+        packets::encode_npc_list(&views)
     }
 
     // ---- ticking -----------------------------------------------------------
 
-    /// One 600 ms tick: advances counters, regenerates energy, steps GE.
+    /// One 600 ms tick.
     pub fn step_tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
+        self.tick_players();
+        self.tick_npcs();
+        self.tick_combat();
+    }
+
+    fn tick_players(&mut self) {
         let tick = self.tick_count;
-        for player in self.players.values_mut() {
+        let mut moved: Vec<(String, Position)> = Vec::new();
+        let mut energy_frames: Vec<(String, u8)> = Vec::new();
+        for (name, player) in self.players.iter_mut() {
+            // energy + hp regen
+            let before = player.run_energy;
             player.energy_tick(tick);
+            if player.run_energy != before {
+                energy_frames.push((name.clone(), player.run_energy));
+            }
+            if tick % 30 == 0 && player.current_hp < player.max_hp() {
+                player.current_hp += 1;
+            }
+            if player.combat_cooldown > 0 {
+                player.combat_cooldown -= 1;
+            }
+
+            // movement: greedy 1-tile steps toward the target
+            let mut steps = if player.running { 2 } else { 1 };
+            while steps > 0 {
+                let Some(target) = player.walk_target else {
+                    break;
+                };
+                if player.position == target {
+                    player.walk_target = None;
+                    break;
+                }
+                if player.running && player.run_energy == 0 {
+                    player.running = false;
+                    break;
+                }
+                let next = step_toward(&player.position, &target);
+                // disjoint field borrows: terrain (immutable) vs players (mutable)
+                let flags = match &self.terrain {
+                    Some(map) => map.flags(next.x, next.y, next.plane),
+                    None => OpenWorldMap.flags(next.x, next.y, next.plane),
+                };
+                if flags.blocks_entry() || next.plane != player.position.plane {
+                    player.walk_target = None;
+                    break;
+                }
+                if player.running {
+                    player.drain_run_energy(1);
+                    if player.run_energy == 0 {
+                        player.running = false;
+                    }
+                }
+                player.position = next;
+                moved.push((name.clone(), player.position));
+                if player.position == target {
+                    player.walk_target = None;
+                    break;
+                }
+                steps -= 1;
+            }
         }
+        for (name, pos) in moved {
+            self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
+        }
+        for (name, energy) in energy_frames {
+            self.send_to(&name, &packets::encode_run_energy(energy));
+        }
+    }
+
+    fn tick_npcs(&mut self) {
+        let tick = self.tick_count;
+        let mut updates: Vec<(NpcView,)> = Vec::new();
+        let mut removals: Vec<u16> = Vec::new();
+        for npc in self.npcs.iter_mut() {
+            if let Some(at) = npc.respawn_at {
+                if tick >= at {
+                    npc.respawn_at = None;
+                    npc.hp = npc.max_hp();
+                    npc.position = npc.spawn;
+                    npc.target = None;
+                    updates.push((npc.view(),));
+                }
+                continue;
+            }
+            // wander only when not in a fight
+            if npc.target.is_some() {
+                continue;
+            }
+            if npc.wander_cooldown > 0 {
+                npc.wander_cooldown -= 1;
+                continue;
+            }
+            npc.wander_cooldown = rand::thread_rng().gen_range(4..12);
+            let dx = rand::thread_rng().gen_range(-1i32..=1);
+            let dy = rand::thread_rng().gen_range(-1i32..=1);
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let next = Position {
+                x: (npc.position.x as i32 + dx) as u16,
+                y: (npc.position.y as i32 + dy) as u16,
+                plane: npc.position.plane,
+            };
+            let too_far = (next.x as i32 - npc.spawn.x as i32).abs() > npc.wander_radius as i32
+                || (next.y as i32 - npc.spawn.y as i32).abs() > npc.wander_radius as i32;
+            if too_far || next.x < 3000 || next.y < 3000 {
+                continue;
+            }
+            // disjoint field borrows: terrain vs npcs
+            let flags = match &self.terrain {
+                Some(map) => map.flags(next.x, next.y, next.plane),
+                None => OpenWorldMap.flags(next.x, next.y, next.plane),
+            };
+            if !flags.blocks_entry() {
+                npc.position = next;
+                updates.push((npc.view(),));
+            }
+        }
+        let _ = &removals;
+        for (view,) in updates {
+            self.broadcast(&packets::encode_npc_update(&view));
+        }
+    }
+
+    fn tick_combat(&mut self) {
+        let tick = self.tick_count;
+        // player -> npc melee
+        let mut npc_updates: Vec<NpcView> = Vec::new();
+        let mut removals: Vec<u16> = Vec::new();
+        let mut chat: Vec<(String, String)> = Vec::new();
+        let mut xp_gains: Vec<(String, usize, f64)> = Vec::new();
+        let mut dead_players: Vec<String> = Vec::new();
+        let mut player_moves: Vec<(String, Position)> = Vec::new();
+
+        let usernames: Vec<String> = self.players.keys().cloned().collect();
+        for name in usernames {
+            let Some(player) = self.players.get_mut(&name) else {
+                continue;
+            };
+            let Some(target_idx) = player.combat_target else {
+                continue;
+            };
+            let Some(npc) = self.npcs.iter().find(|n| n.index == target_idx) else {
+                player.combat_target = None;
+                continue;
+            };
+            if !npc.alive() {
+                player.combat_target = None;
+                continue;
+            }
+            let npc_pos = npc.position;
+            let npc_id = npc.npc_id;
+            let dist = chebyshev(&player.position, &npc_pos);
+            if dist > 1 {
+                // chase one tile toward the target
+                if let Some(next) = player.chase_step(&npc_pos) {
+                    player_moves.push((name.clone(), next));
+                }
+                continue;
+            }
+            if player.combat_cooldown > 0 {
+                continue;
+            }
+            player.combat_cooldown = 4;
+            let max = crate::combat::max_hit(
+                player.skills.levels()[rs2009_protocol::packets::skill_id::STRENGTH],
+                player.strength_bonus(),
+            );
+            let dmg = if max == 0 {
+                0
+            } else {
+                rand::thread_rng().gen_range(0..=max)
+            };
+            let def = npc_def(npc_id);
+            // land the hit on the NPC
+            let (npc_died, hp_after) = {
+                let mut npc = self
+                    .npcs
+                    .iter_mut()
+                    .find(|n| n.index == target_idx)
+                    .expect("npc exists");
+                npc.hp -= dmg as i16;
+                if def.retaliates {
+                    npc.target = Some(name.clone());
+                }
+                (npc.hp <= 0, npc.hp)
+            };
+            if dmg > 0 {
+                chat.push((
+                    name.clone(),
+                    format!("You hit the {} for {dmg} damage.", def.name),
+                ));
+                xp_gains.push((
+                    name.clone(),
+                    rs2009_protocol::packets::skill_id::ATTACK,
+                    dmg as f64 * 4.0,
+                ));
+                xp_gains.push((
+                    name.clone(),
+                    rs2009_protocol::packets::skill_id::HITPOINTS,
+                    (dmg as f64 * 4.0) / 3.0,
+                ));
+            } else {
+                chat.push((name.clone(), format!("You miss the {}.", def.name)));
+            }
+            if npc_died {
+                chat.push((
+                    name.clone(),
+                    format!(
+                        "The {} dies. You gain {} Attack XP.",
+                        def.name,
+                        def.xp as u32 * 4
+                    ),
+                ));
+                xp_gains.push((
+                    name.clone(),
+                    rs2009_protocol::packets::skill_id::ATTACK,
+                    def.xp * 4.0,
+                ));
+                xp_gains.push((
+                    name.clone(),
+                    rs2009_protocol::packets::skill_id::HITPOINTS,
+                    def.xp * 4.0 / 3.0,
+                ));
+                let mut npc = self
+                    .npcs
+                    .iter_mut()
+                    .find(|n| n.index == target_idx)
+                    .expect("npc exists");
+                npc.hp = 0;
+                npc.respawn_at = Some(tick + 16);
+                npc.target = None;
+                removals.push(target_idx);
+            } else {
+                let view = self
+                    .npcs
+                    .iter()
+                    .find(|n| n.index == target_idx)
+                    .map(|n| n.view())
+                    .expect("npc alive");
+                let _ = hp_after;
+                npc_updates.push(view);
+            }
+            // any player whose NPC died stops fighting
+            if npc_died {
+                if let Some(player) = self.players.get_mut(&name) {
+                    player.combat_target = None;
+                }
+            }
+        }
+
+        // npc -> player retaliation
+        for npc in self.npcs.iter() {
+            let Some(target) = npc.target.clone() else {
+                continue;
+            };
+            if !npc.alive() {
+                continue;
+            }
+            let Some(player) = self.players.get_mut(&target) else {
+                continue;
+            };
+            if player.combat_target != Some(npc.index) && player.position != npc.position {
+                // stop fighting if the player fled far
+                if chebyshev(&player.position, &npc.position) > 6 {
+                    continue;
+                }
+            }
+            if chebyshev(&player.position, &npc.position) > 1 {
+                continue;
+            }
+            if player.npc_hit_cooldown > 0 {
+                player.npc_hit_cooldown -= 1;
+                continue;
+            }
+            player.npc_hit_cooldown = 4;
+            let def = npc_def(npc.npc_id);
+            if def.max_hit == 0 {
+                continue;
+            }
+            let dmg = rand::thread_rng().gen_range(0..=def.max_hit);
+            player.current_hp -= dmg as i32;
+            chat.push((
+                target.clone(),
+                if dmg > 0 {
+                    format!("The {} hits you for {dmg} damage.", def.name)
+                } else {
+                    format!("The {} misses you.", def.name)
+                },
+            ));
+            if player.current_hp <= 0 {
+                player.current_hp = player.max_hp();
+                player.position = SPAWN;
+                player.walk_target = None;
+                player.combat_target = None;
+                chat.push((target.clone(), "Oh dear, you are dead!".to_string()));
+                dead_players.push(target.clone());
+            }
+        }
+
+        for (name, pos) in player_moves {
+            if let Some(player) = self.players.get_mut(&name) {
+                player.position = pos;
+            }
+        }
+
+        for (name, text) in chat {
+            self.message(&name, &text);
+        }
+        for (name, skill, base_xp) in xp_gains {
+            if let Some(gain) = self.add_player_xp(&name, skill, base_xp) {
+                let xp_after = self
+                    .players
+                    .get(&name)
+                    .map(|p| p.skills.xp[skill])
+                    .unwrap_or(0);
+                self.send_to(
+                    &name,
+                    &packets::encode_skill_update(skill, gain.new_level, xp_after as i32),
+                );
+            }
+        }
+        for view in npc_updates {
+            self.broadcast(&packets::encode_npc_update(&view));
+        }
+        for idx in removals {
+            self.broadcast(&packets::encode_npc_remove(idx));
+        }
+        for name in dead_players {
+            if let Some(player) = self.players.get(&name) {
+                self.broadcast(&packets::encode_player_pos(
+                    player.position.x,
+                    player.position.y,
+                    player.position.plane,
+                ));
+            }
+        }
+    }
+
+    /// Sets (or clears with None) a player's walk destination.
+    pub fn set_walk_target(&mut self, username: &str, x: u16, y: u16, run: bool) -> bool {
+        let (px, py) = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            player.combat_target = None; // walking cancels combat
+            player.running = run && player.run_energy > 0;
+            player.walk_target = Some(Position {
+                x,
+                y,
+                plane: player.position.plane,
+            });
+            (player.position.x, player.position.y)
+        };
+        if let Some(map) = &mut self.terrain {
+            map.ensure_chunk(px as i32 / 64, py as i32 / 64);
+            map.ensure_chunk(x as i32 / 64, y as i32 / 64);
+        }
+        true
+    }
+
+    /// Starts a melee fight with an NPC (click-attack).
+    pub fn attack_npc(&mut self, username: &str, index: u16) -> bool {
+        let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
+            return false;
+        };
+        let def = npc_def(npc.npc_id);
+        if def.max_hp == 0 {
+            let _ = def;
+            self.message(username, "You can't attack that.");
+            return true; // handled, no combat
+        }
+        let Some(player) = self.players.get_mut(username) else {
+            return false;
+        };
+        player.combat_target = Some(index);
+        player.walk_target = None;
+        true
+    }
+
+    /// Handles a chat line (public chat or a `::` command).
+    pub fn chat(&mut self, username: &str, text: &str) {
+        let text = text.trim();
+        if let Some(cmd) = text.strip_prefix("::") {
+            let mut parts = cmd.split_whitespace();
+            match (parts.next().unwrap_or(""), parts.next()) {
+                ("pos", _) => {
+                    let Some(player) = self.players.get(username) else {
+                        return;
+                    };
+                    self.message(
+                        username,
+                        &format!(
+                            "You are at {} {} (plane {})",
+                            player.position.x, player.position.y, player.position.plane
+                        ),
+                    );
+                }
+                ("energy", _) => {
+                    let Some(player) = self.players.get(username) else {
+                        return;
+                    };
+                    self.message(username, &format!("Run energy: {}", player.run_energy));
+                }
+                ("npcs", _) => {
+                    let alive = self.npcs.iter().filter(|n| n.alive()).count();
+                    self.message(username, &format!("{alive} NPCs alive nearby."));
+                }
+                ("home", _) => {
+                    if let Some(player) = self.players.get_mut(username) {
+                        player.walk_target = None;
+                        player.position = SPAWN;
+                    }
+                    self.broadcast(&packets::encode_player_pos(SPAWN.x, SPAWN.y, SPAWN.plane));
+                }
+                (unknown, _) => {
+                    self.message(username, &format!("Unknown command: {unknown}"));
+                }
+            }
+            return;
+        }
+        if text.is_empty() {
+            return;
+        }
+        let line = format!("{username}: {text}");
+        self.broadcast(&packets::encode_message(&line));
     }
 
     // ---- players -------------------------------------------------------------
@@ -213,7 +817,12 @@ impl WorldState {
         } else {
             format!("Welcome back, {}!", display_name)
         };
+        // Make sure the spawn chunks are loaded for the fresh position.
+        let (px, py) = (player.position.x, player.position.y);
         self.players.insert(display_name.clone(), player);
+        if let Some(map) = &mut self.terrain {
+            map.ensure_chunk(px as i32 / 64, py as i32 / 64);
+        }
         let result = match result {
             LoginResult::LoggedIn(_) => LoginResult::LoggedIn(account),
             LoginResult::AutoCreated(_) => LoginResult::AutoCreated(account),
@@ -251,6 +860,7 @@ impl WorldState {
         let uid = player.uid;
         rs2009_db::saves::store_save(&self.db, uid, &save).map_err(ServerError::Db)?;
         self.players.remove(username);
+        self.sessions.remove(username);
         Ok(true)
     }
 
@@ -334,6 +944,24 @@ impl WorldState {
     /// Updates the live player count heartbeat.
     pub fn heartbeat_world_row(&self) -> Result<(), rs2009_db::DbError> {
         rs2009_db::worlds::update_player_count(&self.db, self.props.world_id, self.player_count())
+    }
+}
+
+/// Chebyshev (chessboard) distance between two tiles.
+pub fn chebyshev(a: &Position, b: &Position) -> i32 {
+    (a.x as i32 - b.x as i32)
+        .abs()
+        .max((a.y as i32 - b.y as i32).abs())
+}
+
+/// One greedy step from `from` toward `target`.
+fn step_toward(from: &Position, target: &Position) -> Position {
+    let dx = (target.x as i32 - from.x as i32).clamp(-1, 1);
+    let dy = (target.y as i32 - from.y as i32).clamp(-1, 1);
+    Position {
+        x: (from.x as i32 + dx) as u16,
+        y: (from.y as i32 + dy) as u16,
+        plane: from.plane,
     }
 }
 
@@ -429,5 +1057,107 @@ mod tests {
         world.heartbeat_world_row().unwrap();
         let worlds = rs2009_db::worlds::list_worlds(&world.db).unwrap();
         assert_eq!(worlds.len(), 1, "seed row reused via upsert");
+    }
+
+    #[test]
+    fn walk_target_moves_player_over_ticks() {
+        let mut world = test_world();
+        world.login_player("walker", "pw").unwrap();
+        assert!(world.set_walk_target("walker", 3227, 3218, false));
+        // 5 tiles east (3222 -> 3227) with the pass-all map: 5 ticks walking
+        for _ in 0..5 {
+            world.step_tick();
+        }
+        let pos = world.players.get("walker").unwrap().position;
+        assert_eq!((pos.x, pos.y), (3227, 3218));
+        assert!(world.players.get("walker").unwrap().walk_target.is_none());
+    }
+
+    #[test]
+    fn walk_sessions_receive_position_frames() {
+        let mut world = test_world();
+        world.login_player("mover", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        assert!(world.attach_session("mover", tx));
+        assert!(world.set_walk_target("mover", 3224, 3218, false));
+        for _ in 0..2 {
+            world.step_tick();
+        }
+        let mut pos_frames = 0;
+        while let Ok(frame) = rx.try_recv() {
+            if frame[0] == packets::OPCODE_PLAYER_POS {
+                pos_frames += 1;
+            }
+        }
+        assert!(pos_frames >= 2, "one frame per step, got {pos_frames}");
+        let pos = world.players.get("mover").unwrap().position;
+        assert_eq!((pos.x, pos.y), (3224, 3218));
+    }
+
+    #[test]
+    fn chat_command_pos_replies() {
+        let mut world = test_world();
+        world.login_player("cmdr", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("cmdr", tx);
+        world.chat("cmdr", "::pos");
+        let mut saw = false;
+        while let Ok(frame) = rx.try_recv() {
+            if frame[0] == packets::OPCODE_MESSAGE {
+                saw = true;
+            }
+        }
+        assert!(saw);
+    }
+
+    #[test]
+    fn attack_npc_kills_and_grants_xp() {
+        let mut world = test_world();
+        world.login_player("slayer", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("slayer", tx);
+        // pick a Man (npc_id 1) spawn
+        let man = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 1 && n.alive())
+            .expect("Man spawn exists");
+        let idx = man.index;
+        let pos = man.position;
+        // teleport next to the Man
+        world.players.get_mut("slayer").unwrap().position = Position {
+            x: pos.x,
+            y: pos.y + 1,
+            plane: 0,
+        };
+        assert!(world.attack_npc("slayer", idx));
+        // fight until dead (attack every 4 ticks; Man has 7 hp)
+        let mut died = false;
+        for _ in 0..200 {
+            world.step_tick();
+            if !world.npcs.iter().any(|n| n.index == idx && n.alive()) {
+                died = true;
+                break;
+            }
+        }
+        assert!(died, "the Man should die eventually");
+        let player = world.players.get("slayer").unwrap();
+        assert!(player.skills.xp[packets::skill_id::ATTACK] > 0);
+        // and it respawns after 16 ticks
+        for _ in 0..20 {
+            world.step_tick();
+        }
+        assert!(world.npcs.iter().any(|n| n.index == idx && n.alive()));
+    }
+
+    #[test]
+    fn walking_cancels_combat() {
+        let mut world = test_world();
+        world.login_player("coward", "pw").unwrap();
+        let man = world.npcs.iter().find(|n| n.npc_id == 1).unwrap();
+        let idx = man.index;
+        assert!(world.attack_npc("coward", idx));
+        assert!(world.set_walk_target("coward", 3222, 3218, false));
+        assert!(world.players.get("coward").unwrap().combat_target.is_none());
     }
 }

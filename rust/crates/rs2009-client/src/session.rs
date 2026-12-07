@@ -1,0 +1,371 @@
+//! The play session: a background thread running a tokio runtime that owns
+//! the TCP connection, bridged to the UI thread via two std mpsc channels
+//! (commands in, events out). Both ends are the Rust-native protocol.
+
+use crate::game::{Command, SessionEvent};
+use rs2009_protocol::buffer::PacketReader;
+use rs2009_protocol::isaac::IsaacCipher;
+use rs2009_protocol::login::LoginBlockBuilder;
+use rs2009_protocol::packets;
+use rs2009_protocol::{CLIENT_REVISION, OPCODE_LOGIN_HANDSHAKE, OPCODE_LOGIN_NEW};
+use std::sync::mpsc as std_mpsc;
+use thiserror::Error;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+#[derive(Debug, Error)]
+pub enum SessionError {
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("login rejected (code {0})")]
+    LoginRejected(u8),
+    #[error("protocol error: {0}")]
+    Protocol(#[from] rs2009_protocol::ProtocolError),
+    #[error("connection lost: {0}")]
+    Disconnected(String),
+}
+
+/// Handle to a running session; the UI thread polls `events` and sends
+/// `Command`s through `send`.
+pub struct SessionHandle {
+    pub events: std_mpsc::Receiver<SessionEvent>,
+    cmd_tx: std_mpsc::Sender<Command>,
+    join: Option<std::thread::JoinHandle<()>>,
+}
+
+impl SessionHandle {
+    /// Connects and logs in on a background thread. Events arrive on the
+    /// returned receiver (Connected / LoginOk / LoginFailed ...).
+    pub fn spawn(host: String, port: u16, username: String, password: String) -> Self {
+        let (event_tx, event_rx) = std_mpsc::channel();
+        let (cmd_tx, cmd_rx) = std_mpsc::channel();
+        let join = std::thread::Builder::new()
+            .name("rs2009-session".into())
+            .spawn(move || {
+                let runtime = match tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(err) => {
+                        let _ = event_tx.send(SessionEvent::Disconnected(err.to_string()));
+                        return;
+                    }
+                };
+                if let Err(err) = runtime.block_on(run_session(
+                    &host,
+                    port,
+                    &username,
+                    &password,
+                    event_tx.clone(),
+                    cmd_rx,
+                )) {
+                    let _ = event_tx.send(SessionEvent::Disconnected(err.to_string()));
+                }
+            })
+            .expect("spawn session thread");
+        Self {
+            events: event_rx,
+            cmd_tx,
+            join: Some(join),
+        }
+    }
+
+    /// Queues a command for the server (no-op when the session is gone).
+    pub fn send(&self, command: Command) {
+        let _ = self.cmd_tx.send(command);
+    }
+
+    /// Drains all pending events without blocking.
+    pub fn poll(&self) -> Vec<SessionEvent> {
+        let mut out = Vec::new();
+        while let Ok(event) = self.events.try_recv() {
+            out.push(event);
+        }
+        out
+    }
+
+    /// Waits up to `timeout` for one event (integration tests).
+    pub fn recv_timeout(&self, timeout: std::time::Duration) -> Option<SessionEvent> {
+        self.events.recv_timeout(timeout).ok()
+    }
+}
+
+impl Drop for SessionHandle {
+    fn drop(&mut self) {
+        // Ask for a graceful logout; the thread then ends on its own once the
+        // socket closes. Detach instead of join(): a wedged server must never
+        // freeze the UI thread (and the OS reaps the thread at process exit).
+        let _ = self.cmd_tx.send(Command::Logout);
+        let _ = self.join.take();
+    }
+}
+
+/// The full session lifecycle on the runtime thread.
+async fn run_session(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    events: std_mpsc::Sender<SessionEvent>,
+    cmd_rx: std_mpsc::Receiver<Command>,
+) -> Result<(), SessionError> {
+    let mut stream = TcpStream::connect((host, port)).await?;
+    let _ = events.send(SessionEvent::Connected);
+
+    // ---- login handshake: [14][name_hash] → [0][seed] → block 16
+    let name_hash = username
+        .chars()
+        .next()
+        .map(|c| c.to_ascii_uppercase() as u8)
+        .unwrap_or(0);
+    stream
+        .write_all(&[OPCODE_LOGIN_HANDSHAKE, name_hash])
+        .await?;
+    let mut seed_reply = [0u8; 9];
+    stream.read_exact(&mut seed_reply).await?;
+    if seed_reply[0] != 0 {
+        let _ = events.send(SessionEvent::LoginFailed(seed_reply[0]));
+        return Err(SessionError::LoginRejected(seed_reply[0]));
+    }
+    let server_seed = u64::from_be_bytes(seed_reply[1..9].try_into().unwrap());
+
+    let mut builder = LoginBlockBuilder::new(username, password, server_seed);
+    builder.flag = OPCODE_LOGIN_NEW;
+    builder.client_key = 0x5255_5354_434C_3101; // "RUSTCL1"
+    let block_bytes = builder.encode();
+    stream.write_all(&block_bytes).await?;
+
+    // response: success = [2][rights][flagged], failure = single code
+    let mut code = [0u8; 1];
+    stream.read_exact(&mut code).await?;
+    if code[0] != 2 {
+        let _ = events.send(SessionEvent::LoginFailed(code[0]));
+        return Err(SessionError::LoginRejected(code[0]));
+    }
+    let mut rest = [0u8; 2];
+    stream.read_exact(&mut rest).await?;
+    let rights = rest[0];
+
+    let session_seed = server_seed ^ builder.client_key;
+    let mut out_cipher = IsaacCipher::decode_cipher(session_seed);
+    let mut in_cipher = IsaacCipher::encode_cipher(session_seed);
+    let _ = events.send(SessionEvent::LoginOk {
+        rights,
+        message: String::new(),
+    });
+
+    // ---- split: async reader (this task) + async writer fed by a std
+    // command thread through a tokio channel.
+    let (read_half, mut write_half) = stream.into_split();
+    let (frame_tx, mut frame_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let writer_frame_tx = frame_tx.clone();
+    std::thread::spawn(move || {
+        while let Ok(cmd) = cmd_rx.recv() {
+            let frame = match cmd {
+                Command::Walk { x, y, run } => packets::encode_walk(x, y, run),
+                Command::Chat(text) => packets::encode_chat(&text),
+                Command::AttackNpc(index) => packets::encode_attack_npc(index),
+                Command::Logout => packets::encode_logout(),
+            };
+            if writer_frame_tx.send(frame).is_err() {
+                break;
+            }
+        }
+        // graceful end: socket writer stops when the channel closes
+    });
+    let writer = tokio::spawn(async move {
+        let mut cipher = out_cipher;
+        while let Some(frame) = frame_rx.recv().await {
+            if send_frame(&mut write_half, &mut cipher, &frame)
+                .await
+                .is_err()
+            {
+                break;
+            }
+        }
+    });
+
+    // ---- reader loop: decode frames into events
+    let mut read_half = read_half;
+    let result = loop {
+        match read_frame(&mut read_half, &mut in_cipher).await? {
+            Some((opcode, payload)) => {
+                let event = decode_event(opcode, &payload);
+                if let Some(event) = event {
+                    let closing = matches!(event, SessionEvent::Disconnected(_));
+                    if events.send(event).is_err() || closing {
+                        break Ok(());
+                    }
+                }
+            }
+            None => {
+                // server closed the stream
+                let _ = events.send(SessionEvent::Disconnected("server closed".into()));
+                break Ok(());
+            }
+        }
+    };
+    writer.abort();
+    result
+}
+
+/// Decodes one ISAAC-framed packet: `[opcode][size][payload]` (size 0 means
+/// a u16 size follows).
+async fn read_frame(
+    stream: &mut tokio::net::tcp::OwnedReadHalf,
+    in_cipher: &mut IsaacCipher,
+) -> Result<Option<(u8, Vec<u8>)>, SessionError> {
+    let mut header = [0u8; 2];
+    match stream.read_exact(&mut header).await {
+        Ok(_) => {}
+        Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+        Err(err) => return Err(err.into()),
+    }
+    let opcode = in_cipher.decode_opcode(header[0]);
+    let mut size = header[1] as usize;
+    if size == 0 {
+        let mut sz = [0u8; 2];
+        match stream.read_exact(&mut sz).await {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
+            Err(err) => return Err(err.into()),
+        }
+        size = u16::from_be_bytes(sz) as usize;
+    }
+    let mut payload = vec![0u8; size];
+    if size > 0 {
+        stream.read_exact(&mut payload).await?;
+    }
+    Ok(Some((opcode, payload)))
+}
+
+/// Encodes one ISAAC-framed packet (client → server).
+async fn send_frame<W>(
+    stream: &mut W,
+    out_cipher: &mut IsaacCipher,
+    frame: &[u8],
+) -> std::io::Result<()>
+where
+    W: tokio::io::AsyncWrite + Unpin,
+{
+    let opcode = frame[0];
+    let payload = &frame[1..];
+    let mut wire = vec![out_cipher.encode_opcode(opcode)];
+    if payload.len() >= 160 {
+        wire.push(0);
+        wire.extend_from_slice(&(payload.len() as u16).to_be_bytes());
+    } else {
+        wire.push(payload.len() as u8);
+    }
+    wire.extend_from_slice(payload);
+    stream.write_all(&wire).await
+}
+
+/// Maps a wire frame to a UI event (None = ignored opcode).
+fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
+    match opcode {
+        packets::OPCODE_MESSAGE => {
+            let mut r = PacketReader::new(payload);
+            r.read_jagstr10().ok().map(SessionEvent::Message)
+        }
+        packets::OPCODE_RUN_ENERGY => payload.first().map(|&e| SessionEvent::RunEnergy(e)),
+        packets::OPCODE_SKILLS => {
+            let mut r = PacketReader::new(payload);
+            let skill = r.read_u8().ok()?;
+            let level = r.read_u8().ok()?;
+            let xp = r.read_i32().ok()?;
+            Some(SessionEvent::Skill { skill, level, xp })
+        }
+        packets::OPCODE_REGION => {
+            let mut r = PacketReader::new(payload);
+            Some(SessionEvent::Region {
+                x: r.read_u16().ok()?,
+                y: r.read_u16().ok()?,
+                plane: r.read_u8().ok()?,
+            })
+        }
+        packets::OPCODE_PLAYER_POS => {
+            let mut r = PacketReader::new(payload);
+            Some(SessionEvent::PlayerPos {
+                x: r.read_u16().ok()?,
+                y: r.read_u16().ok()?,
+                plane: r.read_u8().ok()?,
+            })
+        }
+        packets::OPCODE_NPC_LIST => packets::decode_npc_list(payload)
+            .ok()
+            .map(SessionEvent::NpcList),
+        packets::OPCODE_NPC_UPDATE => packets::decode_npc_update(payload)
+            .ok()
+            .map(SessionEvent::NpcUpdate),
+        packets::OPCODE_NPC_REMOVE => packets::decode_npc_remove(payload)
+            .ok()
+            .map(SessionEvent::NpcRemove),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rs2009_protocol::packets::NpcView;
+
+    #[test]
+    fn event_decoding_of_all_frame_kinds() {
+        let frame = packets::encode_message("hi there");
+        let msg = decode_event(packets::OPCODE_MESSAGE, &frame[1..]).unwrap();
+        assert_eq!(msg, SessionEvent::Message("hi there".into()));
+
+        let energy = decode_event(packets::OPCODE_RUN_ENERGY, &[77]).unwrap();
+        assert_eq!(energy, SessionEvent::RunEnergy(77));
+
+        let skill = decode_event(
+            packets::OPCODE_SKILLS,
+            &packets::encode_skill_update(0, 9, 1234)[1..],
+        )
+        .unwrap();
+        assert_eq!(
+            skill,
+            SessionEvent::Skill {
+                skill: 0,
+                level: 9,
+                xp: 1234
+            }
+        );
+
+        let region = decode_event(
+            packets::OPCODE_REGION,
+            &packets::encode_region(3222, 3218, 0)[1..],
+        )
+        .unwrap();
+        assert_eq!(
+            region,
+            SessionEvent::Region {
+                x: 3222,
+                y: 3218,
+                plane: 0
+            }
+        );
+
+        let npcs = vec![NpcView {
+            index: 1,
+            npc_id: 1,
+            x: 3218,
+            y: 3242,
+            plane: 0,
+            hp_pct: 100,
+        }];
+        let list = decode_event(
+            packets::OPCODE_NPC_LIST,
+            &packets::encode_npc_list(&npcs)[1..],
+        )
+        .unwrap();
+        assert_eq!(list, SessionEvent::NpcList(npcs));
+    }
+
+    #[test]
+    fn unknown_opcode_is_ignored() {
+        assert!(decode_event(200, &[1, 2, 3]).is_none());
+    }
+}

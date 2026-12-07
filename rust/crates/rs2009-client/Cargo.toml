@@ -6,13 +6,16 @@ license.workspace = true
 
 [dependencies]
 clap.workspace = true
-rs2009-config.workspace = true
 rs2009-protocol.workspace = true
 thiserror.workspace = true
+fontdue.workspace = true
+softbuffer.workspace = true
+winit.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+rs2009-config.workspace = true
 rs2009-db.workspace = true
 rs2009-server.workspace = true

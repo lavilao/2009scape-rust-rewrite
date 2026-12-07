@@ -16,6 +16,32 @@ pub const OPCODE_RUN_ENERGY: u8 = 99;
 /// Server → client: system update countdown.
 pub const OPCODE_SYSTEM_UPDATE: u8 = 8;
 
+// --- Rust-native session protocol extension ---------------------------------
+//
+// The original singleplayer edition drove `client.jar` (Java) over this wire;
+// the native Rust client replaces it, and since both ends are now ours the
+// gameplay opcodes below extend the documented 508-family set with fresh,
+// non-colliding numbers. Each one is small, explicit and round-trip tested.
+
+/// Client → server: walk to a tile. Payload `[x u16][y u16][run u8]`.
+pub const OPCODE_WALK: u8 = 57;
+/// Client → server: public chat. Payload `[jagstr10]`.
+pub const OPCODE_CHAT: u8 = 60;
+/// Client → server: attack an NPC by its world index. Payload `[index u16]`.
+pub const OPCODE_ATTACK_NPC: u8 = 41;
+/// Server → client: initial region + player position.
+pub const OPCODE_REGION: u8 = 71;
+/// Server → client: player moved. Payload `[x u16][y u16][plane u8]`.
+pub const OPCODE_PLAYER_POS: u8 = 72;
+/// Server → client: full NPC snapshot. Payload `[count u16]` then per NPC
+/// `[index u16][npc_id u16][x u16][y u16][plane u8][hp u8][max_hp u8]`
+/// (hp scaled to 0..100).
+pub const OPCODE_NPC_LIST: u8 = 73;
+/// Server → client: one NPC moved/changed. Same per-NPC layout.
+pub const OPCODE_NPC_UPDATE: u8 = 74;
+/// Server → client: one NPC despawned. Payload `[index u16]`.
+pub const OPCODE_NPC_REMOVE: u8 = 75;
+
 /// Skill id constants for [`encode_skill_update`].
 pub mod skill_id {
     pub const ATTACK: usize = 0;
@@ -87,6 +113,163 @@ pub fn encode_system_update(seconds: u16) -> Vec<u8> {
     w.into_bytes()
 }
 
+/// Builds the walk frame: `[opcode][x u16][y u16][run u8]`.
+pub fn encode_walk(x: u16, y: u16, run: bool) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_WALK);
+    w.write_u16(x);
+    w.write_u16(y);
+    w.write_u8(u8::from(run));
+    w.into_bytes()
+}
+
+/// Decodes a walk payload (`[x u16][y u16][run u8]`).
+pub fn decode_walk(payload: &[u8]) -> Result<(u16, u16, bool), &'static str> {
+    if payload.len() != 5 {
+        return Err("walk payload must be 5 bytes");
+    }
+    let mut r = super::buffer::PacketReader::new(payload);
+    let x = r.read_u16().map_err(|_| "x")?;
+    let y = r.read_u16().map_err(|_| "y")?;
+    let run = r.read_u8().map_err(|_| "run")? != 0;
+    Ok((x, y, run))
+}
+
+/// Builds the chat frame: `[opcode][jagstr10]`.
+pub fn encode_chat(text: &str) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_CHAT);
+    w.write_jagstr10(text);
+    w.into_bytes()
+}
+
+/// Decodes a chat payload (jagstr10).
+pub fn decode_chat(payload: &[u8]) -> Result<String, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    r.read_jagstr10().map_err(|_| "jagstr")
+}
+
+/// Builds the attack-NPC frame: `[opcode][index u16]`.
+pub fn encode_attack_npc(index: u16) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_ATTACK_NPC);
+    w.write_u16(index);
+    w.into_bytes()
+}
+
+/// Decodes an attack-NPC payload.
+pub fn decode_attack_npc(payload: &[u8]) -> Result<u16, &'static str> {
+    if payload.len() != 2 {
+        return Err("attack payload must be 2 bytes");
+    }
+    Ok(u16::from_be_bytes([payload[0], payload[1]]))
+}
+
+/// Builds the region frame: `[opcode][x u16][y u16][plane u8]`.
+pub fn encode_region(x: u16, y: u16, plane: u8) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_REGION);
+    w.write_u16(x);
+    w.write_u16(y);
+    w.write_u8(plane);
+    w.into_bytes()
+}
+
+/// Builds the player-position frame: `[opcode][x u16][y u16][plane u8]`.
+pub fn encode_player_pos(x: u16, y: u16, plane: u8) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_PLAYER_POS);
+    w.write_u16(x);
+    w.write_u16(y);
+    w.write_u8(plane);
+    w.into_bytes()
+}
+
+/// One NPC as seen on the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NpcView {
+    pub index: u16,
+    pub npc_id: u16,
+    pub x: u16,
+    pub y: u16,
+    pub plane: u8,
+    /// HP scaled to 0..100 (rounded up, min 1 while alive).
+    pub hp_pct: u8,
+}
+
+fn encode_npc_into(w: &mut super::buffer::PacketWriter, npc: &NpcView) {
+    w.write_u16(npc.index);
+    w.write_u16(npc.npc_id);
+    w.write_u16(npc.x);
+    w.write_u16(npc.y);
+    w.write_u8(npc.plane);
+    w.write_u8(npc.hp_pct);
+}
+
+fn decode_npc_view(r: &mut super::buffer::PacketReader) -> Result<NpcView, &'static str> {
+    Ok(NpcView {
+        index: r.read_u16().map_err(|_| "index")?,
+        npc_id: r.read_u16().map_err(|_| "npc_id")?,
+        x: r.read_u16().map_err(|_| "x")?,
+        y: r.read_u16().map_err(|_| "y")?,
+        plane: r.read_u8().map_err(|_| "plane")?,
+        hp_pct: r.read_u8().map_err(|_| "hp")?,
+    })
+}
+
+/// Builds the NPC list frame: `[opcode][count u16]` + per NPC records.
+pub fn encode_npc_list(npcs: &[NpcView]) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_NPC_LIST);
+    w.write_u16(npcs.len() as u16);
+    for npc in npcs {
+        encode_npc_into(&mut w, npc);
+    }
+    w.into_bytes()
+}
+
+/// Decodes an NPC list payload (after the opcode byte).
+pub fn decode_npc_list(payload: &[u8]) -> Result<Vec<NpcView>, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let count = r.read_u16().map_err(|_| "count")? as usize;
+    let mut npcs = Vec::with_capacity(count);
+    for _ in 0..count {
+        npcs.push(decode_npc_view(&mut r)?);
+    }
+    Ok(npcs)
+}
+
+/// Builds the single-NPC update frame: `[opcode][index u16][npc_id u16]
+/// [x u16][y u16][plane u8][hp u8]`.
+pub fn encode_npc_update(npc: &NpcView) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_NPC_UPDATE);
+    encode_npc_into(&mut w, npc);
+    w.into_bytes()
+}
+
+/// Decodes an NPC update payload.
+pub fn decode_npc_update(payload: &[u8]) -> Result<NpcView, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    decode_npc_view(&mut r)
+}
+
+/// Builds the NPC remove frame: `[opcode][index u16]`.
+pub fn encode_npc_remove(index: u16) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_NPC_REMOVE);
+    w.write_u16(index);
+    w.into_bytes()
+}
+
+/// Decodes an NPC remove payload.
+pub fn decode_npc_remove(payload: &[u8]) -> Result<u16, &'static str> {
+    if payload.len() != 2 {
+        return Err("remove payload must be 2 bytes");
+    }
+    Ok(u16::from_be_bytes([payload[0], payload[1]]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -122,5 +305,70 @@ mod tests {
         // 24 skills in rev 530 (Summoning present)
         assert_eq!(skill_id::COUNT, 24);
         assert_eq!(skill_id::SUMMONING, 23);
+    }
+
+    #[test]
+    fn walk_round_trip() {
+        let frame = encode_walk(3222, 3218, true);
+        assert_eq!(frame[0], OPCODE_WALK);
+        let (x, y, run) = decode_walk(&frame[1..]).unwrap();
+        assert_eq!((x, y, run), (3222, 3218, true));
+        assert!(decode_walk(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn chat_round_trip() {
+        let frame = encode_chat("hello world");
+        assert_eq!(frame[0], OPCODE_CHAT);
+        assert_eq!(decode_chat(&frame[1..]).unwrap(), "hello world");
+    }
+
+    #[test]
+    fn attack_npc_round_trip() {
+        let frame = encode_attack_npc(9);
+        assert_eq!(decode_attack_npc(&frame[1..]).unwrap(), 9);
+    }
+
+    #[test]
+    fn region_and_pos_layout() {
+        let region = encode_region(3222, 3218, 0);
+        assert_eq!(region[0], OPCODE_REGION);
+        let pos = encode_player_pos(3230, 3225, 2);
+        assert_eq!(pos[0], OPCODE_PLAYER_POS);
+        assert_eq!(pos, vec![OPCODE_PLAYER_POS, 0x0C, 0x9E, 0x0C, 0x99, 2]);
+    }
+
+    #[test]
+    fn npc_list_round_trip() {
+        let npcs = vec![
+            NpcView {
+                index: 1,
+                npc_id: 1,
+                x: 3218,
+                y: 3242,
+                plane: 0,
+                hp_pct: 100,
+            },
+            NpcView {
+                index: 2,
+                npc_id: 5,
+                x: 3231,
+                y: 3206,
+                plane: 0,
+                hp_pct: 43,
+            },
+        ];
+        let list = encode_npc_list(&npcs);
+        assert_eq!(list[0], OPCODE_NPC_LIST);
+        let decoded = decode_npc_list(&list[1..]).unwrap();
+        assert_eq!(decoded, npcs);
+
+        let update = encode_npc_update(&npcs[1]);
+        assert_eq!(update[0], OPCODE_NPC_UPDATE);
+        assert_eq!(decode_npc_update(&update[1..]).unwrap(), npcs[1]);
+
+        let remove = encode_npc_remove(2);
+        assert_eq!(remove[0], OPCODE_NPC_REMOVE);
+        assert_eq!(decode_npc_remove(&remove[1..]).unwrap(), 2);
     }
 }

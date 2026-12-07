@@ -113,6 +113,16 @@ pub async fn run_with_listeners(
     let world = WorldState::new(props.clone(), db);
     let world: WorldStateHandle = Arc::new(RwLock::new(world));
 
+    // Terrain collisions from the real cache when present (game_dir/cache).
+    {
+        let mut w = world.write().await;
+        if let Some(mut map) = movement::TerrainMap::open(&cache_dir) {
+            let npcs = w.npcs.clone();
+            map.preload_around(&npcs, world::SPAWN);
+            w.terrain = Some(map);
+        }
+    }
+
     // Register the world row (upstream `worlds` table, revision 530).
     let world_handle = Arc::clone(&world);
     let (wid, players) = {

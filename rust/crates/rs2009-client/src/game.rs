@@ -1,0 +1,552 @@
+//! Game state: local player, NPCs, chat, camera — and the software renderer
+//! that draws the world + HUD into the screen buffer.
+
+use crate::render::{pack, Font, Screen, BLACK, DARK, GOLD, GRAY, GREEN, RED, WHITE};
+use crate::world::{Camera, WorldMap};
+use rs2009_protocol::packets::{NpcView, OPCODE_SKILLS};
+use std::collections::{HashMap, VecDeque};
+
+/// Commands the UI wants the session to send.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Command {
+    Walk { x: u16, y: u16, run: bool },
+    Chat(String),
+    AttackNpc(u16),
+    Logout,
+}
+
+/// Events produced by the network session.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SessionEvent {
+    Connected,
+    LoginOk { rights: u8, message: String },
+    LoginFailed(u8),
+    Message(String),
+    RunEnergy(u8),
+    Skill { skill: u8, level: u8, xp: i32 },
+    Region { x: u16, y: u16, plane: u8 },
+    PlayerPos { x: u16, y: u16, plane: u8 },
+    NpcList(Vec<NpcView>),
+    NpcUpdate(NpcView),
+    NpcRemove(u16),
+    Disconnected(String),
+}
+
+/// Classic NPC id → display name (client-side mirror of the server table).
+pub fn npc_name(npc_id: u16) -> &'static str {
+    match npc_id {
+        0 => "Hans",
+        1 | 2 => "Man",
+        3 | 4 => "Woman",
+        5 | 6 => "Sheep",
+        7 => "Farmer",
+        8 => "Cook",
+        9 => "Guard",
+        _ => "NPC",
+    }
+}
+
+/// Attack level for the HUD label (updated by skill packets).
+#[derive(Debug, Clone)]
+pub struct LocalPlayer {
+    pub x: u16,
+    pub y: u16,
+    pub plane: u8,
+    pub attack_level: u8,
+    pub hitpoints_level: u8,
+}
+
+impl Default for LocalPlayer {
+    fn default() -> Self {
+        Self {
+            x: 3222,
+            y: 3218,
+            plane: 0,
+            attack_level: 1,
+            hitpoints_level: 10,
+        }
+    }
+}
+
+/// Everything the playing screen needs.
+pub struct GameState {
+    pub camera: Camera,
+    pub map: WorldMap,
+    pub player: LocalPlayer,
+    pub npcs: HashMap<u16, NpcView>,
+    pub chat: VecDeque<String>,
+    pub chat_input: String,
+    pub chat_open: bool,
+    pub run_energy: u8,
+    pub click_marker: Option<(u16, u16)>,
+    pub fps: u32,
+    pub world_name: String,
+    pub username: String,
+}
+
+impl GameState {
+    pub fn new(cache_dir: Option<&std::path::Path>, world_name: String, username: String) -> Self {
+        let mut camera = Camera::default();
+        camera.center_x = 3222.0;
+        camera.center_y = 3218.0;
+        Self {
+            camera,
+            map: WorldMap::open(cache_dir),
+            player: LocalPlayer::default(),
+            npcs: HashMap::new(),
+            chat: VecDeque::new(),
+            chat_input: String::new(),
+            chat_open: false,
+            run_energy: 100,
+            click_marker: None,
+            fps: 0,
+            world_name,
+            username,
+        }
+    }
+
+    /// Applies a network event to the state.
+    pub fn handle_event(&mut self, event: SessionEvent) {
+        match event {
+            SessionEvent::LoginOk { message, .. } => {
+                self.push_chat(&message);
+            }
+            SessionEvent::Message(text) => self.push_chat(&text),
+            SessionEvent::RunEnergy(e) => self.run_energy = e,
+            SessionEvent::Skill { skill, level, .. } => {
+                if skill == 0 {
+                    self.player.attack_level = level;
+                } else if skill == 3 {
+                    self.player.hitpoints_level = level;
+                }
+            }
+            SessionEvent::Region { x, y, plane } => {
+                self.player.x = x;
+                self.player.y = y;
+                self.player.plane = plane;
+                self.camera.center_x = x as f32;
+                self.camera.center_y = y as f32;
+            }
+            SessionEvent::PlayerPos { x, y, plane } => {
+                self.player.x = x;
+                self.player.y = y;
+                self.player.plane = plane;
+            }
+            SessionEvent::NpcList(npcs) => {
+                self.npcs = npcs.iter().map(|n| (n.index, *n)).collect();
+            }
+            SessionEvent::NpcUpdate(npc) => {
+                self.npcs.insert(npc.index, npc);
+            }
+            SessionEvent::NpcRemove(index) => {
+                self.npcs.remove(&index);
+            }
+            SessionEvent::LoginFailed(_)
+            | SessionEvent::Connected
+            | SessionEvent::Disconnected(_) => {}
+        }
+    }
+
+    pub fn push_chat(&mut self, line: &str) {
+        if self.chat.len() >= 10 {
+            self.chat.pop_front();
+        }
+        self.chat.push_back(line.to_string());
+    }
+
+    /// Types one character into the chat input (when open).
+    pub fn type_char(&mut self, ch: char) {
+        if self.chat_open && self.chat_input.len() < 80 {
+            self.chat_input.push(ch);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        if self.chat_open {
+            self.chat_input.pop();
+        }
+    }
+
+    /// Confirms the chat input: returns the Chat command (or None for a
+    /// local echo-only line).
+    pub fn submit_chat(&mut self) -> Option<Command> {
+        self.chat_open = false;
+        let text = std::mem::take(&mut self.chat_input);
+        if text.trim().is_empty() {
+            return None;
+        }
+        Some(Command::Chat(text))
+    }
+
+    /// Left-click: walk, or attack when an NPC was clicked.
+    pub fn click(
+        &mut self,
+        screen_w: f32,
+        screen_h: f32,
+        sx: f32,
+        sy: f32,
+        shift: bool,
+    ) -> Option<Command> {
+        if let Some(index) = self.npc_at(screen_w, screen_h, sx, sy) {
+            self.click_marker = None;
+            return Some(Command::AttackNpc(index));
+        }
+        let (tx, ty) = self.camera.screen_to_world(screen_w, screen_h, sx, sy);
+        if self.map.blocked(tx, ty, self.player.plane) {
+            self.push_chat("You can't walk there.");
+            return None;
+        }
+        self.click_marker = Some((tx, ty));
+        Some(Command::Walk {
+            x: tx,
+            y: ty,
+            run: shift,
+        })
+    }
+
+    /// NPC hit test: the closest NPC whose tile contains the point.
+    fn npc_at(&self, screen_w: f32, screen_h: f32, sx: f32, sy: f32) -> Option<u16> {
+        let mut best: Option<(u16, f32)> = None;
+        for npc in self.npcs.values() {
+            let (nx, ny) = self
+                .camera
+                .world_to_screen(screen_w, screen_h, npc.x, npc.y);
+            let dist_sq = (nx - sx) * (nx - sx) + (ny - sy) * (ny - sy);
+            if dist_sq <= (self.camera.zoom * 0.7).powi(2) {
+                if best.map(|(_, d)| dist_sq < d).unwrap_or(true) {
+                    best = Some((npc.index, dist_sq));
+                }
+            }
+        }
+        best.map(|(idx, _)| idx)
+    }
+
+    // ---- rendering --------------------------------------------------------
+
+    /// Draws the full playing screen.
+    pub fn draw(&mut self, screen: &mut Screen, font: &mut Font) {
+        let (w, h) = (screen.width as f32, screen.height as f32);
+        // terrain tiles
+        let zoom = self.camera.zoom;
+        let tiles_x = (w / zoom).ceil() as i32 + 2;
+        let tiles_y = (h / zoom).ceil() as i32 + 2;
+        let (center_tx, center_ty) = (
+            self.camera.center_x.floor() as i32,
+            self.camera.center_y.floor() as i32,
+        );
+        for dy in -tiles_y / 2 - 1..=tiles_y / 2 + 1 {
+            for dx in -tiles_x / 2 - 1..=tiles_x / 2 + 1 {
+                let tx = center_tx + dx;
+                let ty = center_ty + dy;
+                if !(0..=30000).contains(&tx) || !(0..=30000).contains(&ty) {
+                    continue;
+                }
+                let (sx, sy) = self.camera.world_to_screen(
+                    w,
+                    h,
+                    tx.clamp(0, u16::MAX as i32) as u16,
+                    ty.clamp(0, u16::MAX as i32) as u16,
+                );
+                let (r, g, b) = self.map.tile_color(tx as u16, ty as u16, self.player.plane);
+                let (x0, y0) = (sx - zoom / 2.0, sy - zoom / 2.0);
+                screen.fill_rect(
+                    x0.floor() as i32,
+                    y0.floor() as i32,
+                    zoom.ceil() as i32 + 1,
+                    zoom.ceil() as i32 + 1,
+                    pack(r, g, b),
+                );
+                if zoom >= 18.0 {
+                    screen.px(
+                        x0.floor() as i32,
+                        y0.floor() as i32,
+                        blend_rect_alpha(0.25, r, g, b),
+                    );
+                }
+            }
+        }
+
+        // click marker
+        if let Some((mx, my)) = self.click_marker {
+            let (sx, sy) = self.camera.world_to_screen(w, h, mx, my);
+            screen.line(
+                (sx - 6.0) as i32,
+                (sy - 6.0) as i32,
+                (sx + 6.0) as i32,
+                (sy + 6.0) as i32,
+                GOLD,
+            );
+            screen.line(
+                (sx - 6.0) as i32,
+                (sy + 6.0) as i32,
+                (sx + 6.0) as i32,
+                (sy - 6.0) as i32,
+                GOLD,
+            );
+        }
+
+        // NPCs: red dot + hp bar + label
+        for npc in self.npcs.values() {
+            if npc.plane != self.player.plane {
+                continue;
+            }
+            let (sx, sy) = self.camera.world_to_screen(w, h, npc.x, npc.y);
+            let rad = (zoom * 0.3).max(3.0) as i32;
+            screen.fill_rect(sx as i32 - rad, sy as i32 - rad, rad * 2, rad * 2, RED);
+            screen.rect_outline(sx as i32 - rad, sy as i32 - rad, rad * 2, rad * 2, BLACK);
+            if npc.hp_pct < 100 {
+                let bar_w = rad * 2;
+                screen.fill_rect(sx as i32 - rad, sy as i32 - rad - 6, bar_w, 4, DARK);
+                screen.fill_rect(
+                    sx as i32 - rad,
+                    sy as i32 - rad - 6,
+                    ((bar_w as f32 * npc.hp_pct as f32 / 100.0) as i32).max(0),
+                    4,
+                    GREEN,
+                );
+            }
+            if zoom >= 14.0 {
+                let label = npc_name(npc.npc_id);
+                let tw = font.width(11, label);
+                font.draw(
+                    screen,
+                    sx as i32 - tw / 2,
+                    sy as i32 - rad - 22,
+                    11,
+                    WHITE,
+                    false,
+                    label,
+                );
+            }
+        }
+
+        // local player: gold dot with outline + name
+        let (px, py) = self
+            .camera
+            .world_to_screen(w, h, self.player.x, self.player.y);
+        let rad = (zoom * 0.32).max(4.0) as i32;
+        screen.fill_rect(px as i32 - rad, py as i32 - rad, rad * 2, rad * 2, GOLD);
+        screen.rect_outline(
+            px as i32 - rad - 1,
+            py as i32 - rad - 1,
+            rad * 2 + 2,
+            rad * 2 + 2,
+            WHITE,
+        );
+        let uname = self.username.as_str();
+        let tw = font.width(11, uname);
+        font.draw(
+            screen,
+            px as i32 - tw / 2,
+            py as i32 - rad - 20,
+            11,
+            GOLD,
+            true,
+            uname,
+        );
+
+        self.draw_hud(screen, font);
+    }
+
+    fn draw_hud(&mut self, screen: &mut Screen, font: &mut Font) {
+        let w = screen.width as i32;
+        let h = screen.height as i32;
+
+        // top status bar
+        let status = format!(
+            "2009Scape ({} FPS) | at {}, {} p{} | energy {} | atk {} | HP {}",
+            self.fps,
+            self.player.x,
+            self.player.y,
+            self.player.plane,
+            self.run_energy,
+            self.player.attack_level,
+            self.player.hitpoints_level,
+        );
+        screen.blend_rect(4, 4, w - 8, 20, BLACK, 200);
+        font.draw(screen, 10, 7, 13, WHITE, false, &status);
+
+        // chat history box
+        let chat_h = 22 * 8 + 6;
+        screen.blend_rect(4, h - chat_h - 24, w - 8, chat_h, BLACK, 170);
+        let mut y = h - chat_h - 20;
+        for line in self.chat.iter().rev().take(8).rev() {
+            font.draw(screen, 10, y, 14, WHITE, false, line);
+            y += 22;
+        }
+
+        // chat input line
+        let prompt = if self.chat_open {
+            format!("> {}_", self.chat_input)
+        } else {
+            "> [Enter] chat | :: commands | click walk | shift+click run".to_string()
+        };
+        screen.blend_rect(4, h - 22, w - 8, 20, DARK, 220);
+        font.draw(
+            screen,
+            10,
+            h - 19,
+            14,
+            if self.chat_open { GOLD } else { GRAY },
+            false,
+            &prompt,
+        );
+    }
+}
+
+/// Darkened tile edge color for the subtle grid.
+fn blend_rect_alpha(alpha: f32, r: u8, g: u8, b: u8) -> u32 {
+    let f = 1.0 - alpha;
+    pack(
+        (r as f32 * f) as u8,
+        (g as f32 * f) as u8,
+        (b as f32 * f) as u8,
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::render::Screen;
+
+    fn state() -> GameState {
+        GameState::new(None, "Test".into(), "tester".into())
+    }
+
+    #[test]
+    fn events_update_state() {
+        let mut s = state();
+        s.handle_event(SessionEvent::Region {
+            x: 3230,
+            y: 3225,
+            plane: 0,
+        });
+        assert_eq!((s.player.x, s.player.y), (3230, 3225));
+        assert_eq!(s.camera.center_x as u16, 3230);
+        s.handle_event(SessionEvent::PlayerPos {
+            x: 3231,
+            y: 3226,
+            plane: 0,
+        });
+        assert_eq!(s.player.x, 3231);
+        s.handle_event(SessionEvent::Skill {
+            skill: 0,
+            level: 5,
+            xp: 100,
+        });
+        assert_eq!(s.player.attack_level, 5);
+        s.handle_event(SessionEvent::RunEnergy(42));
+        assert_eq!(s.run_energy, 42);
+        s.handle_event(SessionEvent::Message("hello".into()));
+        assert_eq!(s.chat.back().unwrap(), "hello");
+    }
+
+    #[test]
+    fn npc_events_update_list() {
+        let mut s = state();
+        let npc = NpcView {
+            index: 1,
+            npc_id: 1,
+            x: 3223,
+            y: 3219,
+            plane: 0,
+            hp_pct: 100,
+        };
+        s.handle_event(SessionEvent::NpcList(vec![npc]));
+        assert!(s.npcs.contains_key(&1));
+        let mut hurt = npc;
+        hurt.hp_pct = 40;
+        s.handle_event(SessionEvent::NpcUpdate(hurt));
+        assert_eq!(s.npcs[&1].hp_pct, 40);
+        s.handle_event(SessionEvent::NpcRemove(1));
+        assert!(!s.npcs.contains_key(&1));
+    }
+
+    #[test]
+    fn chat_input_flow() {
+        let mut s = state();
+        s.chat_open = true;
+        s.type_char('h');
+        s.type_char('i');
+        s.type_char('!');
+        s.backspace();
+        assert_eq!(s.chat_input, "hi");
+        let cmd = s.submit_chat().unwrap();
+        assert_eq!(cmd, Command::Chat("hi".into()));
+        assert!(s.chat_input.is_empty());
+        assert!(!s.chat_open);
+        assert!(s.submit_chat().is_none(), "empty input sends nothing");
+    }
+
+    #[test]
+    fn click_walks_to_tile() {
+        let mut s = state();
+        // camera centered on the player: clicking bottom-right of center
+        let cmd = s
+            .click(640.0, 480.0, 320.0 + 40.0, 240.0 + 20.0, false)
+            .unwrap();
+        match cmd {
+            Command::Walk { x, y, run } => {
+                assert!(!run);
+                assert_eq!((x, y), (3222 + 1, 3218 + 0));
+            }
+            other => panic!("expected walk, got {other:?}"),
+        }
+        assert_eq!(s.click_marker, Some((3223, 3218)));
+    }
+
+    #[test]
+    fn click_on_npc_attacks() {
+        let mut s = state();
+        s.npcs.insert(
+            7,
+            NpcView {
+                index: 7,
+                npc_id: 1,
+                x: 3223,
+                y: 3218,
+                plane: 0,
+                hp_pct: 100,
+            },
+        );
+        let (nx, ny) = s.camera.world_to_screen(640.0, 480.0, 3223, 3218);
+        let cmd = s.click(640.0, 480.0, nx, ny, false).unwrap();
+        assert_eq!(cmd, Command::AttackNpc(7));
+    }
+
+    #[test]
+    fn draw_produces_varied_pixels() {
+        let mut s = state();
+        s.npcs.insert(
+            7,
+            NpcView {
+                index: 7,
+                npc_id: 1,
+                x: 3223,
+                y: 3218,
+                plane: 0,
+                hp_pct: 60,
+            },
+        );
+        s.push_chat("Welcome to 2009Scape!");
+        let mut screen = Screen::new(640, 480);
+        let mut font = Font::embedded();
+        s.draw(&mut screen, &mut font);
+        // world + HUD drawn: not one flat color
+        assert!(screen.differs_from(screen.buf[0], 0.02));
+        // HUD band at the top must be dark
+        let hud_px = screen.buf[4 * 640 + 4];
+        let (hr, _, _) = ((hud_px >> 16) & 0xFF, (hud_px >> 8) & 0xFF, hud_px & 0xFF);
+        assert!(hr < 60, "hud should be dark, got r={hr}");
+    }
+
+    #[test]
+    fn chat_history_caps_at_ten() {
+        let mut s = state();
+        for i in 0..15 {
+            s.push_chat(&format!("line {i}"));
+        }
+        assert_eq!(s.chat.len(), 10);
+        assert_eq!(s.chat.front().unwrap(), "line 5");
+    }
+}

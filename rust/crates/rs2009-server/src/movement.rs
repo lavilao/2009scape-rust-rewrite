@@ -40,6 +40,87 @@ impl TileMap for OpenWorldMap {
     }
 }
 
+/// Collision from real 530 terrain (`mX_Y` chunks decoded from the cache).
+///
+/// Terrain flags cover water, cliffs and bridges; wall objects (the XTEA
+/// encrypted `l` files) are tracked by issue #34. Chunks load lazily per
+/// 64x64 map square; absent chunks behave as open terrain.
+pub struct TerrainMap {
+    cache: rs2009_protocol::cache::DiskCache,
+    chunks: std::collections::HashMap<(i32, i32), Option<rs2009_protocol::cache::TerrainChunk>>,
+}
+
+impl TerrainMap {
+    pub fn open(dir: &std::path::Path) -> Option<Self> {
+        let cache = rs2009_protocol::cache::DiskCache::open_optional(dir)?;
+        tracing::info!(dir = %dir.display(), "terrain collisions enabled from cache");
+        Some(Self {
+            cache,
+            chunks: std::collections::HashMap::new(),
+        })
+    }
+
+    /// Loads a 64x64 chunk on demand (missing chunks become open terrain).
+    pub fn ensure_chunk(&mut self, chunk_x: i32, chunk_y: i32) {
+        if self.chunks.contains_key(&(chunk_x, chunk_y)) {
+            return;
+        }
+        let chunk = match self.cache.terrain_chunk(chunk_x, chunk_y) {
+            Ok(chunk) => chunk,
+            Err(err) => {
+                tracing::warn!(error = %err, chunk_x, chunk_y, "terrain chunk failed");
+                None
+            }
+        };
+        self.chunks.insert((chunk_x, chunk_y), chunk);
+    }
+
+    fn chunk_flags(&self, x: u16, y: u16, plane: u8) -> TileFlags {
+        let chunk_x = (x / 64) as i32;
+        let chunk_y = (y / 64) as i32;
+        let Some(Some(chunk)) = self.chunks.get(&(chunk_x, chunk_y)) else {
+            return TileFlags::default();
+        };
+        let lx = (x % 64) as usize;
+        let ly = (y % 64) as usize;
+        let effective = chunk.collision_plane(lx, ly, plane);
+        let tile = &chunk.tiles[effective as usize][lx][ly];
+        if tile.blocked() {
+            TileFlags {
+                blocked: true,
+                ..Default::default()
+            }
+        } else {
+            TileFlags::default()
+        }
+    }
+
+    /// Warm-up: loads the chunks under the spawn area and the NPC spawns so
+    /// early movement is collision-checked immediately.
+    pub fn preload_around(
+        &mut self,
+        npcs: &[crate::world::LiveNpc],
+        spawn: rs2009_db::saves::Position,
+    ) {
+        let cx = (spawn.x / 64) as i32;
+        let cy = (spawn.y / 64) as i32;
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                self.ensure_chunk(cx + dx, cy + dy);
+            }
+        }
+        for npc in npcs {
+            self.ensure_chunk((npc.position.x / 64) as i32, (npc.position.y / 64) as i32);
+        }
+    }
+}
+
+impl TileMap for TerrainMap {
+    fn flags(&self, x: u16, y: u16, plane: u8) -> TileFlags {
+        self.chunk_flags(x, y, plane)
+    }
+}
+
 /// A queued destination (single-step queue; client sends walk/run targets).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MovementQueue {

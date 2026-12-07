@@ -1,8 +1,10 @@
 //! Player model — the live in-memory counterpart of `rs2009_db::PlayerSave`.
 
 use crate::skills::SkillSet;
+use crate::world::chebyshev;
 use rs2009_db::accounts::{IronManMode, Rights};
 use rs2009_db::saves::{Appearance, ItemStack, PlayerSave, Position};
+use rs2009_protocol::packets::skill_id;
 
 /// A logged-in player.
 #[derive(Debug, Clone)]
@@ -21,6 +23,20 @@ pub struct Player {
     pub run_energy: u8,
     /// True once the session handshake has completed (used by net).
     pub online_since_tick: u64,
+    /// Walk destination chosen by the player (click-to-walk).
+    pub walk_target: Option<Position>,
+    /// Whether the current walk uses the run speed.
+    pub running: bool,
+    /// Current hitpoints (regenerates; max from the Hitpoints level).
+    pub current_hp: i32,
+    /// NPC world index being meleed.
+    pub combat_target: Option<u16>,
+    /// Ticks until the next player swing (4-tick attack speed).
+    pub combat_cooldown: u8,
+    /// Ticks until the NPC retaliates again.
+    pub npc_hit_cooldown: u8,
+    /// Last energy value pushed to the client (255 = never sent).
+    pub last_sent_energy: u8,
 }
 
 impl Player {
@@ -34,7 +50,7 @@ impl Player {
         tick: u64,
     ) -> Self {
         let xp = save.xp.map(|x| x.max(0) as u32);
-        Self {
+        let mut player = Self {
             uid,
             username: username.to_string(),
             rights,
@@ -47,7 +63,16 @@ impl Player {
             bank: save.bank.clone(),
             run_energy: save.run_energy,
             online_since_tick: tick,
-        }
+            walk_target: None,
+            running: false,
+            current_hp: 0,
+            combat_target: None,
+            combat_cooldown: 0,
+            npc_hit_cooldown: 0,
+            last_sent_energy: 255,
+        };
+        player.current_hp = player.max_hp();
+        player
     }
 
     /// Serializes back to a save (for persistence on logout/shutdown).
@@ -83,6 +108,27 @@ impl Player {
         if tick % 30 == 0 && self.run_energy < 100 {
             self.run_energy += 1;
         }
+    }
+
+    /// Max hitpoints from the Hitpoints level.
+    pub fn max_hp(&self) -> i32 {
+        self.skills.levels()[skill_id::HITPOINTS] as i32
+    }
+
+    /// One greedy step toward `target` (combat chase). Returns the new
+    /// position when a step was possible.
+    pub fn chase_step(&self, target: &Position) -> Option<Position> {
+        let dx = (target.x as i32 - self.position.x as i32).clamp(-1, 1);
+        let dy = (target.y as i32 - self.position.y as i32).clamp(-1, 1);
+        if dx == 0 && dy == 0 {
+            return None;
+        }
+        let _ = chebyshev(&self.position, target);
+        Some(Position {
+            x: (self.position.x as i32 + dx) as u16,
+            y: (self.position.y as i32 + dy) as u16,
+            plane: self.position.plane,
+        })
     }
 }
 

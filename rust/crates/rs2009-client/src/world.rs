@@ -1,0 +1,239 @@
+//! World view: camera projection + terrain colors from the real 530 cache
+//! (with a deterministic procedural fallback when the cache is absent).
+
+use rs2009_protocol::cache::{terrain_palette_color, DiskCache, TerrainChunk};
+use std::collections::HashMap;
+use std::path::Path;
+
+/// Top-down camera. `zoom` = pixels per tile.
+#[derive(Debug, Clone, Copy)]
+pub struct Camera {
+    /// Center of the view in world tiles.
+    pub center_x: f32,
+    pub center_y: f32,
+    pub zoom: f32,
+}
+
+impl Default for Camera {
+    fn default() -> Self {
+        Self {
+            center_x: 3222.0,
+            center_y: 3218.0,
+            zoom: 22.0,
+        }
+    }
+}
+
+impl Camera {
+    /// Projects a world tile coordinate (its center) to screen pixels.
+    pub fn world_to_screen(
+        &self,
+        screen_w: f32,
+        screen_h: f32,
+        tile_x: u16,
+        tile_y: u16,
+    ) -> (f32, f32) {
+        let sx = screen_w / 2.0 + (tile_x as f32 + 0.5 - (self.center_x + 0.5)) * self.zoom;
+        let sy = screen_h / 2.0 + (tile_y as f32 + 0.5 - (self.center_y + 0.5)) * self.zoom;
+        (sx, sy)
+    }
+
+    /// Inverse projection: screen pixels to the tile under them.
+    pub fn screen_to_world(&self, screen_w: f32, screen_h: f32, sx: f32, sy: f32) -> (u16, u16) {
+        let tx = self.center_x + (sx - screen_w / 2.0) / self.zoom;
+        let ty = self.center_y + (sy - screen_h / 2.0) / self.zoom;
+        (
+            tx.floor().clamp(0.0, 30000.0) as u16,
+            ty.floor().clamp(0.0, 30000.0) as u16,
+        )
+    }
+
+    /// Pans the camera by screen-pixel deltas.
+    pub fn pan(&mut self, dx: f32, dy: f32) {
+        self.center_x -= dx / self.zoom;
+        self.center_y -= dy / self.zoom;
+        self.clamp_to_world();
+    }
+
+    pub fn zoom_by(&mut self, factor: f32) {
+        self.zoom = (self.zoom * factor).clamp(6.0, 64.0);
+    }
+
+    pub fn clamp_to_world(&mut self) {
+        self.center_x = self.center_x.clamp(2000.0, 4400.0);
+        self.center_y = self.center_y.clamp(2000.0, 11000.0);
+    }
+}
+
+/// Terrain source: real cache chunks (on demand) or procedural fallback.
+pub struct WorldMap {
+    cache: Option<DiskCache>,
+    chunks: HashMap<(i32, i32), Option<TerrainChunk>>,
+}
+
+impl Default for WorldMap {
+    fn default() -> Self {
+        Self {
+            cache: None,
+            chunks: HashMap::new(),
+        }
+    }
+}
+
+/// Deterministic fallback ground color (stable pseudo-noise so the world
+/// looks the same every session). Water band east of Lumbridge keeps the
+/// spawn peninsula readable.
+pub fn fallback_color(x: u16, y: u16) -> (u8, u8, u8) {
+    let h = x.wrapping_mul(0x9E37) ^ y.wrapping_mul(0x7F4A);
+    if (3200..=3260).contains(&x) && (3200..=3260).contains(&y) {
+        // spawn area: grass with a few darker patches
+        let shade = (h % 5) as u8;
+        match h % 11 {
+            0 => (74, 96 + shade, 52),
+            1 | 2 => (82, 104 + shade, 58),
+            _ => (88, 110 + shade, 62),
+        }
+    } else {
+        // outside: muted heath
+        match h % 7 {
+            0 => (70, 86 + (h % 3) as u8, 50),
+            _ => (78, 92 + (h % 4) as u8, 56),
+        }
+    }
+}
+
+impl WorldMap {
+    /// Opens the world map from a cache directory when present.
+    pub fn open(cache_dir: Option<&Path>) -> Self {
+        let cache = cache_dir.and_then(|dir| DiskCache::open_optional(dir));
+        if cache.is_some() {
+            tracing::info!("world rendering from the real 530 cache");
+        } else {
+            tracing::info!("no cache found; using the procedural fallback world");
+        }
+        Self {
+            cache,
+            chunks: HashMap::new(),
+        }
+    }
+
+    pub fn has_cache(&self) -> bool {
+        self.cache.is_some()
+    }
+
+    fn chunk(&mut self, chunk_x: i32, chunk_y: i32) -> Option<&TerrainChunk> {
+        if !self.chunks.contains_key(&(chunk_x, chunk_y)) {
+            let chunk = self.cache.as_ref().and_then(|cache| {
+                cache
+                    .terrain_chunk(chunk_x, chunk_y)
+                    .map_err(|err| {
+                        tracing::warn!(error = %err, chunk_x, chunk_y, "terrain chunk failed");
+                        None::<TerrainChunk>
+                    })
+                    .unwrap_or(None)
+            });
+            self.chunks.insert((chunk_x, chunk_y), chunk);
+        }
+        self.chunks
+            .get(&(chunk_x, chunk_y))
+            .and_then(|c| c.as_ref())
+    }
+
+    /// Final color for one tile (terrain color shaded by its height).
+    pub fn tile_color(&mut self, x: u16, y: u16, plane: u8) -> (u8, u8, u8) {
+        let chunk_x = (x as i32) / 64;
+        let chunk_y = (y as i32) / 64;
+        if let Some(chunk) = self.chunk(chunk_x, chunk_y) {
+            let lx = (x % 64) as usize;
+            let ly = (y % 64) as usize;
+            let tile = chunk.tiles[plane as usize][lx][ly];
+            let (r, g, b) = terrain_palette_color(tile.underlay, tile.overlay);
+            // height shading: +1/3 brightness steps around the midpoint
+            let shade = 0.8 + (tile.height.min(120) as f32 / 120.0) * 0.4;
+            (
+                (r as f32 * shade).clamp(0.0, 255.0) as u8,
+                (g as f32 * shade).clamp(0.0, 255.0) as u8,
+                (b as f32 * shade).clamp(0.0, 255.0) as u8,
+            )
+        } else {
+            fallback_color(x, y)
+        }
+    }
+
+    /// Whether a tile blocks movement according to the terrain (best effort).
+    pub fn blocked(&mut self, x: u16, y: u16, plane: u8) -> bool {
+        let chunk_x = (x as i32) / 64;
+        let chunk_y = (y as i32) / 64;
+        match self.chunk(chunk_x, chunk_y) {
+            Some(chunk) => {
+                let lx = (x % 64) as usize;
+                let ly = (y % 64) as usize;
+                !chunk.is_walkable(lx, ly, plane)
+            }
+            None => false,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn projection_round_trip() {
+        let cam = Camera {
+            center_x: 3222.0,
+            center_y: 3218.0,
+            zoom: 24.0,
+        };
+        let (w, h) = (800.0, 600.0);
+        for (tx, ty) in [(3222u16, 3218u16), (3230, 3195), (3195, 3240)] {
+            let (sx, sy) = cam.world_to_screen(w, h, tx, ty);
+            let (bx, by) = cam.screen_to_world(w, h, sx + 12.0, sy + 12.0);
+            // ±1 tile tolerance (rounding to the containing tile)
+            assert!((bx as i32 - tx as i32).abs() <= 1);
+            assert!((by as i32 - ty as i32).abs() <= 1);
+        }
+    }
+
+    #[test]
+    fn screen_center_maps_to_camera_center() {
+        let cam = Camera::default();
+        let (sx, sy) = cam.world_to_screen(640.0, 480.0, 3222, 3218);
+        assert!((sx - 320.0).abs() < 0.01);
+        assert!((sy - 240.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn pan_and_zoom_clamp() {
+        let mut cam = Camera::default();
+        cam.pan(800.0, 0.0);
+        cam.pan(-1600.0, 0.0);
+        cam.zoom_by(100.0);
+        assert_eq!(cam.zoom, 64.0);
+        cam.zoom_by(0.001);
+        assert_eq!(cam.zoom, 6.0);
+        cam.center_x = 99999.0;
+        cam.clamp_to_world();
+        assert!(cam.center_x <= 4400.0);
+    }
+
+    #[test]
+    fn fallback_world_is_deterministic() {
+        let a = fallback_color(3222, 3218);
+        let b = fallback_color(3222, 3218);
+        assert_eq!(a, b);
+        // spawn area stays green-ish
+        let (r, g, bl) = a;
+        assert!(g > r && g > bl, "grass: g={g} r={r} b={bl}");
+        assert_eq!(fallback_color(0, 0), fallback_color(0, 0));
+    }
+
+    #[test]
+    fn world_map_without_cache_uses_fallback() {
+        let mut map = WorldMap::default();
+        assert!(!map.has_cache());
+        assert_eq!(map.tile_color(3222, 3218, 0), fallback_color(3222, 3218));
+        assert!(!map.blocked(3222, 3218, 0));
+    }
+}

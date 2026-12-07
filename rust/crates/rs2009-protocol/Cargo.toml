@@ -6,6 +6,8 @@ license.workspace = true
 
 [dependencies]
 thiserror.workspace = true
+bzip2.workspace = true
+flate2.workspace = true
 
 [dev-dependencies]
 hex = "0.4"

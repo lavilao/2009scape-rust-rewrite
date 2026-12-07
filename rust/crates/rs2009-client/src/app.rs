@@ -1,0 +1,555 @@
+//! The winit application: window, login screen, input routing and the
+//! frame loop that renders [`crate::game::GameState`].
+//!
+//! Window/GUI glue lives here; everything testable lives in the other
+//! modules so the crate stays testable headless.
+
+use crate::game::{Command, GameState, SessionEvent};
+use crate::render::{Font, Screen, BLACK, DARK, GOLD, GRAY, WHITE};
+use crate::session::SessionHandle;
+use std::collections::HashSet;
+use std::time::{Duration, Instant};
+use winit::application::ApplicationHandler;
+use winit::dpi::LogicalSize;
+use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
+use winit::event_loop::ActiveEventLoop;
+use winit::keyboard::{KeyCode, PhysicalKey};
+use winit::window::{Window, WindowId};
+
+/// Which screen the client shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientState {
+    Login,
+    Connecting,
+    Playing,
+}
+
+/// Login form state (username/password/status), UI-testable.
+#[derive(Debug, Clone, Default)]
+pub struct LoginState {
+    pub username: String,
+    pub password: String,
+    pub focus_password: bool,
+    pub status: String,
+}
+
+impl LoginState {
+    pub fn type_char(&mut self, ch: char) {
+        let field = if self.focus_password {
+            &mut self.password
+        } else {
+            &mut self.username
+        };
+        if field.len() < 24 {
+            field.push(ch);
+        }
+    }
+
+    pub fn backspace(&mut self) {
+        let field = if self.focus_password {
+            &mut self.password
+        } else {
+            &mut self.username
+        };
+        field.pop();
+    }
+
+    pub fn toggle_field(&mut self) {
+        self.focus_password = !self.focus_password;
+    }
+
+    /// The password shown as asterisks.
+    pub fn masked_password(&self) -> String {
+        "*".repeat(self.password.len())
+    }
+
+    pub fn ready(&self) -> bool {
+        !self.username.trim().is_empty() && !self.password.is_empty()
+    }
+}
+
+/// Frame pacing target (60 fps).
+const FRAME: Duration = Duration::from_millis(16);
+
+pub struct App {
+    pub state: ClientState,
+    pub login: LoginState,
+    pub game: Option<GameState>,
+    pub session: Option<SessionHandle>,
+    pub screen: Screen,
+    pub font: Font,
+    pub mouse: (f32, f32),
+    keys_held: HashSet<KeyCode>,
+    last_frame: Instant,
+    frame_count: u32,
+    fps_timer: Instant,
+    pub window: Option<std::sync::Arc<Window>>,
+    context: Option<softbuffer::Context<std::sync::Arc<Window>>>,
+    surface: Option<softbuffer::Surface<std::sync::Arc<Window>, std::sync::Arc<Window>>>,
+    pub host: String,
+    pub port: u16,
+    pub cache_dir: Option<std::path::PathBuf>,
+    pub world_name: String,
+}
+
+impl App {
+    pub fn new(
+        host: String,
+        port: u16,
+        username: String,
+        password: String,
+        cache_dir: Option<std::path::PathBuf>,
+        world_name: String,
+    ) -> Self {
+        Self {
+            state: ClientState::Login,
+            login: LoginState {
+                username,
+                password,
+                ..Default::default()
+            },
+            game: None,
+            session: None,
+            screen: Screen::new(1024, 768),
+            font: Font::embedded(),
+            mouse: (0.0, 0.0),
+            keys_held: HashSet::new(),
+            last_frame: Instant::now(),
+            frame_count: 0,
+            fps_timer: Instant::now(),
+            window: None,
+            context: None,
+            surface: None,
+            host,
+            port,
+            cache_dir,
+            world_name,
+        }
+    }
+
+    fn connect(&mut self, event_loop: &ActiveEventLoop) {
+        let username = self.login.username.trim().to_string();
+        let password = self.login.password.clone();
+        let handle = SessionHandle::spawn(self.host.clone(), self.port, username.clone(), password);
+        self.session = Some(handle);
+        self.login.status = "Connecting...".into();
+        self.state = ClientState::Connecting;
+        let _ = event_loop;
+    }
+
+    fn poll_session(&mut self) {
+        let Some(session) = &self.session else {
+            return;
+        };
+        for event in session.poll() {
+            match event {
+                SessionEvent::LoginOk { rights, message } => {
+                    let mut game = GameState::new(
+                        self.cache_dir.as_deref(),
+                        self.world_name.clone(),
+                        self.login.username.trim().to_string(),
+                    );
+                    if !message.is_empty() {
+                        game.push_chat(&message);
+                    }
+                    game.push_chat(&format!("Logged in with rights {rights}."));
+                    game.push_chat("Left click: walk | click NPC: attack | Enter: chat");
+                    self.game = Some(game);
+                    self.state = ClientState::Playing;
+                }
+                SessionEvent::LoginFailed(code) => {
+                    self.login.status =
+                        format!("Login rejected (code {code}). Check username/password.");
+                    self.state = ClientState::Login;
+                    self.session = None;
+                }
+                SessionEvent::Disconnected(reason) => {
+                    if self.state == ClientState::Playing {
+                        if let Some(game) = &mut self.game {
+                            game.push_chat(&format!("Disconnected: {reason}"));
+                        }
+                    } else {
+                        self.login.status = format!("Connection failed: {reason}");
+                        self.state = ClientState::Login;
+                    }
+                    self.session = None;
+                }
+                other => {
+                    if let Some(game) = &mut self.game {
+                        game.handle_event(other);
+                    }
+                }
+            }
+        }
+    }
+
+    fn pan_camera(&mut self) {
+        let Some(game) = &mut self.game else {
+            return;
+        };
+        let speed = 8.0;
+        let (mut dx, mut dy) = (0.0f32, 0.0f32);
+        if self.keys_held.contains(&KeyCode::ArrowLeft) || self.keys_held.contains(&KeyCode::KeyA) {
+            dx -= speed;
+        }
+        if self.keys_held.contains(&KeyCode::ArrowRight) || self.keys_held.contains(&KeyCode::KeyD)
+        {
+            dx += speed;
+        }
+        if self.keys_held.contains(&KeyCode::ArrowUp) || self.keys_held.contains(&KeyCode::KeyW) {
+            dy -= speed;
+        }
+        if self.keys_held.contains(&KeyCode::ArrowDown) || self.keys_held.contains(&KeyCode::KeyS) {
+            dy += speed;
+        }
+        if dx != 0.0 || dy != 0.0 {
+            game.camera.pan(dx, dy);
+        }
+    }
+
+    fn draw(&mut self) {
+        match self.state {
+            ClientState::Login | ClientState::Connecting => self.draw_login(),
+            ClientState::Playing => {
+                let session_alive = self.session.is_some();
+                if let Some(game) = self.game.as_mut() {
+                    game.fps = if self.fps_timer.elapsed().as_secs() >= 1 {
+                        let fps = self.frame_count;
+                        self.fps_timer = Instant::now();
+                        self.frame_count = 0;
+                        fps
+                    } else {
+                        game.fps
+                    };
+                    game.draw(&mut self.screen, &mut self.font);
+                    if !session_alive {
+                        self.screen.blend_rect(
+                            0,
+                            self.screen.height as i32 / 2 - 20,
+                            self.screen.width as i32,
+                            40,
+                            BLACK,
+                            180,
+                        );
+                    }
+                }
+            }
+        }
+        self.frame_count += 1;
+    }
+
+    fn draw_login(&mut self) {
+        let s = &mut self.screen;
+        let f = &mut self.font;
+        s.clear(DARK);
+
+        let cx = s.width as i32 / 2;
+        let mut y = s.height as i32 / 5;
+
+        f.draw(s, cx - 150, y, 42, GOLD, true, "2009Scape");
+        y += 56;
+        f.draw(
+            s,
+            cx - 172,
+            y,
+            16,
+            GRAY,
+            false,
+            "Rust singleplayer — no Java anywhere",
+        );
+        y += 80;
+
+        let label_w = 110;
+        let field_w = 260;
+        let x = cx - (label_w + field_w) / 2;
+        f.draw(s, x, y + 4, 15, WHITE, false, "Username:");
+        let focus_user = !self.login.focus_password;
+        s.rect_outline(
+            x + label_w,
+            y - 3,
+            field_w,
+            26,
+            if focus_user { GOLD } else { GRAY },
+        );
+        f.draw(
+            s,
+            x + label_w + 8,
+            y,
+            15,
+            WHITE,
+            false,
+            &self.login.username,
+        );
+        y += 44;
+        f.draw(s, x, y + 4, 15, WHITE, false, "Password:");
+        s.rect_outline(
+            x + label_w,
+            y - 3,
+            field_w,
+            26,
+            if self.login.focus_password {
+                GOLD
+            } else {
+                GRAY
+            },
+        );
+        f.draw(
+            s,
+            x + label_w + 8,
+            y,
+            15,
+            WHITE,
+            false,
+            &self.login.masked_password(),
+        );
+        y += 60;
+        let status_color = if self.login.status.is_empty() {
+            GRAY
+        } else {
+            WHITE
+        };
+        if !self.login.status.is_empty() {
+            f.draw(s, x, y, 13, status_color, false, &self.login.status);
+        } else {
+            f.draw(
+                s,
+                x,
+                y,
+                13,
+                GRAY,
+                false,
+                "Tab switches field, Enter connects (accounts auto-create)",
+            );
+        }
+    }
+
+    fn handle_key(&mut self, key: KeyCode, text: Option<&str>, event_loop: &ActiveEventLoop) {
+        match self.state {
+            ClientState::Login => match key {
+                KeyCode::Tab => self.login.toggle_field(),
+                KeyCode::Backspace => self.login.backspace(),
+                KeyCode::Enter | KeyCode::NumpadEnter => {
+                    if self.login.ready() && self.session.is_none() {
+                        self.connect(event_loop);
+                    }
+                }
+                _ => {
+                    if let Some(text) = text {
+                        for ch in text.chars() {
+                            if !ch.is_control() {
+                                self.login.type_char(ch);
+                            }
+                        }
+                    }
+                }
+            },
+            ClientState::Connecting => {}
+            ClientState::Playing => {
+                let game = self.game.as_mut().expect("playing state has a game");
+                match key {
+                    KeyCode::Backspace => game.backspace(),
+                    KeyCode::Enter | KeyCode::NumpadEnter => {
+                        if game.chat_open {
+                            if let Some(cmd) = game.submit_chat() {
+                                if let Command::Chat(text) = &cmd {
+                                    game.push_chat(&format!("You: {text}"));
+                                }
+                                self.session.as_ref().map(|s| s.send(cmd));
+                            }
+                        } else {
+                            game.chat_open = true;
+                        }
+                    }
+                    KeyCode::Escape => {
+                        if game.chat_open {
+                            game.chat_open = false;
+                            game.chat_input.clear();
+                        }
+                    }
+                    _ => {
+                        if game.chat_open {
+                            if let Some(text) = text {
+                                for ch in text.chars() {
+                                    if !ch.is_control() {
+                                        game.type_char(ch);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl ApplicationHandler for App {
+    fn resumed(&mut self, event_loop: &ActiveEventLoop) {
+        if self.window.is_some() {
+            return;
+        }
+        let attrs = Window::default_attributes()
+            .with_title("2009Scape — Rust singleplayer")
+            .with_inner_size(LogicalSize::new(1024.0, 768.0))
+            .with_resizable(true);
+        let window = std::sync::Arc::new(event_loop.create_window(attrs).expect("create window"));
+        let context = softbuffer::Context::new(window.clone()).expect("softbuffer context");
+        let mut surface =
+            softbuffer::Surface::new(&context, window.clone()).expect("softbuffer surface");
+        let size = window.inner_size();
+        surface
+            .resize(
+                std::num::NonZeroU32::new(size.width).expect("w>0"),
+                std::num::NonZeroU32::new(size.height).expect("h>0"),
+            )
+            .expect("resize surface");
+        self.screen
+            .resize(size.width as usize, size.height as usize);
+        self.window = Some(window);
+        self.context = Some(context);
+        self.surface = Some(surface);
+    }
+
+    fn window_event(
+        &mut self,
+        event_loop: &ActiveEventLoop,
+        _window_id: WindowId,
+        event: WindowEvent,
+    ) {
+        match event {
+            WindowEvent::CloseRequested => event_loop.exit(),
+            WindowEvent::Resized(size) => {
+                if size.width > 0 && size.height > 0 {
+                    self.screen
+                        .resize(size.width as usize, size.height as usize);
+                    if let Some(surface) = &mut self.surface {
+                        let _ = surface.resize(
+                            std::num::NonZeroU32::new(size.width).unwrap(),
+                            std::num::NonZeroU32::new(size.height).unwrap(),
+                        );
+                    }
+                }
+            }
+            WindowEvent::CursorMoved { position, .. } => {
+                self.mouse = (position.x as f32, position.y as f32);
+            }
+            WindowEvent::MouseWheel { delta, .. } => {
+                if let Some(game) = &mut self.game {
+                    let factor = match delta {
+                        MouseScrollDelta::LineDelta(_, lines) => {
+                            if lines > 0.0 {
+                                1.15
+                            } else {
+                                0.87
+                            }
+                        }
+                        MouseScrollDelta::PixelDelta(pos) => {
+                            if pos.y > 0.0 {
+                                1.15
+                            } else {
+                                0.87
+                            }
+                        }
+                    };
+                    game.camera.zoom_by(factor);
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Pressed,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if self.state == ClientState::Playing {
+                    if let (Some(game), Some(session)) = (&mut self.game, &self.session) {
+                        let (w, h) = (self.screen.width as f32, self.screen.height as f32);
+                        if let Some(cmd) = game.click(w, h, self.mouse.0, self.mouse.1, false) {
+                            session.send(cmd);
+                        }
+                    }
+                } else {
+                    // clicking a field focuses it
+                    self.login.focus_password = self.mouse.1 > self.screen.height as f32 * 0.5;
+                }
+            }
+            WindowEvent::KeyboardInput {
+                event:
+                    KeyEvent {
+                        physical_key: PhysicalKey::Code(code),
+                        text,
+                        state,
+                        ..
+                    },
+                ..
+            } => match state {
+                ElementState::Pressed => {
+                    self.keys_held.insert(code);
+                    self.handle_key(code, text.as_deref(), event_loop);
+                }
+                ElementState::Released => {
+                    self.keys_held.remove(&code);
+                }
+            },
+            WindowEvent::RedrawRequested => {
+                self.poll_session();
+                self.pan_camera();
+                self.draw();
+                if let Some(surface) = &mut self.surface {
+                    if let Ok(mut buffer) = surface.buffer_mut() {
+                        for (dst, src) in buffer.iter_mut().zip(self.screen.buf.iter()) {
+                            *dst = *src;
+                        }
+                        let _ = buffer.present();
+                    }
+                }
+                if let Some(window) = &self.window {
+                    window.request_redraw();
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
+        let _ = self.window.as_ref().map(|w| w.request_redraw());
+        if self.last_frame.elapsed() < FRAME {
+            std::thread::sleep(frame_remaining(self.last_frame.elapsed()));
+        }
+        self.last_frame = Instant::now();
+    }
+}
+
+fn frame_remaining(elapsed: Duration) -> Duration {
+    FRAME.saturating_sub(elapsed)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn login_state_typing_and_masking() {
+        let mut l = LoginState::default();
+        for ch in "playe".chars() {
+            l.type_char(ch);
+        }
+        assert_eq!(l.username, "playe");
+        assert_eq!(l.masked_password(), "");
+        l.toggle_field();
+        for ch in "secret".chars() {
+            l.type_char(ch);
+        }
+        assert_eq!(l.password, "secret");
+        assert_eq!(l.masked_password(), "******");
+        l.backspace();
+        assert_eq!(l.password, "secre");
+        assert!(l.ready());
+        l.backspace();
+        l.backspace();
+        l.backspace();
+        l.backspace();
+        l.backspace();
+        l.backspace();
+        assert_eq!(l.password, "");
+        assert!(!l.ready(), "empty password is not ready");
+    }
+}
