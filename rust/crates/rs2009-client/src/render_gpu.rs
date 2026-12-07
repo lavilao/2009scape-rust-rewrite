@@ -595,3 +595,31 @@ impl GpuRenderer {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The WGSL sources must parse and validate (naga) — CI machines have
+    /// no GPU, so this is the only static check the pipelines get there.
+    #[test]
+    fn shaders_parse_and_validate() {
+        for (name, src) in [("world", WORLD_WGSL), ("hud", HUD_WGSL)] {
+            let module = wgpu::naga::front::wgsl::parse_str(src)
+                .unwrap_or_else(|err| panic!("{name} shader: {err}"));
+            let info = wgpu::naga::valid::Validator::new(
+                wgpu::naga::valid::ValidationFlags::all(),
+                wgpu::naga::valid::Capabilities::all(),
+            )
+            .validate(&module)
+            .unwrap_or_else(|err| panic!("{name} shader validation: {err}"));
+            let _ = info;
+        }
+    }
+
+    #[test]
+    fn vertex_layout_is_24_bytes_tight() {
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 24);
+        assert_eq!(GpuVertex::layout().array_stride, 24);
+    }
+}
