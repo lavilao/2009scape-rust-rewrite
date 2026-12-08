@@ -74,6 +74,11 @@ pub const SHOP_GENERAL: ShopDef = ShopDef {
             price: 4,
             default_amount: 10,
         }, // spade
+        ShopItem {
+            item_id: 221,
+            price: 3,
+            default_amount: 30,
+        }, // eye of newt (Witch's Potion)
     ],
 };
 
@@ -99,12 +104,43 @@ pub const SHOP_BOBS_AXES: ShopDef = ShopDef {
     ],
 };
 
+/// Aggie the witch sells the dye colours for Goblin Diplomacy
+/// (real 530 item ids; the classic dye cost).
+pub const SHOP_AGGIE_DYES: ShopDef = ShopDef {
+    npcs: &[922],
+    name: "Aggie's Dyes",
+    items: &[
+        ShopItem {
+            item_id: 1763,
+            price: 5,
+            default_amount: 10,
+        }, // red dye
+        ShopItem {
+            item_id: 1765,
+            price: 5,
+            default_amount: 10,
+        }, // yellow dye
+        ShopItem {
+            item_id: 1767,
+            price: 5,
+            default_amount: 10,
+        }, // blue dye
+        ShopItem {
+            item_id: 1769,
+            price: 5,
+            default_amount: 10,
+        }, // orange dye
+    ],
+};
+
 /// The general store: prices 1-4 gp, low stock counts, 60% sell spread.
 pub const GENERAL_STORE: usize = 0;
 /// Bob's axe shop.
 pub const AXE_SHOP: usize = 1;
+/// Aggie's dye shop (Goblin Diplomacy).
+pub const DYE_SHOP: usize = 2;
 
-pub const SHOPS: [ShopDef; 2] = [SHOP_GENERAL, SHOP_BOBS_AXES];
+pub const SHOPS: [ShopDef; 3] = [SHOP_GENERAL, SHOP_BOBS_AXES, SHOP_AGGIE_DYES];
 
 /// Shop index for an NPC, when that NPC owns a shop.
 pub fn shop_of_npc(npc_id: u16) -> Option<usize> {
@@ -164,6 +200,7 @@ mod tests {
         assert_eq!(shop_of_npc(520), Some(GENERAL_STORE));
         assert_eq!(shop_of_npc(521), Some(GENERAL_STORE));
         assert_eq!(shop_of_npc(519), Some(AXE_SHOP));
+        assert_eq!(shop_of_npc(922), Some(DYE_SHOP));
         assert_eq!(shop_of_npc(278), None, "the cook is not a shopkeeper");
     }
 

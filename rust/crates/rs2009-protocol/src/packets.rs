@@ -93,6 +93,8 @@ pub mod item_action {
     pub const SMELT: u8 = 7;
     /// Smith a bar in the inventory on an anvil.
     pub const SMITH: u8 = 8;
+    /// Rub a dye on a goblin mail (Goblin Diplomacy).
+    pub const DYE: u8 = 9;
 }
 
 /// Server → client: full bank snapshot. Same per-item layout as the

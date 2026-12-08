@@ -110,7 +110,23 @@ pub fn npc_name(npc_id: u16) -> &'static str {
         4 | 5 | 6 => "Woman",
         7 => "Farmer",
         9 => "Guard",
+        47 => "Rat",
         100 | 101 | 102 => "Goblin",
+        182 | 183 | 184 | 185 => "Pirate",
+        285 => "Veronica",
+        286 => "Prof. Oddenstein",
+        287 => "Ernest",
+        288 => "NPC",
+        300 => "Sedridor",
+        307 => "Hetty",
+        375 => "Redbeard Frank",
+        3391 => "General Wartface",
+        3392 => "General Bentnoze",
+        553 => "Aubury",
+        706 => "Wizard Mizgog",
+        708 | 709 => "Imp",
+        741 => "Duke Horacio",
+        922 => "Aggie",
         42 | 43 => "Sheep",
         278 => "Cook",
         _ => "NPC",
@@ -142,6 +158,35 @@ pub fn item_name(id: u16) -> &'static str {
         317 => "Raw shrimps",
         436 => "Copper ore",
         438 => "Tin ore",
+        // batch-2 quest items (mirrors the server table)
+        1438 => "Air talisman",
+        290 => "Research package",
+        291 => "Research notes",
+        1470 => "Red bead",
+        1472 => "Yellow bead",
+        1474 => "Black bead",
+        1476 => "White bead",
+        1478 => "Amulet of accuracy",
+        286 => "Orange goblin mail",
+        287 => "Blue goblin mail",
+        288 => "Goblin mail",
+        9054 => "Red goblin mail",
+        1763 => "Red dye",
+        1765 => "Yellow dye",
+        1767 => "Blue dye",
+        1769 => "Orange dye",
+        1957 => "Onion",
+        300 => "Rat's tail",
+        221 => "Eye of newt",
+        2146 => "Burnt meat",
+        2132 => "Raw beef",
+        276 => "Rubber tube",
+        271 => "Pressure gauge",
+        277 => "Oil can",
+        431 => "Karamjan rum",
+        952 => "Spade",
+        4277 => "Treasure map",
+        2357 => "Gold bar",
         _ => "Item",
     }
 }
@@ -260,8 +305,10 @@ pub fn item_action_for(item_id: u16) -> u8 {
         526 | 532 => item_action::BURY,
         // logs
         1511 | 1521 => item_action::LIGHT,
-        // raw fish
-        317 | 327 | 331 | 335 | 341 | 345 | 349 | 359 | 371 | 377 => item_action::COOK,
+        // raw fish + raw beef
+        317 | 327 | 331 | 335 | 341 | 345 | 349 | 359 | 371 | 377 | 2132 => item_action::COOK,
+        // dyes (Goblin Diplomacy): rub on a goblin mail
+        1763 | 1765 | 1767 | 1769 => item_action::DYE,
         _ => item_action::EQUIP,
     }
 }
@@ -896,9 +943,12 @@ impl GameState {
     /// The quest journal rectangle (centre left).
     pub fn quest_rect(screen_w: i32) -> (i32, i32, i32, i32) {
         let w = 230;
-        let h = 180;
+        let h = 40 + (Self::QUEST_PANEL_ROWS * 16) as i32 + 8;
         (screen_w / 2 - w / 2, 40, w, h)
     }
+
+    /// Quests visible in the journal panel before scrolling.
+    pub const QUEST_PANEL_ROWS: usize = 12;
 
     /// The dialogue box rectangle (bottom centre).
     pub fn dialogue_rect(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32) {
@@ -1715,7 +1765,18 @@ impl GameState {
             screen.rect_outline(x, y, qw, qh, GOLD);
             font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Quest Journal");
             let mut ry = y + 26;
-            for quest in &self.quests {
+            // newest quests first when the list overflows the panel
+            let quests: Vec<&QuestView> = if self.quests.len() > Self::QUEST_PANEL_ROWS {
+                self.quests
+                    .iter()
+                    .rev()
+                    .take(Self::QUEST_PANEL_ROWS)
+                    .map(|q| q as &QuestView)
+                    .collect()
+            } else {
+                self.quests.iter().map(|q| q as &QuestView).collect()
+            };
+            for quest in quests {
                 let (color, label) = match quest.stage {
                     0 => (GRAY, format!("○ {}", quest.name)),
                     100 => (GREEN, format!("✔ {}", quest.name)),

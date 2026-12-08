@@ -18,7 +18,7 @@ the protocol honesty notes.
 ## Build & Test
 
 ```bash
-cargo test --workspace        # 261 tests including client-vs-server e2e:
+cargo test --workspace        # 267 tests including client-vs-server e2e:
                               # login → walk → ::pos → kill a Man → loot →
                               # equip → chop a tree for logs + XP → logout
 cargo build --release

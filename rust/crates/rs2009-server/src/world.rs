@@ -50,6 +50,17 @@ pub const ITEM_SHEARS: u16 = 1735;
 pub const ITEM_SKULL: u16 = 961;
 pub const ITEM_LOGS: u16 = 1511;
 pub const ITEM_TINDERBOX: u16 = 590;
+/// Batch-2 quest items (real 530 ids).
+pub const ITEM_ONION: u16 = 1957;
+pub const ITEM_RATS_TAIL: u16 = 300;
+pub const ITEM_EYE_OF_NEWT: u16 = 221;
+pub const ITEM_BURNT_MEAT: u16 = 2146;
+pub const ITEM_RAW_BEEF: u16 = 2132;
+pub const ITEM_RUBBER_TUBE: u16 = 276;
+pub const ITEM_PRESSURE_GAUGE: u16 = 271;
+pub const ITEM_OIL_CAN: u16 = 277;
+pub const ITEM_GOBLIN_MAIL: u16 = 288;
+pub const ITEM_KARAMJAN_RUM: u16 = 431;
 pub const ITEM_RAW_SHRIMP: u16 = 317;
 pub const ITEM_COOKED_SHRIMP: u16 = 315;
 pub const ITEM_BURNT_SHRIMP: u16 = 7954;
@@ -171,6 +182,76 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
             max_hit: 0,
             xp: 16.0,
             retaliates: false,
+        },
+        47 => NpcDef {
+            name: "Rat",
+            max_hp: 2,
+            max_hit: 0,
+            xp: 8.0,
+            retaliates: true,
+        },
+        708 | 709 => NpcDef {
+            name: "Imp",
+            max_hp: 8,
+            max_hit: 1,
+            xp: 25.0,
+            retaliates: true,
+        },
+        182..=185 => NpcDef {
+            name: "Pirate",
+            max_hp: 20,
+            max_hit: 3,
+            xp: 60.0,
+            retaliates: true,
+        },
+        285 => NpcDef {
+            name: "Veronica",
+            max_hp: 10,
+            max_hit: 1,
+            xp: 32.0,
+            retaliates: true,
+        },
+        286 => NpcDef {
+            name: "Prof. Oddenstein",
+            max_hp: 10,
+            max_hit: 1,
+            xp: 32.0,
+            retaliates: true,
+        },
+        287 => NpcDef {
+            name: "Ernest",
+            max_hp: 10,
+            max_hit: 1,
+            xp: 32.0,
+            retaliates: true,
+        },
+        300 | 553 | 706 | 741 => NpcDef {
+            name: "NPC",
+            max_hp: 10,
+            max_hit: 1,
+            xp: 32.0,
+            retaliates: true,
+        },
+        307 | 922 => NpcDef {
+            name: "NPC",
+            max_hp: 8,
+            max_hit: 1,
+            xp: 24.0,
+            retaliates: true,
+        },
+        375 => NpcDef {
+            name: "NPC",
+            max_hp: 14,
+            max_hit: 2,
+            xp: 40.0,
+            retaliates: true,
+        },
+        3391 | 3392 => NpcDef {
+            name: "NPC",
+            max_hp: 12,
+            max_hit: 2,
+            xp: 37.0,
+            retaliates: true,
         },
         278 => NpcDef {
             name: "Cook",
@@ -317,6 +398,38 @@ pub fn lumbridge_npc_spawns() -> Vec<NpcSpawn> {
             position: p(3250, 3216),
             wander_radius: 5,
         }, // Goblin
+        // batch-2 quest mobs: rats by the castle, imps on the church road,
+        // pirates drinking by the river
+        NpcSpawn {
+            npc_id: 47,
+            position: p(3220, 3216),
+            wander_radius: 4,
+        }, // Rat
+        NpcSpawn {
+            npc_id: 47,
+            position: p(3216, 3214),
+            wander_radius: 4,
+        }, // Rat
+        NpcSpawn {
+            npc_id: 708,
+            position: p(3236, 3216),
+            wander_radius: 5,
+        }, // Imp
+        NpcSpawn {
+            npc_id: 708,
+            position: p(3233, 3210),
+            wander_radius: 5,
+        }, // Imp
+        NpcSpawn {
+            npc_id: 182,
+            position: p(3256, 3229),
+            wander_radius: 4,
+        }, // Pirate
+        NpcSpawn {
+            npc_id: 183,
+            position: p(3254, 3231),
+            wander_radius: 4,
+        }, // Pirate
     ]
 }
 
@@ -378,6 +491,32 @@ pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
                 drops.push((ITEM_COINS, rng.gen_range(12..=48)));
             }
         }
+        // Witch's Potion: rats always leave a tail behind
+        47 => drops.push((ITEM_RATS_TAIL, 1)),
+        // Imp Catcher: imps carry Mizgog's beads
+        708 | 709 => {
+            if rng.gen_bool(0.4) {
+                let bead = [1470u16, 1472, 1474, 1476][rng.gen_range(0..4)]; // red, yellow, black, white
+                drops.push((bead, 1));
+            }
+        }
+        // Goblin Diplomacy: goblins wear their mail
+        100 | 101 | 102 => {
+            if rng.gen_bool(0.35) {
+                drops.push((ITEM_GOBLIN_MAIL, 1));
+            }
+        }
+        // Pirate's Treasure: the crew guards its rum
+        182..=185 => {
+            if rng.gen_bool(0.5) {
+                drops.push((ITEM_KARAMJAN_RUM, 1));
+            }
+            if rng.gen_bool(0.6) {
+                drops.push((ITEM_COINS, rng.gen_range(15..=60)));
+            }
+        }
+        // cows drop raw beef for the cooking burn (Witch's Potion)
+        81 => drops.push((ITEM_RAW_BEEF, 1)),
         _ => {
             // goblins and the fallback table: small change
             if rng.gen_bool(0.6) {
@@ -413,6 +552,35 @@ pub fn item_name(id: u16) -> &'static str {
         317 => "Raw shrimps",
         436 => "Copper ore",
         438 => "Tin ore",
+        // batch-2 quest items
+        1438 => "Air talisman",
+        290 => "Research package",
+        291 => "Research notes",
+        1470 => "Red bead",
+        1472 => "Yellow bead",
+        1474 => "Black bead",
+        1476 => "White bead",
+        1478 => "Amulet of accuracy",
+        286 => "Orange goblin mail",
+        287 => "Blue goblin mail",
+        288 => "Goblin mail",
+        9054 => "Red goblin mail",
+        1763 => "Red dye",
+        1765 => "Yellow dye",
+        1767 => "Blue dye",
+        1769 => "Orange dye",
+        1957 => "Onion",
+        300 => "Rat's tail",
+        221 => "Eye of newt",
+        2146 => "Burnt meat",
+        2132 => "Raw beef",
+        276 => "Rubber tube",
+        271 => "Pressure gauge",
+        277 => "Oil can",
+        431 => "Karamjan rum",
+        952 => "Spade",
+        4277 => "Treasure map",
+        2357 => "Gold bar",
         _ => "Item",
     }
 }
@@ -526,13 +694,20 @@ impl WorldState {
             fires_started: Vec::new(),
             ground_items: {
                 // quest ground items exist from the start (eggs at the
-                // chicken pen, the ghost's skull at the graveyard); the
+                // chicken pen, the ghost's skull at the graveyard, onions at
+                // the farm, Ernest's machine parts in the swamp); the
                 // periodic tick respawns them quietly when missing
                 let mut items = Vec::new();
                 for (item, x, y) in [
                     (ITEM_EGG, 3226u16, 3225u16),
                     (ITEM_EGG, 3227, 3226),
                     (ITEM_SKULL, 3245, 3195),
+                    (ITEM_ONION, 3227, 3222),
+                    (ITEM_ONION, 3226, 3221),
+                    // Ernest's machine parts, lost in the swamp grounds
+                    (ITEM_RUBBER_TUBE, 3238, 3163),
+                    (ITEM_PRESSURE_GAUGE, 3242, 3168),
+                    (ITEM_OIL_CAN, 3219, 3171),
                 ] {
                     items.push(GroundItem {
                         item_id: item,
@@ -1811,6 +1986,10 @@ impl WorldState {
             packets::item_action::DROP => self.drop_item(username, slot),
             packets::item_action::EAT => self.eat_item(username, slot),
             packets::item_action::BURY => self.bury_item(username, slot),
+            packets::item_action::DYE => {
+                self.dye_item(username, slot);
+                true
+            }
             packets::item_action::LIGHT => self.light_item(username, slot),
             packets::item_action::COOK => self.cook_from_pack(username, slot),
             packets::item_action::SMELT | packets::item_action::SMITH => {
@@ -2267,6 +2446,57 @@ impl WorldState {
         self.attack_npc(username, index)
     }
 
+    /// Rubs a dye (red/blue/orange) on a goblin mail in the pack —
+    /// the Goblin Diplomacy armour colours.
+    fn dye_item(&mut self, username: &str, slot: u8) {
+        const MAIL: u16 = crate::world::ITEM_GOBLIN_MAIL;
+        enum Outcome {
+            Dyed(&'static str),
+            NoMail,
+            Nothing,
+        }
+        let outcome = {
+            let Some(player) = self.players.get_mut(username) else {
+                return;
+            };
+            let Some(stack) = player.inventory.get(slot as usize).copied() else {
+                return;
+            };
+            let result = match stack.id {
+                1763 => Some(9054), // red dye -> red goblin mail
+                1767 => Some(287),  // blue dye -> blue goblin mail
+                1769 => Some(286),  // orange dye -> orange goblin mail
+                _ => None,
+            };
+            match result {
+                Some(out) if player.count_item(MAIL) >= 1 => {
+                    // consume one dye from this slot + one goblin mail
+                    if stack.amount > 1 {
+                        player.inventory[slot as usize].amount -= 1;
+                    } else {
+                        player.inventory.remove(slot as usize);
+                    }
+                    remove_items(player, MAIL, 1);
+                    player.add_item(out, 1);
+                    Outcome::Dyed(crate::world::item_name(out))
+                }
+                Some(_) => Outcome::NoMail,
+                None => Outcome::Nothing,
+            }
+        };
+        match outcome {
+            Outcome::Dyed(name) => {
+                self.message(
+                    username,
+                    &format!("You dye the goblin mail. You now have {name}."),
+                );
+                self.send_item_panels(username);
+            }
+            Outcome::NoMail => self.message(username, "You need a goblin mail to dye."),
+            Outcome::Nothing => self.message(username, "Nothing interesting happens."),
+        }
+    }
+
     /// Builds the wire view of one dialogue node.
     fn dialogue_node_view(
         &self,
@@ -2371,12 +2601,19 @@ impl WorldState {
                 self.send_quest_list(username);
             }
             crate::quests::Target::Advance(stage) => {
+                let granted = crate::quests::stage_grant(quest, stage).to_vec();
                 if let Some(player) = self.players.get_mut(username) {
                     player.dialogue = None;
                     player.quests.insert(quest, stage);
+                    // the NPC hands over stage items (Sedridor's package,
+                    // Aubury's notes)
+                    for (item, amount) in granted {
+                        player.add_item(item, amount);
+                    }
                 }
                 self.message(username, "Your quest journal has been updated.");
                 self.send_quest_list(username);
+                self.send_item_panels(username);
             }
             crate::quests::Target::Complete => {
                 if let Some(player) = self.players.get_mut(username) {
@@ -2428,6 +2665,10 @@ impl WorldState {
             }
             player.quests.insert(quest, crate::quests::STAGE_COMPLETE);
             player.quest_points += def.points;
+            // reward items (coins, gold bar, amulet...)
+            for (item, amount) in def.reward_items {
+                player.add_item(*item, *amount);
+            }
         }
         let mut reward_text = format!(
             "Congratulations! Quest complete: {}. +{} quest points.",
@@ -3178,16 +3419,17 @@ fn food_heal(id: u16) -> i32 {
 /// Raw food: (cooked id, burnt id, xp, level req).
 fn raw_food(id: u16) -> Option<(u16, u16, f64, u8)> {
     match id {
-        317 => Some((315, 7954, 30.0, 1)),  // raw shrimp
-        327 => Some((325, 323, 40.0, 1)),   // raw sardine
-        345 => Some((347, 357, 50.0, 5)),   // raw herring
-        349 => Some((351, 343, 60.0, 10)),  // raw anchovies? (pike uses 349/351)
-        335 => Some((333, 343, 70.0, 15)),  // raw trout
-        341 => Some((339, 343, 75.0, 18)),  // raw cod
-        331 => Some((329, 343, 90.0, 25)),  // raw salmon
-        359 => Some((361, 367, 100.0, 30)), // raw tuna
-        377 => Some((379, 381, 120.0, 40)), // raw lobster
-        371 => Some((373, 375, 140.0, 45)), // raw swordfish
+        317 => Some((315, 7954, 30.0, 1)),   // raw shrimp
+        2132 => Some((2142, 2146, 30.0, 1)), // raw beef (burnt = Witch's Potion)
+        327 => Some((325, 323, 40.0, 1)),    // raw sardine
+        345 => Some((347, 357, 50.0, 5)),    // raw herring
+        349 => Some((351, 343, 60.0, 10)),   // raw anchovies? (pike uses 349/351)
+        335 => Some((333, 343, 70.0, 15)),   // raw trout
+        341 => Some((339, 343, 75.0, 18)),   // raw cod
+        331 => Some((329, 343, 90.0, 25)),   // raw salmon
+        359 => Some((361, 367, 100.0, 30)),  // raw tuna
+        377 => Some((379, 381, 120.0, 40)),  // raw lobster
+        371 => Some((373, 375, 140.0, 45)),  // raw swordfish
         _ => None,
     }
 }
@@ -4121,5 +4363,240 @@ mod tests {
         assert_eq!(player.quests.get(&0).copied(), Some(100));
         assert_eq!(player.quest_points, 1);
         assert!(player.skills.xp[skill_id::COOKING] >= 300);
+    }
+
+    #[test]
+    fn witchs_potion_full_chain() {
+        let mut world = test_world();
+        world.login_player("hetty", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("hetty", tx);
+        // Hetty spawns in the swamp
+        let hetty = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 307)
+            .map(|n| n.index)
+            .expect("Hetty spawned");
+        world.players.get_mut("hetty").unwrap().position = p(3238, 3157);
+        assert!(world.talk_to("hetty", hetty));
+        world.dialogue_choice("hetty", 0); // Yes! What's in it?
+        world.dialogue_choice("hetty", 0); // I'll bring them (Accept)
+        assert_eq!(
+            world.players.get("hetty").unwrap().quests.get(&8).copied(),
+            Some(1)
+        );
+        // gather the four ingredients (onions grow at the farm)
+        let pl = world.players.get_mut("hetty").unwrap();
+        pl.add_item(ITEM_ONION, 1);
+        pl.add_item(ITEM_RATS_TAIL, 1);
+        pl.add_item(ITEM_EYE_OF_NEWT, 1);
+        pl.add_item(ITEM_BURNT_MEAT, 1);
+        // hand them in
+        world.players.get_mut("hetty").unwrap().position = p(3238, 3157);
+        assert!(world.talk_to("hetty", hetty));
+        world.dialogue_choice("hetty", 0); // Here they are
+        let player = world.players.get("hetty").unwrap();
+        assert_eq!(player.quests.get(&8).copied(), Some(100));
+        assert_eq!(player.quest_points, 1);
+        assert!(player.skills.xp[skill_id::MAGIC] >= 325);
+    }
+
+    #[test]
+    fn goblin_diplomacy_dye_and_complete() {
+        let mut world = test_world();
+        world.login_player("gob", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("gob", tx);
+        let wartface = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 3391)
+            .map(|n| n.index)
+            .expect("Wartface spawned");
+        // accept from either general
+        world.players.get_mut("gob").unwrap().position = p(3245, 3224);
+        assert!(world.talk_to("gob", wartface));
+        world.dialogue_choice("gob", 0); // What is this argument?
+        world.dialogue_choice("gob", 0); // I'll sort out your armour (Accept)
+        assert_eq!(
+            world.players.get("gob").unwrap().quests.get(&7).copied(),
+            Some(1)
+        );
+        // loot goblin mail, buy dyes from Aggie, dye three mails
+        {
+            let p = world.players.get_mut("gob").unwrap();
+            p.add_item(ITEM_GOBLIN_MAIL, 3);
+            p.add_item(1763, 1); // red dye
+            p.add_item(1767, 1); // blue dye
+            p.add_item(1769, 1); // orange dye
+        }
+        // dye each mail: slots shift as items are consumed, so look the
+        // dye up fresh every time
+        for dye in [1763u16, 1767, 1769] {
+            let slot = world
+                .players
+                .get("gob")
+                .unwrap()
+                .inventory
+                .iter()
+                .position(|s| s.id == dye)
+                .expect("dye in pack") as u8;
+            assert!(world.item_action("gob", slot, packets::item_action::DYE));
+        }
+        {
+            let p = world.players.get("gob").unwrap();
+            assert_eq!(p.count_item(9054), 1, "red goblin mail");
+            assert_eq!(p.count_item(287), 1, "blue goblin mail");
+            assert_eq!(p.count_item(286), 1, "orange goblin mail");
+        }
+        // hand in to the other general
+        let bentnoze = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 3392)
+            .map(|n| n.index)
+            .expect("Bentnoze spawned");
+        world.players.get_mut("gob").unwrap().position = p(3248, 3222);
+        assert!(world.talk_to("gob", bentnoze));
+        world.dialogue_choice("gob", 0); // Here, choose your colour!
+        let player = world.players.get("gob").unwrap();
+        assert_eq!(player.quests.get(&7).copied(), Some(100));
+        assert_eq!(player.quest_points, 5);
+        assert!(player.skills.xp[skill_id::CRAFTING] >= 200);
+        assert_eq!(player.count_item(2357), 1, "gold bar reward");
+    }
+
+    #[test]
+    fn rune_mysteries_research_relay() {
+        let mut world = test_world();
+        world.login_player("wiz", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("wiz", tx);
+        // the Duke hands out the air talisman on accept
+        let duke = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 741)
+            .map(|n| n.index)
+            .expect("Duke spawned");
+        world.players.get_mut("wiz").unwrap().position = p(3213, 3221);
+        assert!(world.talk_to("wiz", duke));
+        world.dialogue_choice("wiz", 0); // What is it?
+        world.dialogue_choice("wiz", 0); // I'll take it to him (Accept)
+        {
+            let p = world.players.get("wiz").unwrap();
+            assert_eq!(p.quests.get(&5).copied(), Some(1));
+            assert_eq!(p.count_item(1438), 1, "air talisman granted");
+        }
+        // Sedridor relays to Aubury (stage 2 grants the package)
+        let sedridor = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 300)
+            .map(|n| n.index)
+            .expect("Sedridor spawned");
+        world.players.get_mut("wiz").unwrap().position = p(3209, 3162);
+        assert!(world.talk_to("wiz", sedridor));
+        world.dialogue_choice("wiz", 0); // Give him the package
+        world.dialogue_choice("wiz", 0); // On my way (Advance 2)
+        assert_eq!(
+            world.players.get("wiz").unwrap().quests.get(&5).copied(),
+            Some(2)
+        );
+        assert_eq!(world.players.get("wiz").unwrap().count_item(290), 1);
+        // Aubury sends the notes back (stage 3)
+        let aubury = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 553)
+            .map(|n| n.index)
+            .expect("Aubury spawned");
+        world.players.get_mut("wiz").unwrap().position = p(3215, 3161);
+        assert!(world.talk_to("wiz", aubury));
+        world.dialogue_choice("wiz", 0); // I'll take the notes (Advance 3)
+        {
+            let p = world.players.get("wiz").unwrap();
+            assert_eq!(p.quests.get(&5).copied(), Some(3));
+            assert_eq!(p.count_item(291), 1, "research notes granted");
+        }
+        // Sedridor completes: 1 QP, package + notes consumed
+        world.players.get_mut("wiz").unwrap().position = p(3209, 3162);
+        assert!(world.talk_to("wiz", sedridor));
+        world.dialogue_choice("wiz", 0); // Here they are
+        let p = world.players.get("wiz").unwrap();
+        assert_eq!(p.quests.get(&5).copied(), Some(100));
+        assert_eq!(p.quest_points, 1);
+        assert_eq!(p.count_item(290), 0, "package consumed");
+        assert_eq!(p.count_item(291), 0, "notes consumed");
+    }
+
+    #[test]
+    fn ernest_parts_and_pirates_rum() {
+        let mut world = test_world();
+        world.login_player("sir", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("sir", tx);
+        // Ernest's machine parts are quest ground items in the swamp
+        world.players.get_mut("sir").unwrap().position = p(3238, 3163);
+        assert!(world.pickup_item("sir", 3238, 3163, ITEM_RUBBER_TUBE));
+        world.players.get_mut("sir").unwrap().position = p(3242, 3168);
+        assert!(world.pickup_item("sir", 3242, 3168, ITEM_PRESSURE_GAUGE));
+        world.players.get_mut("sir").unwrap().position = p(3219, 3171);
+        assert!(world.pickup_item("sir", 3219, 3171, ITEM_OIL_CAN));
+        let veronica = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 285)
+            .map(|n| n.index)
+            .expect("Veronica spawned");
+        world.players.get_mut("sir").unwrap().position = p(3225, 3208);
+        assert!(world.talk_to("sir", veronica));
+        world.dialogue_choice("sir", 0); // I'll look for him
+        world.dialogue_choice("sir", 0); // Consider it done (Accept)
+        let oddenstein = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 286)
+            .map(|n| n.index)
+            .expect("Oddenstein spawned");
+        world.players.get_mut("sir").unwrap().position = p(3222, 3205);
+        assert!(world.talk_to("sir", oddenstein));
+        world.dialogue_choice("sir", 0); // How do I fix it?
+        world.dialogue_choice("sir", 1); // I have the parts (Complete)
+        {
+            let p = world.players.get("sir").unwrap();
+            assert_eq!(p.quests.get(&9).copied(), Some(100));
+            assert_eq!(p.quest_points, 4);
+            // 25 starting coins + the 300-coin reward
+            assert_eq!(p.count_item(995), 325, "Ernest pays 300 coins");
+        }
+        // Pirate's Treasure: Frank hands a spade + map, wants rum
+        let frank = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 375)
+            .map(|n| n.index)
+            .expect("Frank spawned");
+        world.players.get_mut("sir").unwrap().position = p(3253, 3226);
+        assert!(world.talk_to("sir", frank));
+        world.dialogue_choice("sir", 0); // Where do I get rum?
+        world.dialogue_choice("sir", 0); // I'll get your rum (Accept)
+        {
+            let p = world.players.get("sir").unwrap();
+            assert_eq!(p.count_item(952), 1, "spade granted");
+            assert_eq!(p.count_item(4277), 1, "treasure map granted");
+        }
+        world
+            .players
+            .get_mut("sir")
+            .unwrap()
+            .add_item(ITEM_KARAMJAN_RUM, 1);
+        world.players.get_mut("sir").unwrap().position = p(3253, 3226);
+        assert!(world.talk_to("sir", frank));
+        world.dialogue_choice("sir", 0); // Here's your bottle
+        let p = world.players.get("sir").unwrap();
+        assert_eq!(p.quests.get(&10).copied(), Some(100));
+        assert_eq!(p.count_item(995), 775, "25 + 300 + 450 coins");
     }
 }
