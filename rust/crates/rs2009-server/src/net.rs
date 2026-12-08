@@ -325,6 +325,28 @@ pub async fn handle_game_connection(
         &packets::encode_skill_update(skill_id::HITPOINTS, 10, 1154),
     )
     .await?;
+    // quest journal snapshot on login
+    {
+        let w = world.read().await;
+        let player = w
+            .players
+            .get(&session.username)
+            .expect("player just logged in");
+        let views: Vec<packets::QuestView> = crate::quests::QUESTS
+            .iter()
+            .map(|q| packets::QuestView {
+                quest: q.id,
+                stage: *player.quests.get(&q.id).unwrap_or(&0),
+                name: q.name.to_string(),
+            })
+            .collect();
+        send_frame(
+            &mut stream,
+            &mut encode_cipher,
+            &packets::encode_quest_list(&views),
+        )
+        .await?;
+    }
 
     // ---- step 7: register the outbound channel + writer task, then the
     // session read loop.
@@ -414,11 +436,21 @@ async fn session_loop(
             packets::OPCODE_ATTACK_NPC => match packets::decode_attack_npc(&payload) {
                 Ok(index) => {
                     let mut w = world.write().await;
-                    if !w.attack_npc(username, index) {
-                        warn!(username, index, "attack on unknown npc");
-                    }
+                    // attack clicks on sheep/cows convert to shear/milk when
+                    // the player carries the tool; other talkables never
+                    // receive attacks from a matching client
+                    w.attack_npc(username, index);
                 }
                 Err(err) => warn!(username, err, "bad attack payload"),
+            },
+            packets::OPCODE_NPC_TALK => match packets::decode_npc_talk(&payload) {
+                Ok(index) => {
+                    let mut w = world.write().await;
+                    if !w.talk_to(username, index) {
+                        tracing::debug!(username, index, "talk target missing");
+                    }
+                }
+                Err(err) => warn!(username, err, "bad npc talk payload"),
             },
             packets::OPCODE_PICKUP => match packets::decode_pickup(&payload) {
                 Ok((x, y, item_id)) => {
@@ -437,6 +469,29 @@ async fn session_loop(
                     w.item_action(username, slot, action);
                 }
                 Err(err) => warn!(username, err, "bad item action payload"),
+            },
+            packets::OPCODE_BANK_ACTION => match packets::decode_bank_action(&payload) {
+                Ok((slot, action)) => {
+                    let mut w = world.write().await;
+                    w.bank_action(username, slot, action);
+                }
+                Err(err) => warn!(username, err, "bad bank action payload"),
+            },
+            packets::OPCODE_DIALOGUE_CHOICE => match packets::decode_dialogue_choice(&payload) {
+                Ok(option) => {
+                    let mut w = world.write().await;
+                    w.dialogue_choice(username, option);
+                }
+                Err(err) => warn!(username, err, "bad dialogue choice payload"),
+            },
+            packets::OPCODE_SHOP_ACTION => match packets::decode_shop_action(&payload) {
+                Ok((npc_index, item, amount, buy)) => {
+                    let mut w = world.write().await;
+                    if !w.shop_action(username, npc_index, item, amount, buy) {
+                        tracing::debug!(username, npc_index, item, "shop action refused");
+                    }
+                }
+                Err(err) => warn!(username, err, "bad shop action payload"),
             },
             packets::OPCODE_OBJECT_ACTION => match packets::decode_object_action(&payload) {
                 Ok((x, y)) => {

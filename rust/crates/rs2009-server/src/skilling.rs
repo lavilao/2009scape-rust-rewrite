@@ -42,6 +42,8 @@ pub const OBJECT_OAK: u16 = 1278;
 pub const OBJECT_FISHING_SPOT: u16 = 316;
 pub const OBJECT_COPPER_ROCK: u16 = 2090;
 pub const OBJECT_TIN_ROCK: u16 = 2094;
+pub const OBJECT_IRON_ROCK: u16 = 2093;
+pub const OBJECT_CLAY_ROCK: u16 = 2106;
 
 const DEFS: &[SkillObjectDef] = &[
     SkillObjectDef {
@@ -113,6 +115,34 @@ const DEFS: &[SkillObjectDef] = &[
         verb: "You swing your pickaxe at the rock.",
         respawn_ticks: 4,
         roll_ticks: 4,
+    },
+    SkillObjectDef {
+        obj_id: OBJECT_IRON_ROCK,
+        name: "Iron rock",
+        skill: skill_id::MINING,
+        req_level: 15,
+        xp: 35.0,
+        product: 440,
+        product_name: "Iron ore",
+        tool: TOOL_PICKAXE,
+        tool_name: "a pickaxe",
+        verb: "You swing your pickaxe at the rock.",
+        respawn_ticks: 9,
+        roll_ticks: 5,
+    },
+    SkillObjectDef {
+        obj_id: OBJECT_CLAY_ROCK,
+        name: "Clay rock",
+        skill: skill_id::MINING,
+        req_level: 1,
+        xp: 5.0,
+        product: 434,
+        product_name: "Clay",
+        tool: TOOL_PICKAXE,
+        tool_name: "a pickaxe",
+        verb: "You swing your pickaxe at the rock.",
+        respawn_ticks: 2,
+        roll_ticks: 3,
     },
 ];
 
@@ -190,6 +220,8 @@ mod tests {
         assert!(skill_object_def(OBJECT_FISHING_SPOT).is_some());
         assert!(skill_object_def(OBJECT_COPPER_ROCK).is_some());
         assert!(skill_object_def(OBJECT_TIN_ROCK).is_some());
+        assert!(skill_object_def(OBJECT_IRON_ROCK).is_some());
+        assert!(skill_object_def(OBJECT_CLAY_ROCK).is_some());
         assert!(skill_object_def(9999).is_none());
         let tree = skill_object_def(OBJECT_TREE).unwrap();
         assert_eq!(tree.skill, skill_id::WOODCUTTING);

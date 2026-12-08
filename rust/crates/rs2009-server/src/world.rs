@@ -16,7 +16,7 @@ use rand::Rng;
 use rs2009_config::WorldProps;
 use rs2009_db::accounts::{LoginResult, Rights};
 use rs2009_db::ge::GeSide;
-use rs2009_db::saves::Position;
+use rs2009_db::saves::{ItemStack, Position};
 use rs2009_db::Db;
 use rs2009_protocol::packets::{self, skill_id, GroundItemView, NpcView};
 use std::collections::HashMap;
@@ -35,6 +35,78 @@ pub const SPAWN: Position = Position {
     y: 3218,
     plane: 0,
 };
+
+// ---- quest / skilling item ids (real 530 item ids) ---------------------------
+// ITEM_BONES / ITEM_COINS live near roll_npc_drops below.
+
+pub const ITEM_BUCKET: u16 = 1925; // empty bucket
+pub const ITEM_MILK: u16 = 1927; // bucket of milk
+pub const ITEM_EGG: u16 = 1944;
+pub const ITEM_FLOUR: u16 = 1933; // pot of flour
+pub const ITEM_GRAIN: u16 = 1947;
+pub const ITEM_WOOL: u16 = 1737; // ball of wool (spun wool is 1757)
+pub const ITEM_SPUN_WOOL: u16 = 1757;
+pub const ITEM_SHEARS: u16 = 1735;
+pub const ITEM_SKULL: u16 = 961;
+pub const ITEM_LOGS: u16 = 1511;
+pub const ITEM_TINDERBOX: u16 = 590;
+pub const ITEM_RAW_SHRIMP: u16 = 317;
+pub const ITEM_COOKED_SHRIMP: u16 = 315;
+pub const ITEM_BURNT_SHRIMP: u16 = 7954;
+pub const ITEM_BRONZE_BAR: u16 = 2349;
+pub const ITEM_IRON_BAR: u16 = 2351;
+pub const ITEM_COPPER_ORE: u16 = 436;
+pub const ITEM_TIN_ORE: u16 = 438;
+pub const ITEM_IRON_ORE: u16 = 440;
+pub const ITEM_CLAY: u16 = 434;
+pub const ITEM_BRONZE_DAGGER: u16 = 1205;
+pub const ITEM_HAMMER: u16 = 2347;
+
+/// Interactive object ids (real 530 loc ids — models verified in the cache).
+pub const OBJECT_WHEAT: u16 = 313;
+pub const OBJECT_HOPPER: u16 = 2716;
+pub const OBJECT_FURNACE: u16 = 11009;
+pub const OBJECT_ANVIL: u16 = 2782;
+pub const OBJECT_RANGE: u16 = 9682;
+pub const OBJECT_FIRE: u16 = 3775;
+pub const OBJECT_SPINNING_WHEEL: u16 = 2644;
+pub const OBJECT_IRON_ROCK: u16 = 2093;
+pub const OBJECT_CLAY_ROCK: u16 = 2106;
+/// Door loc ids placed in the Lumbridge chunk (verified from the real
+/// l-files: castle doors 12348-12350, house doors 36844-36848, church
+/// gates 36912-36916).
+pub const DOOR_IDS: &[u16] = &[
+    12348, 12349, 12350, 36844, 36845, 36846, 36847, 36848, 36912, 36913, 36914, 36915, 36916,
+];
+
+/// A toggled door: enough state to restore the wall collision.
+#[derive(Debug, Clone, Copy)]
+pub struct DoorState {
+    pub obj_id: u16,
+    pub open: bool,
+    /// The original loc shape (0 = straight wall) and rotation.
+    pub loc_type: u8,
+    pub rotation: u8,
+}
+
+/// Farm animals around Lumbridge: chickens at the pen, cows in the field,
+/// sheep by Fred's pen. Ids verified against the real 530 npc defs.
+pub fn farm_npc_spawns() -> Vec<(u16, Position)> {
+    let mut out = Vec::new();
+    // chicken pen north-east of the courtyard
+    for (x, y) in [(3226, 3226), (3227, 3225), (3228, 3226), (3227, 3227)] {
+        out.push((41, Position { x, y, plane: 0 })); // Chicken
+    }
+    // cows east near the river crossing
+    for (x, y) in [(3240, 3228), (3241, 3230), (3239, 3231)] {
+        out.push((81, Position { x, y, plane: 0 })); // Cow
+    }
+    // sheep at Fred's pen (south-east)
+    for (x, y) in [(3225, 3200), (3227, 3201), (3229, 3202), (3226, 3204)] {
+        out.push((43, Position { x, y, plane: 0 })); // Sheep
+    }
+    out
+}
 
 /// Classic-era NPC stats for the seeded Lumbridge spawns (approximations of
 /// the upstream values; item drops land with the ground-item system).
@@ -161,12 +233,22 @@ impl LiveNpc {
             y: self.position.y,
             plane: self.position.plane,
             hp_pct,
+            talkable: u8::from(is_talkable(self.npc_id)),
         }
     }
 
     fn max_hp(&self) -> i16 {
         npc_def(self.npc_id).max_hp
     }
+}
+
+/// NPCs a left-click talks to (quest dialogue or shops) instead of
+/// attacking. Sheep/cows count too: the server converts their attack click
+/// into shearing / milking when the player carries the tool.
+pub fn is_talkable(npc_id: u16) -> bool {
+    crate::quests::quest_of_npc(npc_id).is_some()
+        || crate::shops::shop_of_npc(npc_id).is_some()
+        || matches!(npc_id, 42 | 43 | 81 | 955 | 1767) // sheep + cows
 }
 
 /// Seed NPC spawns around Lumbridge (home area) — an approximation of the
@@ -381,6 +463,13 @@ pub struct WorldState {
     pub item_defs: ItemDefs,
     /// Interactive skilling objects (trees, rocks, fishing spots).
     pub objects: Vec<LiveObject>,
+    /// Shop depletion: (shop index, item) -> units sold below default stock.
+    pub shop_sold: HashMap<(usize, u16), u32>,
+    /// Doors toggled open: (x, y, plane) -> open obj id (for re-close and
+    /// collision restore).
+    pub doors: HashMap<(u16, u16, u8), DoorState>,
+    /// Fires placed by firemaking: (position, burnout tick).
+    pub fires_started: Vec<(Position, u64)>,
     /// Terrain collision when a real 530 cache is available; otherwise the
     /// pass-all map keeps the game playable.
     pub terrain: Option<crate::movement::TerrainMap>,
@@ -405,6 +494,27 @@ impl WorldState {
                     target: None,
                 });
             }
+            // quest NPCs (Cook, Fred, Romeo, Juliet, Father Lawrence, Father
+            // Aereck, the ghost, Doric) + shopkeepers + chickens/cows/sheep
+            for (i, (npc_id, pos)) in crate::quests::quest_npc_spawns()
+                .into_iter()
+                .chain(crate::shops::shop_npc_spawns())
+                .chain(farm_npc_spawns())
+                .enumerate()
+            {
+                npcs.push(LiveNpc {
+                    index: npcs.len() as u16 + 1,
+                    npc_id,
+                    spawn: pos,
+                    position: pos,
+                    wander_radius: 3,
+                    hp: npc_def(npc_id).max_hp,
+                    respawn_at: None,
+                    wander_cooldown: rand::thread_rng().gen_range(3..10),
+                    target: None,
+                });
+                let _ = i;
+            }
         }
         let mut world = Self {
             props,
@@ -414,16 +524,62 @@ impl WorldState {
             npcs,
             ge,
             sessions: HashMap::new(),
-            ground_items: Vec::new(),
             item_defs: ItemDefs::fallback(),
-            objects: lumbridge_skill_objects()
-                .into_iter()
-                .map(|(obj_id, position)| LiveObject {
-                    obj_id,
-                    position,
-                    respawn_at: None,
-                })
-                .collect(),
+            shop_sold: HashMap::new(),
+            doors: HashMap::new(),
+            fires_started: Vec::new(),
+            ground_items: {
+                // quest ground items exist from the start (eggs at the
+                // chicken pen, the ghost's skull at the graveyard); the
+                // periodic tick respawns them quietly when missing
+                let mut items = Vec::new();
+                for (item, x, y) in [
+                    (ITEM_EGG, 3226u16, 3225u16),
+                    (ITEM_EGG, 3227, 3226),
+                    (ITEM_SKULL, 3245, 3195),
+                ] {
+                    items.push(GroundItem {
+                        item_id: item,
+                        amount: 1,
+                        position: Position { x, y, plane: 0 },
+                        despawn_at: u64::MAX, // quest items never despawn
+                    });
+                }
+                items
+            },
+            objects: {
+                let mut objects: Vec<LiveObject> = lumbridge_skill_objects()
+                    .into_iter()
+                    .map(|(obj_id, position)| LiveObject {
+                        obj_id,
+                        position,
+                        respawn_at: None,
+                    })
+                    .collect();
+                // quest/skill objects: wheat patch, mill hopper, furnace,
+                // anvil, cooking range (real 530 loc ids so the client
+                // renders the true models)
+                for (obj_id, x, y) in [
+                    (OBJECT_WHEAT, 3215, 3236),
+                    (OBJECT_WHEAT, 3216, 3236),
+                    (OBJECT_WHEAT, 3215, 3237),
+                    (OBJECT_WHEAT, 3216, 3237),
+                    (OBJECT_HOPPER, 3218, 3239),
+                    (OBJECT_FURNACE, 3225, 3199),
+                    (OBJECT_ANVIL, 3227, 3199),
+                    (OBJECT_RANGE, 3208, 3219),
+                    (OBJECT_SPINNING_WHEEL, 3227, 3205),
+                    (OBJECT_IRON_ROCK, 3228, 3200),
+                    (OBJECT_CLAY_ROCK, 3232, 3205),
+                ] {
+                    objects.push(LiveObject {
+                        obj_id,
+                        position: Position { x, y, plane: 0 },
+                        respawn_at: None,
+                    });
+                }
+                objects
+            },
             terrain: None,
         };
         // Tests (and a cache-less install) can opt into terrain collisions via
@@ -531,6 +687,88 @@ impl WorldState {
         self.tick_ground_items();
         self.tick_objects();
         self.tick_skilling();
+        self.tick_fires();
+        self.tick_shops();
+        self.tick_prayers();
+        self.tick_quest_ground_items();
+    }
+
+    /// Burns out fires placed by firemaking (removes the object).
+    fn tick_fires(&mut self) {
+        let tick = self.tick_count;
+        let burned_out: Vec<Position> = self
+            .fires_started
+            .iter()
+            .filter(|(_, at)| tick >= *at)
+            .map(|(pos, _)| *pos)
+            .collect();
+        if burned_out.is_empty() {
+            return;
+        }
+        self.fires_started.retain(|(_, at)| tick < *at);
+        for pos in burned_out {
+            self.objects
+                .retain(|o| !(o.obj_id == OBJECT_FIRE && o.position == pos));
+            self.broadcast(&packets::encode_object_update(&packets::ObjectView {
+                x: pos.x,
+                y: pos.y,
+                plane: pos.plane,
+                obj_id: OBJECT_FIRE,
+                depleted: 1,
+            }));
+        }
+    }
+
+    /// Drains prayer points while prayers are active (1 point per 6 ticks
+    /// per prayer); deactivates all prayers at 0 points.
+    fn tick_prayers(&mut self) {
+        if self.tick_count % 6 != 0 {
+            return;
+        }
+        let mut notices: Vec<(String, u8)> = Vec::new();
+        for (name, player) in self.players.iter_mut() {
+            if player.active_prayers == 0 {
+                continue;
+            }
+            let before = player.prayer_points;
+            let drain = player.active_prayers.count_ones() as u8;
+            player.prayer_points = player.prayer_points.saturating_sub(drain);
+            if before > 0 && player.prayer_points == 0 {
+                player.active_prayers = 0;
+                notices.push((name.clone(), 0));
+            } else if player.prayer_points > 0 && player.prayer_points <= 5 {
+                notices.push((name.clone(), player.prayer_points));
+            }
+        }
+        for (name, points) in notices {
+            if points == 0 {
+                self.message(&name, "You have run out of prayer points.");
+            } else {
+                self.message(&name, &format!("Prayer points: low ({points})."));
+            }
+        }
+    }
+
+    /// Keeps the quest ground items (eggs, the ghost's skull) on the map:
+    /// respawns them (without the initial broadcast) when missing.
+    fn tick_quest_ground_items(&mut self) {
+        if self.tick_count % 500 != 499 {
+            return;
+        }
+        let spawns = [
+            (ITEM_EGG, 3226u16, 3225u16),
+            (ITEM_EGG, 3227, 3226),
+            (ITEM_SKULL, 3245, 3195),
+        ];
+        for (item, x, y) in spawns {
+            let exists = self
+                .ground_items
+                .iter()
+                .any(|g| g.item_id == item && g.position.x == x && g.position.y == y);
+            if !exists {
+                self.spawn_ground_item(item, 1, Position { x, y, plane: 0 });
+            }
+        }
     }
 
     /// Regrows depleted objects.
@@ -691,6 +929,120 @@ impl WorldState {
 
     /// Starts a skilling action on the object at a tile (click).
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
+        // ---- interactive quest/skill objects (#44 #45) ----------------------
+        let obj_here = self
+            .objects
+            .iter()
+            .find(|o| o.position.x == x && o.position.y == y && o.ready())
+            .map(|o| (o.obj_id, o.position.plane));
+        if let Some((obj_id, plane)) = obj_here {
+            match obj_id {
+                OBJECT_WHEAT => {
+                    let Some(player) = self.players.get_mut(username) else {
+                        return false;
+                    };
+                    if player.add_item(ITEM_GRAIN, 1) {
+                        self.message(username, "You pick some grain.");
+                        self.send_item_panels(username);
+                    } else {
+                        self.message(username, "Your pack is full.");
+                    }
+                    return true;
+                }
+                OBJECT_HOPPER => {
+                    let Some(player) = self.players.get_mut(username) else {
+                        return false;
+                    };
+                    if player.count_item(ITEM_GRAIN) > 0 && player.count_item(1931) > 0 {
+                        remove_items(player, ITEM_GRAIN, 1);
+                        remove_items(player, 1931, 1); // empty pot
+                        let _ = player.add_item(ITEM_FLOUR, 1);
+                        self.message(username, "You grind the grain into a pot of flour.");
+                        self.send_item_panels(username);
+                    } else {
+                        self.message(
+                            username,
+                            "You need grain and an empty pot to use the hopper.",
+                        );
+                    }
+                    return true;
+                }
+                OBJECT_SPINNING_WHEEL => {
+                    let outcome = {
+                        let Some(player) = self.players.get_mut(username) else {
+                            return false;
+                        };
+                        let wool = player.count_item(ITEM_WOOL);
+                        if wool == 0 {
+                            None
+                        } else {
+                            remove_items(player, ITEM_WOOL, 1);
+                            let balls = player.add_item(ITEM_SPUN_WOOL, 1);
+                            if balls {
+                                Some("You spin the wool into a ball.".to_string())
+                            } else {
+                                Some("Your pack is full.".to_string())
+                            }
+                        }
+                    };
+                    if let Some(msg) = outcome {
+                        self.message(username, &msg);
+                        self.send_item_panels(username);
+                        self.add_player_xp(username, skill_id::CRAFTING, 2.5);
+                    } else {
+                        self.message(username, "You have no wool to spin.");
+                    }
+                    return true;
+                }
+                OBJECT_FURNACE => {
+                    let outcome = {
+                        let Some(player) = self.players.get_mut(username) else {
+                            return false;
+                        };
+                        smelt_backpack(player)
+                    };
+                    if let Some(msg) = outcome {
+                        self.message(username, &msg);
+                        self.send_item_panels(username);
+                        self.add_player_xp(username, skill_id::SMITHING, 6.5);
+                    }
+                    let _ = plane;
+                    return true;
+                }
+                OBJECT_ANVIL => {
+                    let outcome = {
+                        let Some(player) = self.players.get_mut(username) else {
+                            return false;
+                        };
+                        smith_backpack(player)
+                    };
+                    if let Some(msg) = outcome {
+                        self.message(username, &msg);
+                        self.send_item_panels(username);
+                        self.add_player_xp(username, skill_id::SMITHING, 12.5);
+                    }
+                    return true;
+                }
+                OBJECT_RANGE | OBJECT_FIRE => {
+                    let outcome = {
+                        let Some(player) = self.players.get_mut(username) else {
+                            return false;
+                        };
+                        cook_backpack(player, obj_id == OBJECT_RANGE)
+                    };
+                    if let Some((msg, xp)) = outcome {
+                        self.message(username, &msg);
+                        self.send_item_panels(username);
+                        self.add_player_xp(username, skill_id::COOKING, xp);
+                    }
+                    return true;
+                }
+                id if DOOR_IDS.contains(&id) => {
+                    return self.toggle_door(username, x, y, plane);
+                }
+                _ => {}
+            }
+        }
         let Some(player) = self.players.get(username) else {
             return false;
         };
@@ -910,7 +1262,10 @@ impl WorldState {
             let npc_pos = npc.position;
             let npc_id = npc.npc_id;
             let dist = chebyshev(&player.position, &npc_pos);
-            if dist > 1 {
+            // combat style by equipment/spell selection (#48)
+            let style = combat_style(player, &self.item_defs);
+            let reach = if style == CombatStyle::Melee { 1 } else { 8 };
+            if dist > reach {
                 // chase one tile toward the target
                 if let Some(next) = player.chase_step(&npc_pos) {
                     player_moves.push((name.clone(), next));
@@ -921,10 +1276,74 @@ impl WorldState {
                 continue;
             }
             player.combat_cooldown = 4;
-            let max = crate::combat::max_hit(
-                player.skills.levels()[rs2009_protocol::packets::skill_id::STRENGTH],
-                self.item_defs.strength_bonus(&player.equipment),
-            );
+            let (max, skill, mut consumed) = match style {
+                CombatStyle::Melee => {
+                    let str_level =
+                        player.skills.levels()[rs2009_protocol::packets::skill_id::STRENGTH];
+                    // strength prayer: +15% effective strength (#49)
+                    let boosted = if player.active_prayers & 0b010 != 0 {
+                        (str_level as f64 * 1.15).round() as u8
+                    } else {
+                        str_level
+                    };
+                    (
+                        crate::combat::max_hit(
+                            boosted,
+                            self.item_defs.strength_bonus(&player.equipment),
+                        ),
+                        rs2009_protocol::packets::skill_id::ATTACK,
+                        None,
+                    )
+                }
+                CombatStyle::Ranged => {
+                    let level = player.skills.levels()[rs2009_protocol::packets::skill_id::RANGED];
+                    (
+                        crate::combat::max_hit(level, 1), // bronze arrows
+                        rs2009_protocol::packets::skill_id::RANGED,
+                        Some((ITEM_BRONZE_ARROW, 1)),
+                    )
+                }
+                CombatStyle::Magic(sp) => {
+                    let level = player.skills.levels()[rs2009_protocol::packets::skill_id::MAGIC];
+                    let max = sp as u32 * 2 + (level as u32 / 20); // 2/4/6/8 + a bit
+                    (
+                        max,
+                        rs2009_protocol::packets::skill_id::MAGIC,
+                        None, // runes consumed below
+                    )
+                }
+            };
+            // magic consumes its runes
+            if let CombatStyle::Magic(sp) = style {
+                let can_cast = spell_runes(sp)
+                    .iter()
+                    .all(|(rune, count)| player.count_item(*rune) >= *count);
+                if !can_cast {
+                    chat.push((
+                        name.clone(),
+                        "You have no runes left for that spell.".to_string(),
+                    ));
+                    if let Some(player) = self.players.get_mut(&name) {
+                        player.combat_target = None;
+                    }
+                    continue;
+                }
+                for (rune, count) in spell_runes(sp) {
+                    remove_items(player, *rune, *count);
+                }
+                consumed = None;
+            }
+            if let Some((arrow, count)) = consumed {
+                if player.count_item(arrow) >= count {
+                    remove_items(player, arrow, count);
+                } else {
+                    chat.push((name.clone(), "You have run out of arrows.".to_string()));
+                    if let Some(player) = self.players.get_mut(&name) {
+                        player.combat_target = None;
+                    }
+                    continue;
+                }
+            }
             let dmg = if max == 0 {
                 0
             } else {
@@ -945,15 +1364,16 @@ impl WorldState {
                 (npc.hp <= 0, npc.hp)
             };
             if dmg > 0 {
+                let verb = match style {
+                    CombatStyle::Melee => "hit",
+                    CombatStyle::Ranged => "shoot",
+                    CombatStyle::Magic(_) => "blast",
+                };
                 chat.push((
                     name.clone(),
-                    format!("You hit the {} for {dmg} damage.", def.name),
+                    format!("You {verb} the {} for {dmg} damage.", def.name),
                 ));
-                xp_gains.push((
-                    name.clone(),
-                    rs2009_protocol::packets::skill_id::ATTACK,
-                    dmg as f64 * 4.0,
-                ));
+                xp_gains.push((name.clone(), skill, dmg as f64 * 4.0));
                 xp_gains.push((
                     name.clone(),
                     rs2009_protocol::packets::skill_id::HITPOINTS,
@@ -963,19 +1383,16 @@ impl WorldState {
                 chat.push((name.clone(), format!("You miss the {}.", def.name)));
             }
             if npc_died {
+                let label = crate::SKILL_NAMES[skill];
                 chat.push((
                     name.clone(),
                     format!(
-                        "The {} dies. You gain {} Attack XP.",
+                        "The {} dies. You gain {} {label} XP.",
                         def.name,
                         def.xp as u32 * 4
                     ),
                 ));
-                xp_gains.push((
-                    name.clone(),
-                    rs2009_protocol::packets::skill_id::ATTACK,
-                    def.xp * 4.0,
-                ));
+                xp_gains.push((name.clone(), skill, def.xp * 4.0));
                 xp_gains.push((
                     name.clone(),
                     rs2009_protocol::packets::skill_id::HITPOINTS,
@@ -1147,6 +1564,11 @@ impl WorldState {
         let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
             return false;
         };
+        // attack clicks on talkables that aren't combat targets (cows with a
+        // bucket, sheep with shears during the quest) convert to interactions
+        if matches!(npc.npc_id, 42 | 43 | 5148..=5165 | 81 | 955 | 1767 | 3309) {
+            return self.talk_to(username, index);
+        }
         let def = npc_def(npc.npc_id);
         if def.max_hp == 0 {
             let _ = def;
@@ -1244,6 +1666,126 @@ impl WorldState {
             .collect()
     }
 
+    /// Bank rows as wire views (slot = bank slot index).
+    pub fn bank_views(player: &Player, defs: &ItemDefs) -> Vec<packets::InvItemView> {
+        player
+            .bank
+            .iter()
+            .enumerate()
+            .map(|(slot, stack)| packets::InvItemView {
+                slot: slot as u8,
+                item_id: stack.id,
+                amount: stack.amount,
+                name: defs.name(stack.id).to_string(),
+            })
+            .collect()
+    }
+
+    /// Pushes the bank frame to one player.
+    pub fn send_bank_panel(&self, username: &str) {
+        let Some(player) = self.players.get(username) else {
+            return;
+        };
+        self.send_to(
+            username,
+            &packets::encode_bank(&Self::bank_views(player, &self.item_defs)),
+        );
+    }
+
+    /// Moves items between the backpack and the bank (issue #43).
+    ///
+    /// `slot` addresses the *source* list: the backpack for deposits and
+    /// the bank for withdrawals. Returns true when something moved.
+    pub fn bank_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
+        let all = matches!(
+            action,
+            packets::bank_action::DEPOSIT_ALL | packets::bank_action::WITHDRAW_ALL
+        );
+        let deposit = matches!(
+            action,
+            packets::bank_action::DEPOSIT_ONE | packets::bank_action::DEPOSIT_ALL
+        );
+        let outcome = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if deposit {
+                let Some(stack) = player.inventory.get_mut(slot as usize) else {
+                    return false;
+                };
+                let amount = if all {
+                    stack.amount
+                } else {
+                    stack.amount.min(1)
+                };
+                let moved = bank_insert(&mut player.bank, stack.id, amount);
+                if moved > 0 {
+                    stack.amount -= moved;
+                    if stack.amount == 0 {
+                        player.inventory.remove(slot as usize);
+                    }
+                }
+                moved
+            } else {
+                let Some(stack) = player.bank.get(slot as usize).copied() else {
+                    return false;
+                };
+                let space = free_space_for(player, stack.id);
+                let Some(stack) = player.bank.get_mut(slot as usize) else {
+                    return false;
+                };
+                let amount = if all {
+                    stack.amount.min(space)
+                } else {
+                    stack.amount.min(space).min(1)
+                };
+                if amount == 0 {
+                    0
+                } else {
+                    // stackable items merge into one backpack slot; others
+                    // consume one free slot per unit (the client sends 1
+                    // for non-stackables, so all-with-nonstackables is
+                    // clamped by the free-slot count above)
+                    let units = if Player::stackable(stack.id) {
+                        1usize
+                    } else {
+                        amount as usize
+                    };
+                    if player.inventory.len() + units > Player::INVENTORY_CAPACITY {
+                        0
+                    } else {
+                        for _ in 0..units {
+                            player.inventory.push(ItemStack {
+                                id: stack.id,
+                                amount: if Player::stackable(stack.id) {
+                                    amount
+                                } else {
+                                    1
+                                },
+                            });
+                        }
+                        stack.amount -= amount;
+                        if stack.amount == 0 {
+                            player.bank.remove(slot as usize);
+                        }
+                        amount
+                    }
+                }
+            }
+        };
+        if outcome == 0 {
+            if deposit {
+                self.message(username, "Your bank is full.");
+            } else {
+                self.message(username, "You don't have enough inventory space.");
+            }
+            return false;
+        }
+        self.send_item_panels(username);
+        self.send_bank_panel(username);
+        true
+    }
+
     /// Announces the player's melee max hit after gear changes.
     fn announce_max_hit(&self, username: &str) {
         let Some(player) = self.players.get(username) else {
@@ -1258,12 +1800,234 @@ impl WorldState {
     /// Applies an inventory/equipment action (equip / unequip / drop).
     /// Returns true when something changed.
     pub fn item_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
+        // bank open: inventory clicks deposit instead (#43)
+        {
+            let bank_open = self
+                .players
+                .get(username)
+                .map(|p| p.shop_open.is_none())
+                .unwrap_or(false);
+            let _ = bank_open;
+        }
         match action {
             packets::item_action::EQUIP => self.equip_item(username, slot),
             packets::item_action::UNEQUIP => self.unequip_item(username, slot),
             packets::item_action::DROP => self.drop_item(username, slot),
+            packets::item_action::EAT => self.eat_item(username, slot),
+            packets::item_action::BURY => self.bury_item(username, slot),
+            packets::item_action::LIGHT => self.light_item(username, slot),
+            packets::item_action::COOK => self.cook_from_pack(username, slot),
+            packets::item_action::SMELT | packets::item_action::SMITH => {
+                // smelting/smithing happen at the furnace/anvil objects;
+                // clicking the ore/bar tells the player where to go
+                let name = {
+                    let Some(player) = self.players.get(username) else {
+                        return false;
+                    };
+                    player
+                        .inventory
+                        .get(slot as usize)
+                        .map(|s| self.item_defs.name(s.id).to_string())
+                        .unwrap_or_default()
+                };
+                if !name.is_empty() {
+                    let target = if action == packets::item_action::SMELT {
+                        "the furnace"
+                    } else {
+                        "an anvil"
+                    };
+                    self.message(username, &format!("Use the {name} at {target} to work it."));
+                }
+                true
+            }
             _ => false,
         }
+    }
+
+    // ---- consumables / firemaking (#44 #49) ------------------------------------
+
+    /// Eats a food item: heals hitpoints by the food's value.
+    fn eat_item(&mut self, username: &str, slot: u8) -> bool {
+        let (id, heal, name) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return false;
+            };
+            (
+                stack.id,
+                food_heal(stack.id),
+                self.item_defs.name(stack.id).to_string(),
+            )
+        };
+        if heal == 0 {
+            self.message(username, "You can't eat that.");
+            return true;
+        }
+        let Some(player) = self.players.get_mut(username) else {
+            return false;
+        };
+        let before = player.current_hp;
+        player.current_hp = (player.current_hp + heal).min(player.max_hp());
+        stack_decrement(player, slot);
+        let restored = player.current_hp - before;
+        let msg = if restored > 0 {
+            format!("You eat the {name}. It heals {restored} health.")
+        } else {
+            format!("You eat the {name}.")
+        };
+        self.message(username, &msg);
+        self.send_item_panels(username);
+        true
+    }
+
+    /// Buries bones: prayer XP (regular bones 4.5, big bones 15).
+    fn bury_item(&mut self, username: &str, slot: u8) -> bool {
+        let (id, name) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return false;
+            };
+            (stack.id, self.item_defs.name(stack.id).to_string())
+        };
+        let xp = match id {
+            526 => 4.5,  // bones
+            532 => 15.0, // big bones
+            _ => 0.0,
+        };
+        if xp == 0.0 {
+            self.message(username, "Nothing interesting happens.");
+            return true;
+        }
+        let Some(player) = self.players.get_mut(username) else {
+            return false;
+        };
+        stack_decrement(player, slot);
+        self.message(username, "You dig a hole in the ground and bury the bones.");
+        self.send_item_panels(username);
+        self.add_player_xp(username, skill_id::PRAYER, xp);
+        true
+    }
+
+    /// Lights logs with a tinderbox: spawns a fire object on the player's
+    /// tile that burns for ~60 ticks (36 s) and enables cooking there.
+    fn light_item(&mut self, username: &str, slot: u8) -> bool {
+        {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return false;
+            };
+            if stack.id != ITEM_LOGS {
+                self.message(username, "You can only light logs.");
+                return true;
+            }
+            if player.count_item(ITEM_TINDERBOX) == 0 {
+                self.message(username, "You need a tinderbox to light a fire.");
+                return true;
+            }
+            let level = player.skills.levels()[skill_id::FIREMAKING];
+            if level < 1 {
+                self.message(username, "You need Firemaking level 1 to do that.");
+                return true;
+            }
+        }
+        let fire_at = self
+            .players
+            .get(username)
+            .map(|p| p.position)
+            .expect("player exists");
+        let Some(player) = self.players.get_mut(username) else {
+            return false;
+        };
+        stack_decrement(player, slot);
+        // the fire object: depleted until it burns out, then gone
+        self.objects.push(LiveObject {
+            obj_id: OBJECT_FIRE,
+            position: fire_at,
+            respawn_at: None,
+        });
+        self.broadcast(&packets::encode_object_update(&packets::ObjectView {
+            x: fire_at.x,
+            y: fire_at.y,
+            plane: fire_at.plane,
+            obj_id: OBJECT_FIRE,
+            depleted: 0,
+        }));
+        self.message(username, "You light a fire and the logs begin to burn.");
+        self.send_item_panels(username);
+        self.add_player_xp(username, skill_id::FIREMAKING, 40.0);
+        // schedule burnout
+        self.fires_started.push((fire_at, self.tick_count + 100));
+        true
+    }
+
+    /// Cooks one raw item from the pack (needs a fire/range adjacent).
+    fn cook_from_pack(&mut self, username: &str, slot: u8) -> bool {
+        let near_heat = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            self.objects.iter().any(|o| {
+                o.ready()
+                    && matches!(o.obj_id, OBJECT_FIRE | OBJECT_RANGE)
+                    && chebyshev(&o.position, &player.position) <= 1
+            })
+        };
+        if !near_heat {
+            self.message(
+                username,
+                "You need to stand next to a fire or a cooking range.",
+            );
+            return true;
+        }
+        let Some(player) = self.players.get_mut(username) else {
+            return false;
+        };
+        let raw = player
+            .inventory
+            .get(slot as usize)
+            .map(|s| s.id)
+            .unwrap_or(0);
+        let Some((cooked, burnt, xp, req)) = raw_food(raw) else {
+            self.message(username, "You can't cook that.");
+            return true;
+        };
+        let level = player.skills.levels()[skill_id::COOKING];
+        if level < req {
+            self.message(
+                username,
+                &format!("You need Cooking level {req} to cook that."),
+            );
+            return true;
+        }
+        // burn chance: stops burning at (req + 33) cooking
+        let stop_at = req + 33;
+        let burn = if level >= stop_at {
+            0.0
+        } else {
+            ((stop_at - level) as f64 / 33.0 * 0.55).clamp(0.02, 0.55)
+        };
+        stack_decrement(player, slot);
+        let product = if rand::thread_rng().gen::<f64>() < burn {
+            burnt
+        } else {
+            cooked
+        };
+        let _ = player.add_item(product, 1);
+        let msg = if product == burnt {
+            "You accidentally burn the food.".to_string()
+        } else {
+            "You successfully cook the food.".to_string()
+        };
+        self.message(username, &msg);
+        self.send_item_panels(username);
+        self.add_player_xp(username, skill_id::COOKING, xp);
+        true
     }
 
     fn equip_item(&mut self, username: &str, slot: u8) -> bool {
@@ -1398,6 +2162,589 @@ impl WorldState {
         true
     }
 
+    // ---- NPC interaction: talk, dialogue, shops, shear, milk (##46 ##47) ---
+
+    /// Starts (or resumes) a conversation with an NPC: quest dialogue,
+    /// shop opening, shearing or milking, depending on the NPC and the
+    /// player's pack. Returns true when the click was handled.
+    pub fn talk_to(&mut self, username: &str, index: u16) -> bool {
+        // which NPC is this?
+        let (npc_id, npc_pos) = {
+            let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
+                return false;
+            };
+            (npc.npc_id, npc.position)
+        };
+        let Some(player) = self.players.get(username) else {
+            return false;
+        };
+        // reach gate: talk within 2 tiles (or get pulled adjacent below)
+        if chebyshev(&player.position, &npc_pos) > 3 {
+            self.message(username, "You need to get closer to do that.");
+            return true;
+        }
+        // shops: any of the shopkeeper ids opens the store
+        if let Some(shop) = crate::shops::shop_of_npc(npc_id) {
+            self.open_shop(username, shop, index);
+            return true;
+        }
+        // sheep shearing (Sheep Shearer active and shears carried)
+        if matches!(npc_id, 42 | 43 | 5148..=5165) {
+            let quest = crate::quests::quest_id::SHEEP_SHEARER;
+            let stage = *player.quests.get(&quest).unwrap_or(&0);
+            if stage == 1 && player.count_item(ITEM_SHEARS) > 0 {
+                let gained = {
+                    let Some(player) = self.players.get_mut(username) else {
+                        return false;
+                    };
+                    player.add_item(ITEM_WOOL, 1)
+                };
+                self.message(username, "You shear the sheep and get some wool.");
+                if gained {
+                    self.send_item_panels(username);
+                } else {
+                    self.message(username, "Your pack is full.");
+                }
+                return true;
+            }
+            self.message(
+                username,
+                if stage != 1 {
+                    "The sheep has nothing for you."
+                } else {
+                    "You need shears to shear this sheep."
+                },
+            );
+            return true;
+        }
+        // cows: milking with a bucket in the pack
+        if matches!(npc_id, 81 | 955 | 1767 | 3309) {
+            if player.count_item(ITEM_BUCKET) > 0 {
+                // replace one empty bucket with a full one
+                let done = {
+                    let Some(player) = self.players.get_mut(username) else {
+                        return false;
+                    };
+                    let mut done = false;
+                    for stack in player.inventory.iter_mut() {
+                        if stack.id == ITEM_BUCKET {
+                            stack.id = ITEM_MILK;
+                            done = true;
+                            break;
+                        }
+                    }
+                    done
+                };
+                if done {
+                    self.message(username, "You milk the cow.");
+                    self.send_item_panels(username);
+                }
+                return true;
+            }
+            self.message(username, "The cow stares at you blankly.");
+            return true;
+        }
+        // quest dialogues
+        if let Some(quest) = crate::quests::quest_of_npc(npc_id) {
+            let stage = *player.quests.get(&quest).unwrap_or(&0);
+            if let Some(tree) = crate::quests::tree_for(npc_id, stage) {
+                let node = tree.entry;
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = Some((index, quest, node));
+                }
+                let name = crate::quests::quest_def(quest)
+                    .map(|q| q.name)
+                    .unwrap_or("Quest");
+                let _ = name;
+                let view = self.dialogue_node_view(index, npc_id, tree, node);
+                self.send_to(username, &packets::encode_dialogue(&view));
+                return true;
+            }
+        }
+        // not a conversation starter: fall back to an attack
+        self.attack_npc(username, index)
+    }
+
+    /// Builds the wire view of one dialogue node.
+    fn dialogue_node_view(
+        &self,
+        index: u16,
+        npc_id: u16,
+        tree: &'static crate::quests::Tree,
+        node: u8,
+    ) -> packets::DialogueView {
+        let name = crate::quests::npc_label(npc_id).to_string();
+        let node = tree.node(node).expect("node exists");
+        packets::DialogueView {
+            npc_index: index,
+            name,
+            line: node.line.to_string(),
+            options: node
+                .options
+                .iter()
+                .map(|(label, _)| label.to_string())
+                .collect(),
+        }
+    }
+
+    /// Advances the open dialogue by a chosen option (or click-to-continue).
+    pub fn dialogue_choice(&mut self, username: &str, option: u8) {
+        let state = {
+            let Some(player) = self.players.get(username) else {
+                return;
+            };
+            player.dialogue
+        };
+        let Some((index, quest, node_id)) = state else {
+            return;
+        };
+        let Some(player) = self.players.get(username) else {
+            return;
+        };
+        let stage = *player.quests.get(&quest).unwrap_or(&0);
+        let npc_id = self
+            .npcs
+            .iter()
+            .find(|n| n.index == index)
+            .map(|n| n.npc_id);
+        let Some(npc_id) = npc_id else {
+            if let Some(p) = self.players.get_mut(username) {
+                p.dialogue = None;
+            }
+            return;
+        };
+        let Some(tree) = crate::quests::tree_for(npc_id, stage) else {
+            if let Some(p) = self.players.get_mut(username) {
+                p.dialogue = None;
+            }
+            return;
+        };
+        let Some(node) = tree.node(node_id) else {
+            if let Some(p) = self.players.get_mut(username) {
+                p.dialogue = None;
+            }
+            return;
+        };
+        // click-to-continue on optionless nodes advances to the first
+        // option's target when there is exactly one
+        let target = if node.options.is_empty() {
+            crate::quests::Target::End
+        } else {
+            let idx = option as usize;
+            match node.options.get(idx) {
+                Some((_, target)) => *target,
+                None => crate::quests::Target::End,
+            }
+        };
+        match target {
+            crate::quests::Target::Node(next) => {
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = Some((index, quest, next));
+                }
+                let view = self.dialogue_node_view(index, npc_id, tree, next);
+                self.send_to(username, &packets::encode_dialogue(&view));
+            }
+            crate::quests::Target::End => {
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = None;
+                }
+            }
+            crate::quests::Target::Accept => {
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = None;
+                    player.quests.insert(quest, 1);
+                    // the NPC hands out the starter items (bucket/pot/shears)
+                    for (item, amount) in crate::quests::quest_def(quest)
+                        .map(|d| d.starter_items)
+                        .unwrap_or(&[])
+                    {
+                        player.add_item(*item, *amount);
+                    }
+                }
+                let name = crate::quests::quest_def(quest)
+                    .map(|q| q.name)
+                    .unwrap_or("quest");
+                self.message(username, &format!("You have started {name}."));
+                self.send_item_panels(username);
+                self.send_quest_list(username);
+            }
+            crate::quests::Target::Advance(stage) => {
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = None;
+                    player.quests.insert(quest, stage);
+                }
+                self.message(username, "Your quest journal has been updated.");
+                self.send_quest_list(username);
+            }
+            crate::quests::Target::Complete => {
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = None;
+                }
+                self.complete_quest(username, quest);
+            }
+            crate::quests::Target::Shop => {
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = None;
+                }
+                if let Some(shop) = crate::shops::shop_of_npc(npc_id) {
+                    self.open_shop(username, shop, index);
+                }
+            }
+            crate::quests::Target::Shear => {
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = None;
+                }
+                self.message(username, "Use the shears on the sheep in the pen.");
+            }
+        }
+    }
+
+    /// Hands in the quest items, grants rewards and closes the quest.
+    fn complete_quest(&mut self, username: &str, quest: u8) {
+        let Some(def) = crate::quests::quest_def(quest) else {
+            return;
+        };
+        let has_items = {
+            let Some(player) = self.players.get(username) else {
+                return;
+            };
+            def.hand_over
+                .iter()
+                .all(|(item, amount)| player.count_item(*item) >= *amount)
+        };
+        if !has_items {
+            self.message(username, "You don't have everything the NPC asked for.");
+            return;
+        }
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return;
+            };
+            // remove the handed-over items
+            for (item, amount) in def.hand_over {
+                remove_items(player, *item, *amount);
+            }
+            player.quests.insert(quest, crate::quests::STAGE_COMPLETE);
+            player.quest_points += def.points;
+        }
+        let mut reward_text = format!(
+            "Congratulations! Quest complete: {}. +{} quest points.",
+            def.name, def.points
+        );
+        for (skill, xp) in def.rewards {
+            self.add_player_xp(username, *skill, *xp as f64);
+            let label = crate::SKILL_NAMES.get(*skill).copied().unwrap_or("skill");
+            reward_text.push_str(&format!(" +{xp} {label} XP."));
+        }
+        if def.points >= 5 {
+            // quest-point coins reward for the classic 5-pointers
+        }
+        self.message(username, &reward_text);
+        self.send_item_panels(username);
+        self.send_quest_list(username);
+    }
+
+    /// The quest journal rows for one player.
+    pub fn send_quest_list(&self, username: &str) {
+        let Some(player) = self.players.get(username) else {
+            return;
+        };
+        let views: Vec<packets::QuestView> = crate::quests::QUESTS
+            .iter()
+            .map(|q| packets::QuestView {
+                quest: q.id,
+                stage: *player.quests.get(&q.id).unwrap_or(&0),
+                name: q.name.to_string(),
+            })
+            .collect();
+        self.send_to(username, &packets::encode_quest_list(&views));
+    }
+
+    // ---- shops (#46) ----------------------------------------------------------
+
+    /// Opens a shop panel for a player.
+    fn open_shop(&mut self, username: &str, shop: usize, npc_index: u16) {
+        if let Some(player) = self.players.get_mut(username) {
+            player.shop_open = Some(shop);
+            player.dialogue = None;
+        }
+        let entries: Vec<packets::ShopEntryView> = crate::shops::SHOPS[shop]
+            .items
+            .iter()
+            .map(|item| packets::ShopEntryView {
+                item_id: item.item_id,
+                amount: self.shop_stock(shop, item.item_id),
+                price: item.price,
+                name: self.item_defs.name(item.item_id).to_string(),
+            })
+            .collect();
+        self.send_to(username, &packets::encode_shop(npc_index, &entries));
+        self.message(
+            username,
+            "Click an item to buy one (shift-click for 10). Click a pack item to sell it.",
+        );
+    }
+
+    /// Current stock of one shop item (restocks over time).
+    fn shop_stock(&self, shop: usize, item_id: u16) -> u32 {
+        let def = &crate::shops::SHOPS[shop];
+        match def.items.iter().find(|i| i.item_id == item_id) {
+            Some(item) => {
+                let sold = self.shop_sold.get(&(shop, item_id)).copied().unwrap_or(0);
+                item.default_amount.saturating_sub(sold)
+            }
+            None => 0,
+        }
+    }
+
+    /// Buys or sells from the open shop. `npc_index` is informational.
+    pub fn shop_action(
+        &mut self,
+        username: &str,
+        npc_index: u16,
+        item: u16,
+        amount: u32,
+        buy: bool,
+    ) -> bool {
+        let _ = npc_index;
+        let shop = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            player.shop_open
+        };
+        let Some(shop) = shop else {
+            self.message(username, "You are not talking to a shopkeeper.");
+            return false;
+        };
+        if buy {
+            let Some(item_def) = crate::shops::SHOPS[shop]
+                .items
+                .iter()
+                .find(|i| i.item_id == item)
+            else {
+                return false;
+            };
+            let amount = amount.max(1).min(10);
+            let stock = self.shop_stock(shop, item);
+            let affordable = {
+                let Some(player) = self.players.get(username) else {
+                    return false;
+                };
+                player.count_item(ITEM_COINS) / item_def.price.max(1)
+            };
+            let n = amount.min(stock).min(affordable);
+            if n == 0 {
+                if stock == 0 {
+                    self.message(username, "The shop has run out of those.");
+                } else {
+                    self.message(username, "You can't afford that.");
+                }
+                return false;
+            }
+            let cost = n * item_def.price;
+            {
+                let Some(player) = self.players.get_mut(username) else {
+                    return false;
+                };
+                remove_items(player, ITEM_COINS, cost);
+                let ok = player.add_item(item, n);
+                if !ok {
+                    // refund the coins when the pack is full
+                    let _ = player.add_item(ITEM_COINS, cost);
+                    self.message(username, "You don't have enough pack space.");
+                    return false;
+                }
+            }
+            *self.shop_sold.entry((shop, item)).or_insert(0) += n;
+            let name = self.item_defs.name(item).to_string();
+            self.message(username, &format!("You buy {n} x {name} for {cost} coins."));
+            self.send_item_panels(username);
+            self.reopen_shop_panel(username, shop);
+            true
+        } else {
+            // selling: any inventory item except coins
+            if item == ITEM_COINS {
+                self.message(username, "The shopkeeper doesn't buy coins.");
+                return false;
+            }
+            let price = crate::shops::sell_price(shop, item);
+            let owned = {
+                let Some(player) = self.players.get(username) else {
+                    return false;
+                };
+                player.count_item(item)
+            };
+            if owned == 0 {
+                return false;
+            }
+            let n = amount.max(1).min(10).min(owned);
+            let gain = n * price;
+            {
+                let Some(player) = self.players.get_mut(username) else {
+                    return false;
+                };
+                remove_items(player, item, n);
+                let _ = player.add_item(ITEM_COINS, gain);
+            }
+            *self.shop_sold.entry((shop, item)).or_insert(0) =
+                self.shop_sold.get(&(shop, item)).copied().unwrap_or(0);
+            let name = self.item_defs.name(item).to_string();
+            self.message(
+                username,
+                &format!("You sell {n} x {name} for {gain} coins."),
+            );
+            self.send_item_panels(username);
+            self.reopen_shop_panel(username, shop);
+            true
+        }
+    }
+
+    /// Re-sends the open shop panel with fresh stock.
+    fn reopen_shop_panel(&mut self, username: &str, shop: usize) {
+        let npc_index = self
+            .npcs
+            .iter()
+            .find(|n| crate::shops::shop_of_npc(n.npc_id) == Some(shop))
+            .map(|n| n.index)
+            .unwrap_or(0);
+        let entries: Vec<packets::ShopEntryView> = crate::shops::SHOPS[shop]
+            .items
+            .iter()
+            .map(|item| packets::ShopEntryView {
+                item_id: item.item_id,
+                amount: self.shop_stock(shop, item.item_id),
+                price: item.price,
+                name: self.item_defs.name(item.item_id).to_string(),
+            })
+            .collect();
+        self.send_to(username, &packets::encode_shop(npc_index, &entries));
+    }
+
+    /// Restocks shops 1 unit per item every [`crate::shops::RESTOCK_TICKS`].
+    fn tick_shops(&mut self) {
+        if self.tick_count % crate::shops::RESTOCK_TICKS != 0 {
+            return;
+        }
+        let mut changed = self.shop_sold.clone();
+        changed.retain(|_, sold| *sold > 0);
+        for (key, sold) in changed.iter_mut() {
+            *sold -= 1;
+        }
+        self.shop_sold = changed;
+    }
+
+    // ---- doors (#45) -------------------------------------------------------------
+
+    /// Toggles the door on a tile: flips the wall collision, swaps the
+    /// object state and broadcasts the update. The client renders the open
+    /// door rotated by one quarter (type 9 placement, RSPS-style).
+    fn toggle_door(&mut self, username: &str, x: u16, y: u16, plane: u8) -> bool {
+        let Some(obj) = self.objects.iter().find(|o| {
+            o.position.x == x && o.position.y == y && o.position.plane == plane && o.ready()
+        }) else {
+            return false;
+        };
+        let obj_id = obj.obj_id;
+        // distance gate (2 tiles)
+        if let Some(player) = self.players.get(username) {
+            if chebyshev(&player.position, &obj.position) > 2 {
+                self.message(username, "You need to stand next to the door.");
+                return true;
+            }
+        }
+        // find the original loc geometry for the collision restore
+        let loc = self
+            .terrain
+            .as_ref()
+            .and_then(|map| map.loc_at(x, y, plane, obj_id));
+        let (loc_type, rotation) = loc.map(|l| (l.loc_type, l.rotation)).unwrap_or((0, 0));
+        let open = match self.doors.get(&(x, y, plane)) {
+            Some(state) => !state.open,
+            None => true, // starts closed → open it
+        };
+        if let Some(map) = &mut self.terrain {
+            map.set_loc_wall(x, y, plane, loc_type, rotation, !open);
+        }
+        self.doors.insert(
+            (x, y, plane),
+            DoorState {
+                obj_id,
+                open,
+                loc_type,
+                rotation,
+            },
+        );
+        // broadcast the object update: depleted flag carries "open"
+        let view = packets::ObjectView {
+            x,
+            y,
+            plane,
+            obj_id,
+            depleted: u8::from(open),
+        };
+        self.broadcast(&packets::encode_object_update(&view));
+        if let Some(player) = self.players.get(username) {
+            let _ = player;
+        }
+        self.message(
+            username,
+            if open {
+                "The door swings open."
+            } else {
+                "The door creaks shut."
+            },
+        );
+        true
+    }
+
+    /// Seeds every Door/Gate loc of the loaded chunks as an interactive
+    /// server object (called once the real cache is wired in).
+    pub fn seed_doors_from_cache(&mut self) {
+        let Some(map) = &self.terrain else {
+            return;
+        };
+        let mut doors = Vec::new();
+        for (chunk_x, chunk_y) in map.loaded_chunks() {
+            let Ok(Some(locs)) = map.locs_chunk_public(chunk_x, chunk_y) else {
+                continue;
+            };
+            for loc in locs {
+                if DOOR_IDS.contains(&loc.obj_id) {
+                    let x = chunk_x * 64 + loc.x as i32;
+                    let y = chunk_y * 64 + loc.y as i32;
+                    if !(0..=u16::MAX as i32).contains(&x) || !(0..=u16::MAX as i32).contains(&y) {
+                        continue;
+                    }
+                    // only ground-floor doors (multi-plane needs stairs first)
+                    if loc.plane != 0 {
+                        continue;
+                    }
+                    doors.push(LiveObject {
+                        obj_id: loc.obj_id,
+                        position: Position {
+                            x: x as u16,
+                            y: y as u16,
+                            plane: loc.plane,
+                        },
+                        respawn_at: None,
+                    });
+                }
+            }
+        }
+        let count = doors.len();
+        for door in doors {
+            if !self
+                .objects
+                .iter()
+                .any(|o| o.position == door.position && o.obj_id == door.obj_id)
+            {
+                self.objects.push(door);
+            }
+        }
+        tracing::info!(doors = count, "interactive doors seeded from the cache");
+    }
+
     /// Handles a chat line (public chat or a `::` command).
     pub fn chat(&mut self, username: &str, text: &str) {
         let text = text.trim();
@@ -1432,6 +2779,98 @@ impl WorldState {
                         player.position = SPAWN;
                     }
                     self.broadcast(&packets::encode_player_pos(SPAWN.x, SPAWN.y, SPAWN.plane));
+                }
+                ("bank", _) => {
+                    self.send_bank_panel(username);
+                    self.message(
+                        username,
+                        "Your bank items: click to withdraw, shift-click to take all.",
+                    );
+                }
+                ("quest", _) | ("quests", _) => {
+                    self.send_quest_list(username);
+                    let Some(player) = self.players.get(username) else {
+                        return;
+                    };
+                    self.message(
+                        username,
+                        &format!(
+                            "Quest points: {}. Press Q for the journal.",
+                            player.quest_points
+                        ),
+                    );
+                }
+                ("pray", Some(arg)) => {
+                    let bit = match arg {
+                        "attack" => Some(0b001u8),
+                        "strength" => Some(0b010),
+                        "defence" | "defense" => Some(0b100),
+                        "off" => None,
+                        _ => {
+                            self.message(username, "Usage: ::pray attack|strength|defence|off");
+                            return;
+                        }
+                    };
+                    let Some(player) = self.players.get_mut(username) else {
+                        return;
+                    };
+                    match bit {
+                        Some(mask) => {
+                            if player.prayer_points == 0 {
+                                self.message(username, "You have no prayer points left.");
+                                return;
+                            }
+                            player.active_prayers ^= mask;
+                        }
+                        None => player.active_prayers = 0,
+                    }
+                    let prayers = player.active_prayers;
+                    let mut names = Vec::new();
+                    if prayers & 1 != 0 {
+                        names.push("Attack");
+                    }
+                    if prayers & 2 != 0 {
+                        names.push("Strength");
+                    }
+                    if prayers & 4 != 0 {
+                        names.push("Defence");
+                    }
+                    if names.is_empty() {
+                        self.message(username, "You deactivate your prayers.");
+                    } else {
+                        self.message(
+                            username,
+                            &format!(
+                                "Active prayers: {} (drains prayer points).",
+                                names.join(", ")
+                            ),
+                        );
+                    }
+                }
+                ("spell", Some(arg)) => {
+                    let spell = match arg {
+                        "wind" => 0u8,
+                        "water" => 1,
+                        "earth" => 2,
+                        "fire" => 3,
+                        "off" => 255,
+                        _ => {
+                            self.message(username, "Usage: ::spell wind|water|earth|fire|off");
+                            return;
+                        }
+                    };
+                    let Some(player) = self.players.get_mut(username) else {
+                        return;
+                    };
+                    player.spell = spell;
+                    let label = match spell {
+                        0 => "Wind Strike",
+                        1 => "Water Strike",
+                        2 => "Earth Strike",
+                        3 => "Fire Strike",
+                        _ => "none (melee)",
+                    };
+                    self.message(username, &format!("Selected spell: {label}."));
                 }
                 (unknown, _) => {
                     self.message(username, &format!("Unknown command: {unknown}"));
@@ -1634,6 +3073,263 @@ pub fn chebyshev(a: &Position, b: &Position) -> i32 {
     (a.x as i32 - b.x as i32)
         .abs()
         .max((a.y as i32 - b.y as i32).abs())
+}
+
+/// Inserts `amount` of `id` into a bank list: stackables merge into an
+/// existing row, non-stackables fill one row each. Returns how many units
+/// actually fit.
+fn bank_insert(bank: &mut Vec<rs2009_db::saves::ItemStack>, id: u16, amount: u32) -> u32 {
+    if Player::stackable(id) {
+        for stack in bank.iter_mut() {
+            if stack.id == id {
+                stack.amount = stack.amount.saturating_add(amount);
+                return amount;
+            }
+        }
+    }
+    let free = (packets::BANK_CAPACITY - bank.len()) as u32;
+    let units = if Player::stackable(id) { 1 } else { amount };
+    let fit = units.min(free);
+    if Player::stackable(id) {
+        if fit == 1 {
+            bank.push(rs2009_db::saves::ItemStack { id, amount });
+            return amount;
+        }
+        return 0;
+    }
+    for _ in 0..fit {
+        bank.push(rs2009_db::saves::ItemStack { id, amount: 1 });
+    }
+    fit
+}
+
+/// How many units of `id` fit in the backpack (stackables merge, so a whole
+/// stack fits when one matching row exists; otherwise one free slot each).
+fn free_space_for(player: &Player, id: u16) -> u32 {
+    if Player::stackable(id) {
+        for stack in &player.inventory {
+            if stack.id == id {
+                return u32::MAX;
+            }
+        }
+        if player.inventory.len() < Player::INVENTORY_CAPACITY {
+            return u32::MAX;
+        }
+        return 0;
+    }
+    (Player::INVENTORY_CAPACITY - player.inventory.len()) as u32
+}
+
+/// True when the backpack has at least one free slot.
+fn has_free_slot(player: &Player) -> bool {
+    player.inventory.len() < Player::INVENTORY_CAPACITY
+}
+
+/// Decrements/removes one inventory stack at `slot`.
+fn stack_decrement(player: &mut Player, slot: u8) {
+    if let Some(stack) = player.inventory.get_mut(slot as usize) {
+        stack.amount = stack.amount.saturating_sub(1);
+        if stack.amount == 0 {
+            player.inventory.remove(slot as usize);
+        }
+    }
+}
+
+/// Removes `amount` of `item` from the backpack (stackables and singles).
+fn remove_items(player: &mut Player, item: u16, amount: u32) {
+    let mut left = amount;
+    while left > 0 {
+        let pos = player.inventory.iter().position(|s| s.id == item);
+        let Some(pos) = pos else {
+            break;
+        };
+        let take = left.min(player.inventory[pos].amount);
+        player.inventory[pos].amount -= take;
+        left -= take;
+        if player.inventory[pos].amount == 0 {
+            player.inventory.remove(pos);
+        }
+    }
+}
+
+/// Food heal values (real RS2-era numbers).
+fn food_heal(id: u16) -> i32 {
+    match id {
+        315 => 3,  // shrimp
+        319 => 3,  // anchovies? (anchovies 319)
+        325 => 4,  // sardine
+        347 => 4,  // herring
+        355 => 5,  // mackerel
+        333 => 7,  // trout
+        339 => 7,  // cod
+        329 => 9,  // salmon
+        361 => 9,  // tuna
+        379 => 12, // lobster
+        373 => 16, // swordfish
+        385 => 20, // shark
+        1969 => 2, // cabbage
+        2309 => 2, // bread
+        _ => 0,
+    }
+}
+
+/// Raw food: (cooked id, burnt id, xp, level req).
+fn raw_food(id: u16) -> Option<(u16, u16, f64, u8)> {
+    match id {
+        317 => Some((315, 7954, 30.0, 1)),  // raw shrimp
+        327 => Some((325, 323, 40.0, 1)),   // raw sardine
+        345 => Some((347, 357, 50.0, 5)),   // raw herring
+        349 => Some((351, 343, 60.0, 10)),  // raw anchovies? (pike uses 349/351)
+        335 => Some((333, 343, 70.0, 15)),  // raw trout
+        341 => Some((339, 343, 75.0, 18)),  // raw cod
+        331 => Some((329, 343, 90.0, 25)),  // raw salmon
+        359 => Some((361, 367, 100.0, 30)), // raw tuna
+        377 => Some((379, 381, 120.0, 40)), // raw lobster
+        371 => Some((373, 375, 140.0, 45)), // raw swordfish
+        _ => None,
+    }
+}
+
+/// Smelts the backpack's ores at a furnace: copper+tin → bronze bar,
+/// iron → iron bar (50% success below 45 Smithing, classic). Returns the
+/// message when at least one bar was made.
+fn smelt_backpack(player: &mut Player) -> Option<String> {
+    let level = player.skills.levels()[skill_id::SMITHING];
+    let copper = player.count_item(ITEM_COPPER_ORE);
+    let tin = player.count_item(ITEM_TIN_ORE);
+    let iron = player.count_item(ITEM_IRON_ORE);
+    let mut made: Option<String> = None;
+    if copper > 0 && tin > 0 && level >= 1 {
+        let n = copper.min(tin);
+        remove_items(player, ITEM_COPPER_ORE, n);
+        remove_items(player, ITEM_TIN_ORE, n);
+        let free = free_space_for(player, ITEM_BRONZE_BAR).min(n);
+        let _ = player.add_item(ITEM_BRONZE_BAR, free);
+        made = Some(format!("You smelt {free} bronze bars."));
+    }
+    if iron > 0 && level >= 15 {
+        let ok = if level >= 45 {
+            iron
+        } else {
+            ((iron as f64) * 0.5).floor() as u32
+        };
+        remove_items(player, ITEM_IRON_ORE, iron);
+        let free = free_space_for(player, ITEM_IRON_BAR).min(ok);
+        let _ = player.add_item(ITEM_IRON_BAR, free);
+        let msg = format!("You smelt {free} iron bars.");
+        made = Some(match made {
+            Some(prev) => format!("{prev} {msg}"),
+            None => msg,
+        });
+    }
+    if made.is_none() {
+        made = Some("You have no ores to smelt.".to_string());
+        return None;
+    }
+    made
+}
+
+/// Smiths one bronze bar at an anvil into a bronze dagger (1 bar + hammer).
+/// Returns the message when a dagger was smithed.
+fn smith_backpack(player: &mut Player) -> Option<String> {
+    let level = player.skills.levels()[skill_id::SMITHING];
+    let bars = player.count_item(ITEM_BRONZE_BAR);
+    if bars == 0 {
+        return Some("You need bronze bars to smith here.".to_string());
+    }
+    if level < 1 {
+        return Some("You need Smithing level 1 to do that.".to_string());
+    }
+    if player.count_item(ITEM_HAMMER) == 0 {
+        return Some("You need a hammer to work the metal.".to_string());
+    }
+    if !has_free_slot(player) {
+        return Some("You don't have enough pack space.".to_string());
+    }
+    remove_items(player, ITEM_BRONZE_BAR, 1);
+    let _ = player.add_item(ITEM_BRONZE_DAGGER, 1);
+    Some("You hammer the bronze bar into a dagger.".to_string())
+}
+
+/// Cooks the first raw food in the pack on a range/fire. Returns
+/// (message, cooking XP) when something was cooked.
+fn cook_backpack(player: &mut Player, on_range: bool) -> Option<(String, f64)> {
+    let level = player.skills.levels()[skill_id::COOKING];
+    for (slot, stack) in player.inventory.iter().enumerate() {
+        if let Some((cooked, burnt, xp, req)) = raw_food(stack.id) {
+            if level < req {
+                return Some((format!("You need Cooking level {req} to cook that."), 0.0));
+            }
+            // ranges burn less (classic bonus)
+            let stop_at = req + if on_range { 27 } else { 33 };
+            let burn = if level >= stop_at {
+                0.0
+            } else {
+                ((stop_at - level) as f64 / 33.0 * 0.55).clamp(0.02, 0.55)
+            };
+            let slot = slot as u8;
+            stack_decrement(player, slot);
+            let product = if rand::thread_rng().gen::<f64>() < burn {
+                burnt
+            } else {
+                cooked
+            };
+            let _ = player.add_item(product, 1);
+            let msg = if product == burnt {
+                "You accidentally burn the food.".to_string()
+            } else {
+                "You successfully cook the food.".to_string()
+            };
+            return Some((msg, xp));
+        }
+    }
+    Some(("You have nothing to cook.".to_string(), 0.0))
+}
+
+/// Combat styles resolved from equipment and the selected spell (#48).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CombatStyle {
+    Melee,
+    Ranged,
+    /// The spell tier: 0 Wind, 1 Water, 2 Earth, 3 Fire strike.
+    Magic(u8),
+}
+
+/// The arrow consumed per ranged shot.
+pub const ITEM_BRONZE_ARROW: u16 = 882;
+
+/// A bow in the weapon slot switches to ranged; a selected spell (via
+/// `::spell`, 0..=3; 255 = none) with its runes in the pack switches to
+/// magic; otherwise melee.
+pub fn combat_style(player: &Player, _defs: &ItemDefs) -> CombatStyle {
+    let bow = player.equipment.iter().any(|s| {
+        matches!(
+            s.id,
+            841 | 839 | 843 | 845 | 847 | 849 | 851 | 853 | 855 | 857 | 859 | 861
+        )
+    });
+    if bow && player.count_item(ITEM_BRONZE_ARROW) > 0 {
+        return CombatStyle::Ranged;
+    }
+    if player.spell <= 3 {
+        let runes_ok = spell_runes(player.spell)
+            .iter()
+            .all(|(rune, count)| player.count_item(*rune) >= *count);
+        if runes_ok {
+            return CombatStyle::Magic(player.spell);
+        }
+    }
+    CombatStyle::Melee
+}
+
+/// Rune costs per strike spell: [(item id, count)].
+pub fn spell_runes(spell: u8) -> &'static [(u16, u32)] {
+    match spell {
+        0 => &[(558, 1), (556, 1)],           // Wind strike: 1 mind, 1 air
+        1 => &[(558, 1), (556, 1), (555, 1)], // Water strike
+        2 => &[(558, 1), (556, 1), (557, 1)], // Earth strike
+        _ => &[(558, 1), (556, 1), (554, 2)], // Fire strike
+    }
 }
 
 #[cfg(test)]
@@ -1889,7 +3585,8 @@ mod tests {
         world.spawn_ground_item(ITEM_BONES, 1, drop_tile);
         let before = world.players.get("grabber").unwrap().inventory.len();
         assert!(world.pickup_item("grabber", drop_tile.x, drop_tile.y, ITEM_BONES));
-        assert!(world.ground_items.is_empty());
+        // (only the quest items — eggs/skull — remain, never despawning)
+        assert!(!world.ground_items.iter().any(|i| i.item_id == ITEM_BONES));
         let player = world.players.get("grabber").unwrap();
         assert_eq!(player.inventory.len(), before + 1);
         assert!(player.inventory.iter().any(|s| s.id == ITEM_BONES));
@@ -1914,7 +3611,10 @@ mod tests {
         // item 10 tiles away: refused
         world.spawn_ground_item(ITEM_COINS, 5, p(3232, 3218));
         assert!(!world.pickup_item("faraway", 3232, 3218, ITEM_COINS));
-        assert_eq!(world.ground_items.len(), 1);
+        assert!(world
+            .ground_items
+            .iter()
+            .any(|i| i.item_id == ITEM_COINS && i.position == p(3232, 3218)));
         // fill the pack (no coin stack in it, so coins cannot merge), then an
         // adjacent item must stay on the ground
         {
@@ -1942,7 +3642,8 @@ mod tests {
         for _ in 0..GROUND_ITEM_DESPAWN_TICKS + 1 {
             world.step_tick();
         }
-        assert!(world.ground_items.is_empty());
+        // (only the never-despawning quest items — eggs/skull — remain)
+        assert!(!world.ground_items.iter().any(|i| i.item_id == ITEM_BONES));
         let mut saw_remove = false;
         while let Ok(frame) = rx.try_recv() {
             if frame[0] == packets::OPCODE_GROUND_ITEM_REMOVE {

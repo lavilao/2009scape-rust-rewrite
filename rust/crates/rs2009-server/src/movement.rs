@@ -282,6 +282,113 @@ impl TerrainMap {
             self.ensure_chunk((npc.position.x / 64) as i32, (npc.position.y / 64) as i32);
         }
     }
+
+    /// Sets or clears the wall bits one loc (types 0..=3) contributes at
+    /// tile (x, y) — the inverse of the `ChunkCollisions::build` geometry,
+    /// used to open and re-close doors (issue #45).
+    pub fn set_loc_wall(
+        &mut self,
+        x: u16,
+        y: u16,
+        plane: u8,
+        loc_type: u8,
+        rotation: u8,
+        set: bool,
+    ) {
+        let (chunk_x, chunk_y) = ((x / 64) as i32, (y / 64) as i32);
+        self.ensure_chunk(chunk_x, chunk_y);
+        let Some(Some(chunk)) = self.chunks.get_mut(&(chunk_x, chunk_y)) else {
+            return;
+        };
+        let pl = plane as usize;
+        let (lx, ly) = ((x % 64) as usize, (y % 64) as usize);
+        if pl > 3 || lx >= 64 || ly >= 64 {
+            return;
+        }
+        // (dx, dy, bits) contributions of the loc, mirroring build()
+        let contributions: [(i8, i8, u8); 3] = match (loc_type, rotation) {
+            (0, 0) => [(0, 0, wall::WEST), (-1, 0, wall::EAST), (0, 0, 0)],
+            (0, 1) => [(0, 0, wall::NORTH), (0, 1, wall::SOUTH), (0, 0, 0)],
+            (0, 2) => [(0, 0, wall::EAST), (1, 0, wall::WEST), (0, 0, 0)],
+            (0, 3) => [(0, 0, wall::SOUTH), (0, -1, wall::NORTH), (0, 0, 0)],
+            (1 | 3, 0) => [
+                (0, 0, wall::NORTH_WEST),
+                (-1, 1, wall::SOUTH_EAST),
+                (0, 0, 0),
+            ],
+            (1 | 3, 1) => [
+                (0, 0, wall::NORTH_EAST),
+                (1, 1, wall::SOUTH_WEST),
+                (0, 0, 0),
+            ],
+            (1 | 3, 2) => [
+                (0, 0, wall::SOUTH_EAST),
+                (1, -1, wall::NORTH_WEST),
+                (0, 0, 0),
+            ],
+            (1 | 3, 3) => [
+                (0, 0, wall::SOUTH_WEST),
+                (-1, -1, wall::NORTH_EAST),
+                (0, 0, 0),
+            ],
+            _ => return,
+        };
+        for (dx, dy, bits) in contributions {
+            if bits == 0 {
+                continue;
+            }
+            let tx = lx as i32 + dx as i32;
+            let ty = ly as i32 + dy as i32;
+            if (0..64).contains(&tx) && (0..64).contains(&ty) {
+                let slot = &mut chunk.walls[pl][tx as usize][ty as usize];
+                if set {
+                    *slot |= bits;
+                } else {
+                    *slot &= !bits;
+                }
+            }
+        }
+    }
+
+    /// The chunk coordinates currently loaded (door seeding scans these).
+    pub fn loaded_chunks(&self) -> Vec<(i32, i32)> {
+        self.chunks.keys().copied().collect()
+    }
+
+    /// Reads the locs of a chunk (public door seeding helper).
+    pub fn locs_chunk_public(
+        &self,
+        chunk_x: i32,
+        chunk_y: i32,
+    ) -> Result<Option<Vec<rs2009_protocol::cache::LocEntry>>, String> {
+        self.cache
+            .locs_chunk(chunk_x, chunk_y)
+            .map_err(|e| e.to_string())
+    }
+
+    /// Finds the loc entry of `obj_id` at tile (x, y, plane) in its chunk
+    /// (door lookups: original shape + rotation).
+    pub fn loc_at(
+        &self,
+        x: u16,
+        y: u16,
+        plane: u8,
+        obj_id: u16,
+    ) -> Option<rs2009_protocol::cache::LocEntry> {
+        let (chunk_x, chunk_y) = ((x / 64) as i32, (y / 64) as i32);
+        let locs = self
+            .cache
+            .locs_chunk(chunk_x, chunk_y)
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        locs.into_iter().find(|l| {
+            l.obj_id == obj_id
+                && l.plane == plane
+                && chunk_x * 64 + l.x as i32 == x as i32
+                && chunk_y * 64 + l.y as i32 == y as i32
+        })
+    }
 }
 
 impl TileMap for TerrainMap {

@@ -51,6 +51,21 @@ pub struct Player {
     pub npc_hit_cooldown: u8,
     /// Last energy value pushed to the client (255 = never sent).
     pub last_sent_energy: u8,
+    /// Open dialogue: (npc index, quest id, node id).
+    pub dialogue: Option<(u16, u8, u8)>,
+    /// Open shop (index into `crate::shops::SHOPS`).
+    pub shop_open: Option<usize>,
+    /// Quest stages by id (0 = not started, 100 = complete).
+    pub quests: std::collections::HashMap<u8, u8>,
+    /// Quest points earned.
+    pub quest_points: u16,
+    /// Remaining prayer points (drained by active prayers).
+    pub prayer_points: u8,
+    /// Active prayers: bit 0 attack, bit 1 strength, bit 2 defence.
+    pub active_prayers: u8,
+    /// Selected combat spell: 0 Wind, 1 Water, 2 Earth, 3 Fire strike;
+    /// 255 = none (melee).
+    pub spell: u8,
 }
 
 impl Player {
@@ -87,8 +102,17 @@ impl Player {
             combat_cooldown: 0,
             npc_hit_cooldown: 0,
             last_sent_energy: 255,
+            dialogue: None,
+            shop_open: None,
+            quests: save.quests.iter().copied().collect(),
+            quest_points: save.quest_points,
+            prayer_points: xp[skill_id::PRAYER].max(0) as u8, // level-derived; refined below
+            active_prayers: 0,
+            spell: 255,
         };
         player.current_hp = player.max_hp();
+        // prayer points track the prayer level (cap 99)
+        player.prayer_points = player.skills.levels()[skill_id::PRAYER];
         player
     }
 
@@ -103,6 +127,8 @@ impl Player {
             equipment: self.equipment.clone(),
             bank: self.bank.clone(),
             run_energy: self.run_energy,
+            quests: self.quests.iter().map(|(q, s)| (*q, *s)).collect(),
+            quest_points: self.quest_points,
         }
     }
 

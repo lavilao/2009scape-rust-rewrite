@@ -1420,6 +1420,7 @@ mod tests {
             y: 3219,
             plane: 0,
             hp_pct: 100,
+            talkable: 0,
         };
         s.handle_event(SessionEvent::NpcList(vec![npc]));
         assert!(s.npcs.contains_key(&1));
@@ -1476,6 +1477,7 @@ mod tests {
                 y: 3218,
                 plane: 0,
                 hp_pct: 100,
+                talkable: 0,
             },
         );
         let (nx, ny) = s.camera.world_to_screen(640.0, 480.0, 3223, 3218);
@@ -1703,6 +1705,7 @@ mod tests {
                 y: 3218,
                 plane: 0,
                 hp_pct: 60,
+                talkable: 0,
             },
         );
         s.push_chat("Welcome to 2009Scape!");
@@ -1759,6 +1762,7 @@ mod tests {
             y: s.player.y,
             plane: 0,
             hp_pct: 100,
+            talkable: 0,
         }]));
         let cmd = s.click(800.0, 600.0, 400.0, 300.0, false).expect("attacks");
         assert_eq!(cmd, Command::AttackNpc(7));

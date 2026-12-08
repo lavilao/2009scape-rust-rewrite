@@ -22,6 +22,8 @@ pub mod login_service;
 pub mod movement;
 pub mod net;
 pub mod player;
+pub mod quests;
+pub mod shops;
 pub mod skilling;
 pub mod skills;
 pub mod world;
@@ -122,6 +124,8 @@ pub async fn run_with_listeners(
             let npcs = w.npcs.clone();
             map.preload_around(&npcs, world::SPAWN);
             w.terrain = Some(map);
+            // seed the real doors as interactive objects (issue #45)
+            w.seed_doors_from_cache();
         }
         // Item definitions from the upstream data file when present
         // (singleplayer layout: game/data/item_configs.json).

@@ -57,6 +57,12 @@ pub struct PlayerSave {
     pub bank: Vec<ItemStack>,
     /// Run energy 0..100.
     pub run_energy: u8,
+    /// Quest stages: (quest id, stage; 0 = not started, 100 = complete).
+    #[serde(default)]
+    pub quests: Vec<(u8, u8)>,
+    /// Quest points earned.
+    #[serde(default)]
+    pub quest_points: u16,
 }
 
 impl Default for PlayerSave {
@@ -122,6 +128,8 @@ impl Default for PlayerSave {
             equipment: vec![],
             bank: vec![],
             run_energy: 100,
+            quests: Vec::new(),
+            quest_points: 0,
         }
     }
 }

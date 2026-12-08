@@ -379,6 +379,7 @@ mod tests {
             y: 3242,
             plane: 0,
             hp_pct: 100,
+            talkable: 0,
         }];
         let list = decode_event(
             packets::OPCODE_NPC_LIST,

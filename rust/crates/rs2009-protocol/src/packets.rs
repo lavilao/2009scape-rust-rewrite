@@ -81,6 +81,71 @@ pub mod item_action {
     pub const UNEQUIP: u8 = 1;
     /// Drop an inventory item onto the current tile.
     pub const DROP: u8 = 2;
+    /// Eat a food item (heals hitpoints; cooking skill food).
+    pub const EAT: u8 = 3;
+    /// Bury bones (prayer XP).
+    pub const BURY: u8 = 4;
+    /// Light logs with a tinderbox (firemaking).
+    pub const LIGHT: u8 = 5;
+    /// Cook a raw food item on the nearest fire/range.
+    pub const COOK: u8 = 6;
+    /// Smelt ores in the inventory on a furnace.
+    pub const SMELT: u8 = 7;
+    /// Smith a bar in the inventory on an anvil.
+    pub const SMITH: u8 = 8;
+}
+
+/// Server → client: full bank snapshot. Same per-item layout as the
+/// inventory frame (`[count u8]` + records); slot = bank slot.
+pub const OPCODE_BANK: u8 = 86;
+/// Client → server: act on the bank / backpack. Payload
+/// `[slot u8][action u8]`.
+pub const OPCODE_BANK_ACTION: u8 = 87;
+/// Bank slots (upstream singleplayer default bank capacity).
+pub const BANK_CAPACITY: usize = 250;
+
+/// Bank actions for [`OPCODE_BANK_ACTION`].
+pub mod bank_action {
+    /// Move one item from the backpack slot into the bank.
+    pub const DEPOSIT_ONE: u8 = 0;
+    /// Take one item from the bank slot into the backpack.
+    pub const WITHDRAW_ONE: u8 = 1;
+    /// Move the whole backpack stack into the bank.
+    pub const DEPOSIT_ALL: u8 = 2;
+    /// Take the whole bank stack into the backpack.
+    pub const WITHDRAW_ALL: u8 = 3;
+}
+
+/// Server → client: NPC dialogue (a quest/NPC conversation): `[npc_index u16]
+/// [name jagstr10][line jagstr10][options u8][option jagstr10]*`.
+pub const OPCODE_DIALOGUE: u8 = 88;
+/// Server → client: shop snapshot. `[npc_index u16][count u8]` then per entry
+/// `[item_id u16][amount u32][price u32][name jagstr10]`.
+pub const OPCODE_SHOP: u8 = 89;
+/// Client → server: buy/sell from the open shop. `[npc_index u16][item u16]
+/// [amount u32][buy u8]`.
+pub const OPCODE_SHOP_ACTION: u8 = 90;
+/// Server → client: quest list + states. `[count u8]` then per quest
+/// `[quest u8][stage u8][name jagstr10]`.
+pub const OPCODE_QUEST_LIST: u8 = 91;
+/// Client → server: pick a dialogue option. `[option u8]`.
+pub const OPCODE_DIALOGUE_CHOICE: u8 = 92;
+/// Client → server: talk to an NPC (left-click on a talkable NPC).
+/// Payload `[index u16]`.
+pub const OPCODE_NPC_TALK: u8 = 93;
+
+/// Builds the npc-talk frame: `[opcode][index u16]`.
+pub fn encode_npc_talk(index: u16) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_NPC_TALK);
+    w.write_u16(index);
+    w.into_bytes()
+}
+
+/// Decodes an npc-talk payload.
+pub fn decode_npc_talk(payload: &[u8]) -> Result<u16, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    r.read_u16().map_err(|_| "index")
 }
 
 /// Skill id constants for [`encode_skill_update`].
@@ -236,6 +301,8 @@ pub struct NpcView {
     pub plane: u8,
     /// HP scaled to 0..100 (rounded up, min 1 while alive).
     pub hp_pct: u8,
+    /// 1 when left-click opens a conversation / shop instead of attacking.
+    pub talkable: u8,
 }
 
 fn encode_npc_into(w: &mut super::buffer::PacketWriter, npc: &NpcView) {
@@ -245,6 +312,7 @@ fn encode_npc_into(w: &mut super::buffer::PacketWriter, npc: &NpcView) {
     w.write_u16(npc.y);
     w.write_u8(npc.plane);
     w.write_u8(npc.hp_pct);
+    w.write_u8(npc.talkable);
 }
 
 fn decode_npc_view(r: &mut super::buffer::PacketReader) -> Result<NpcView, &'static str> {
@@ -255,6 +323,7 @@ fn decode_npc_view(r: &mut super::buffer::PacketReader) -> Result<NpcView, &'sta
         y: r.read_u16().map_err(|_| "y")?,
         plane: r.read_u8().map_err(|_| "plane")?,
         hp_pct: r.read_u8().map_err(|_| "hp")?,
+        talkable: r.read_u8().unwrap_or(0),
     })
 }
 
@@ -494,6 +563,218 @@ pub fn decode_item_action(payload: &[u8]) -> Result<(u8, u8), &'static str> {
     Ok((payload[0], payload[1]))
 }
 
+// ---- bank ------------------------------------------------------------------
+
+/// Builds the bank frame (same per-item layout as the inventory frame).
+pub fn encode_bank(items: &[InvItemView]) -> Vec<u8> {
+    encode_inv_list(OPCODE_BANK, items)
+}
+
+/// Decodes a bank payload.
+pub fn decode_bank(payload: &[u8]) -> Result<Vec<InvItemView>, &'static str> {
+    decode_inv_list(payload)
+}
+
+/// Builds the bank-action frame: `[opcode][slot u8][action u8]`.
+pub fn encode_bank_action(slot: u8, action: u8) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_BANK_ACTION);
+    w.write_u8(slot);
+    w.write_u8(action);
+    w.into_bytes()
+}
+
+/// Decodes a bank-action payload: `(slot, action)`.
+pub fn decode_bank_action(payload: &[u8]) -> Result<(u8, u8), &'static str> {
+    if payload.len() != 2 {
+        return Err("bank action payload must be 2 bytes");
+    }
+    Ok((payload[0], payload[1]))
+}
+
+// ---- dialogue ----------------------------------------------------------------
+
+/// One NPC dialogue frame as seen by the client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DialogueView {
+    /// The NPC speaking (0 = the player narrates).
+    pub npc_index: u16,
+    pub name: String,
+    pub line: String,
+    /// Up to 4 clickable answers (empty when the line is a plain message;
+    /// the client closes the box on any click).
+    pub options: Vec<String>,
+}
+
+impl DialogueView {
+    /// A plain one-line NPC speech with no options.
+    pub fn npc(npc_index: u16, name: &str, line: &str) -> Self {
+        Self {
+            npc_index,
+            name: name.to_string(),
+            line: line.to_string(),
+            options: Vec::new(),
+        }
+    }
+}
+
+/// Builds the dialogue frame:
+/// `[opcode][npc_index u16][name jagstr10][line jagstr10][options u8][jagstr10]*`.
+pub fn encode_dialogue(view: &DialogueView) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_DIALOGUE);
+    w.write_u16(view.npc_index);
+    w.write_jagstr10(&view.name);
+    w.write_jagstr10(&view.line);
+    w.write_u8(view.options.len() as u8);
+    for option in &view.options {
+        w.write_jagstr10(option);
+    }
+    w.into_bytes()
+}
+
+/// Decodes a dialogue payload.
+pub fn decode_dialogue(payload: &[u8]) -> Result<DialogueView, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let npc_index = r.read_u16().map_err(|_| "npc_index")?;
+    let name = r.read_jagstr10().map_err(|_| "name")?;
+    let line = r.read_jagstr10().map_err(|_| "line")?;
+    let count = r.read_u8().map_err(|_| "count")? as usize;
+    let mut options = Vec::with_capacity(count.min(8));
+    for _ in 0..count {
+        options.push(r.read_jagstr10().map_err(|_| "option")?);
+    }
+    Ok(DialogueView {
+        npc_index,
+        name,
+        line,
+        options,
+    })
+}
+
+/// Builds the dialogue-choice frame: `[opcode][option u8]`.
+pub fn encode_dialogue_choice(option: u8) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_DIALOGUE_CHOICE);
+    w.write_u8(option);
+    w.into_bytes()
+}
+
+/// Decodes a dialogue-choice payload.
+pub fn decode_dialogue_choice(payload: &[u8]) -> Result<u8, &'static str> {
+    match payload.first() {
+        Some(option) => Ok(*option),
+        None => Err("empty dialogue choice"),
+    }
+}
+
+// ---- shops -------------------------------------------------------------------
+
+/// One shop entry as seen on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShopEntryView {
+    pub item_id: u16,
+    pub amount: u32,
+    /// Price in coins for one unit.
+    pub price: u32,
+    pub name: String,
+}
+
+/// Builds the shop frame:
+/// `[opcode][npc_index u16][count u8]` + per entry
+/// `[item u16][amount u32][price u32][name jagstr10]`.
+pub fn encode_shop(npc_index: u16, entries: &[ShopEntryView]) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_SHOP);
+    w.write_u16(npc_index);
+    w.write_u8(entries.len() as u8);
+    for entry in entries {
+        w.write_u16(entry.item_id);
+        w.write_u32(entry.amount);
+        w.write_u32(entry.price);
+        w.write_jagstr10(&entry.name);
+    }
+    w.into_bytes()
+}
+
+/// Decodes a shop payload: `(npc_index, entries)`.
+pub fn decode_shop(payload: &[u8]) -> Result<(u16, Vec<ShopEntryView>), &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let npc_index = r.read_u16().map_err(|_| "npc_index")?;
+    let count = r.read_u8().map_err(|_| "count")? as usize;
+    let mut entries = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        entries.push(ShopEntryView {
+            item_id: r.read_u16().map_err(|_| "item_id")?,
+            amount: r.read_u32().map_err(|_| "amount")?,
+            price: r.read_u32().map_err(|_| "price")?,
+            name: r.read_jagstr10().map_err(|_| "name")?,
+        });
+    }
+    Ok((npc_index, entries))
+}
+
+/// Builds the shop-action frame: `[opcode][npc u16][item u16][amount u32][buy u8]`.
+pub fn encode_shop_action(npc_index: u16, item: u16, amount: u32, buy: bool) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_SHOP_ACTION);
+    w.write_u16(npc_index);
+    w.write_u16(item);
+    w.write_u32(amount);
+    w.write_u8(u8::from(buy));
+    w.into_bytes()
+}
+
+/// Decodes a shop-action payload: `(npc_index, item, amount, buy)`.
+pub fn decode_shop_action(payload: &[u8]) -> Result<(u16, u16, u32, bool), &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let npc_index = r.read_u16().map_err(|_| "npc_index")?;
+    let item = r.read_u16().map_err(|_| "item")?;
+    let amount = r.read_u32().map_err(|_| "amount")?;
+    let buy = r.read_u8().map_err(|_| "buy")? != 0;
+    Ok((npc_index, item, amount, buy))
+}
+
+// ---- quests ------------------------------------------------------------------
+
+/// One quest row as seen on the wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuestView {
+    pub quest: u8,
+    /// 0 = not started, 1..=99 = progress stage, 100 = complete.
+    pub stage: u8,
+    pub name: String,
+}
+
+/// Builds the quest list frame:
+/// `[opcode][count u8]` + per quest `[quest u8][stage u8][name jagstr10]`.
+pub fn encode_quest_list(quests: &[QuestView]) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_QUEST_LIST);
+    w.write_u8(quests.len() as u8);
+    for quest in quests {
+        w.write_u8(quest.quest);
+        w.write_u8(quest.stage);
+        w.write_jagstr10(&quest.name);
+    }
+    w.into_bytes()
+}
+
+/// Decodes a quest list payload.
+pub fn decode_quest_list(payload: &[u8]) -> Result<Vec<QuestView>, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let count = r.read_u8().map_err(|_| "count")? as usize;
+    let mut quests = Vec::with_capacity(count.min(64));
+    for _ in 0..count {
+        quests.push(QuestView {
+            quest: r.read_u8().map_err(|_| "quest")?,
+            stage: r.read_u8().map_err(|_| "stage")?,
+            name: r.read_jagstr10().map_err(|_| "name")?,
+        });
+    }
+    Ok(quests)
+}
+
 /// One interactive world object as seen on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ObjectView {
@@ -657,6 +938,7 @@ mod tests {
                 y: 3242,
                 plane: 0,
                 hp_pct: 100,
+                talkable: 0,
             },
             NpcView {
                 index: 2,
@@ -665,6 +947,7 @@ mod tests {
                 y: 3206,
                 plane: 0,
                 hp_pct: 43,
+                talkable: 0,
             },
         ];
         let list = encode_npc_list(&npcs);
