@@ -171,6 +171,8 @@ async fn run_session(
                 Command::ItemAction { slot, action } => packets::encode_item_action(slot, action),
                 Command::BankAction { slot, action } => packets::encode_bank_action(slot, action),
                 Command::DialogueChoice(option) => packets::encode_dialogue_choice(option),
+                // client-side only: never reaches the wire
+                Command::PlayMusic(_) => continue,
                 Command::ShopAction {
                     npc_index,
                     item,

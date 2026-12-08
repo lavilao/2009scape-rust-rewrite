@@ -48,6 +48,8 @@ pub enum Command {
         amount: u32,
         buy: bool,
     },
+    /// Client-side: play a jukebox track (never sent to the server).
+    PlayMusic(u16),
     Logout,
 }
 
@@ -470,6 +472,8 @@ pub struct GameState {
     pub bank_open: bool,
     /// Whether the quest journal is visible (Q toggles).
     pub quest_open: bool,
+    /// Whether the jukebox is visible (J toggles).
+    pub music_open: bool,
     pub chat: VecDeque<String>,
     pub chat_input: String,
     pub chat_open: bool,
@@ -509,6 +513,7 @@ impl GameState {
             inv_open: true,
             bank_open: false,
             quest_open: false,
+            music_open: false,
             chat: VecDeque::new(),
             chat_input: String::new(),
             chat_open: false,
@@ -859,6 +864,12 @@ impl GameState {
                 return Some(cmd);
             }
         }
+        // 3b) the jukebox: rows play their track
+        if self.music_open {
+            if let Some(cmd) = self.click_jukebox(screen_w, sy) {
+                return Some(cmd);
+            }
+        }
         // 4) the quest journal (display only)
         if self.quest_open {
             let (qx, qy, qw, qh) = Self::quest_rect(screen_w as i32);
@@ -949,6 +960,32 @@ impl GameState {
 
     /// Quests visible in the journal panel before scrolling.
     pub const QUEST_PANEL_ROWS: usize = 12;
+
+    /// The jukebox rectangle (right side).
+    pub fn music_rect(screen_w: i32) -> (i32, i32, i32, i32) {
+        let w = 250;
+        let h = 40 + (Self::JUKEBOX_ROWS * 16) as i32 + 20;
+        (screen_w - w - 8, 40, w, h)
+    }
+
+    /// Tracks visible in the jukebox panel.
+    pub const JUKEBOX_ROWS: usize = 13;
+
+    /// Click routing for the jukebox: one row per track.
+    fn click_jukebox(&mut self, screen_w: f32, sy: f32) -> Option<Command> {
+        let (x, y, _w, _h) = Self::music_rect(screen_w as i32);
+        let (y, sy) = (y as i32, sy as i32);
+        let first_row = y + 28;
+        if sy < first_row {
+            return None;
+        }
+        let idx = ((sy - first_row) / 16) as usize;
+        if idx >= crate::music_tracks::JUKEBOX.len().min(Self::JUKEBOX_ROWS) {
+            return None;
+        }
+        let (id, _) = crate::music_tracks::JUKEBOX[idx];
+        Some(Command::PlayMusic(id))
+    }
 
     /// The dialogue box rectangle (bottom centre).
     pub fn dialogue_rect(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32) {
@@ -1757,6 +1794,27 @@ impl GameState {
                 font.draw(screen, x + 10, ry, 13, WHITE, false, &label);
                 ry += 22;
             }
+        }
+        // the jukebox
+        if self.music_open {
+            let (x, y, w, h) = Self::music_rect(w);
+            screen.blend_rect(x, y, w, h, BLACK, 220);
+            screen.rect_outline(x, y, w, h, GOLD);
+            font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Jukebox");
+            let mut ry = y + 28;
+            for (id, name) in crate::music_tracks::JUKEBOX.iter().take(Self::JUKEBOX_ROWS) {
+                font.draw(screen, x + 10, ry, 13, WHITE, false, name);
+                ry += 16;
+            }
+            font.draw(
+                screen,
+                x + 10,
+                y + h - 18,
+                11,
+                GRAY,
+                false,
+                "J: close · music by area resumes on walk",
+            );
         }
         // quest journal
         if self.quest_open {

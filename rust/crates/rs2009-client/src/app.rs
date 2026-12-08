@@ -118,6 +118,12 @@ pub struct App {
     pub world_name: String,
     /// The music engine (#54): starts with the login theme, area track in game.
     pub music: crate::audio::MusicEngine,
+    /// The area track currently playing (change detection).
+    music_area: u16,
+    /// Last seen skill levels (level-up jingle detection).
+    skill_levels: std::collections::HashMap<u8, u8>,
+    /// Master volume before M toggles mute.
+    muted: bool,
 }
 
 impl App {
@@ -172,20 +178,23 @@ impl App {
             cache_dir,
             world_name,
             music,
+            music_area: u16::MAX,
+            skill_levels: Default::default(),
+            muted: false,
         }
     }
 
-    /// Plays the music for the player's current area (region-based mapping
-    /// arrives with #55; today: the Lumbridge default, Newbie Melody).
-    fn play_area_music(&mut self) {
-        let Some(dir) = self.cache_dir.clone() else {
+    /// Swaps the area music when the player crossed into a new area.
+    fn update_area_music(&mut self) {
+        let Some((x, y)) = self.game.as_ref().map(|g| (g.player.x, g.player.y)) else {
             return;
         };
-        let Ok(cache) = rs2009_protocol::cache::DiskCache::open(&dir) else {
+        let track = crate::music_tracks::area_track(x, y);
+        if track == self.music_area {
             return;
-        };
-        let track = crate::audio::track::NEWBIE_MELODY;
-        self.music.play(&cache, track);
+        }
+        self.music_area = track;
+        self.music.play_area(x, y);
     }
 
     fn connect(&mut self, event_loop: &ActiveEventLoop) {
@@ -220,9 +229,9 @@ impl App {
                     game.push_chat("Click trees/rocks/fishing spots to train skills");
                     self.game = Some(game);
                     self.state = ClientState::Playing;
-                    // swap the login theme for the area music (#54: engine;
-                    // full region mapping lands with #55)
-                    self.play_area_music();
+                    // swap the login theme for the area music (#55)
+                    self.music_area = u16::MAX;
+                    self.update_area_music();
                 }
                 SessionEvent::LoginFailed(code) => {
                     self.login.status =
@@ -242,6 +251,20 @@ impl App {
                     self.session = None;
                 }
                 other => {
+                    // level-up jingle: skill packets carry the new level
+                    if let SessionEvent::Skill { skill, level, .. } = &other {
+                        let previous = self.skill_levels.insert(*skill, *level);
+                        if previous.is_some_and(|old| old < *level) {
+                            self.music.play_level_up();
+                        }
+                    }
+                    // crossing into a new area swaps the music
+                    if matches!(
+                        other,
+                        SessionEvent::PlayerPos { .. } | SessionEvent::Region { .. }
+                    ) {
+                        self.update_area_music();
+                    }
                     if let Some(game) = &mut self.game {
                         game.handle_event(other);
                     }
@@ -513,6 +536,24 @@ impl App {
                             game.bank_open = false;
                         }
                     }
+                    KeyCode::KeyJ if !game.chat_open => {
+                        game.music_open = !game.music_open;
+                        if game.music_open {
+                            game.bank_open = false;
+                            game.quest_open = false;
+                        }
+                    }
+                    KeyCode::KeyM if !game.chat_open => {
+                        self.muted = !self.muted;
+                        self.music.set_volume(u32::from(!self.muted) * 70);
+                        if let Some(game) = &mut self.game {
+                            game.push_chat(if self.muted {
+                                "Music muted.".into()
+                            } else {
+                                "Music unmuted.".into()
+                            });
+                        }
+                    }
                     KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4
                         if game.dialogue.is_some() && !game.chat_open =>
                     {
@@ -589,11 +630,7 @@ impl ApplicationHandler for App {
             self.ensure_software_surface();
         }
         // the title-screen theme, like the Java client
-        if let Some(dir) = self.cache_dir.clone() {
-            if let Ok(cache) = rs2009_protocol::cache::DiskCache::open(&dir) {
-                self.music.play(&cache, crate::audio::track::SCAPE_MAIN);
-            }
-        }
+        self.music.play_jukebox(crate::audio::track::SCAPE_MAIN);
     }
 
     fn window_event(
@@ -683,6 +720,19 @@ impl ApplicationHandler for App {
                             None => None,
                         };
                         if let Some(cmd) = cmd {
+                            // the jukebox stays client-side
+                            if let Command::PlayMusic(track) = cmd {
+                                self.music.play_jukebox(track);
+                                if let Some(game) = &mut self.game {
+                                    let name = crate::music_tracks::JUKEBOX
+                                        .iter()
+                                        .find(|(id, _)| *id == track)
+                                        .map(|(_, name)| *name)
+                                        .unwrap_or("track");
+                                    game.push_chat(&format!("Now playing: {name}."));
+                                }
+                                return;
+                            }
                             if let Some(game) = self.game.as_mut() {
                                 if matches!(cmd, Command::AttackNpc(_)) {
                                     game.player_anim.play_attack();

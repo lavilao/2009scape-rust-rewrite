@@ -61,6 +61,8 @@ still runs on the procedural world; get the real map with:
 | Q | Quest journal (start / progress / complete) |
 | 1–4 | Pick a dialogue option |
 | X / Esc | Close the shop / panels |
+| J | Jukebox (25 tracks, click to play) |
+| M | Mute / unmute music |
 
 **Chat commands:** `::pos` `::energy` `::npcs` `::home` `::bank` `::quest`
 `::pray attack|strength|defence|off` (prayer boosts, drains points)
@@ -94,12 +96,13 @@ headless machines use).
 | Database | SQLite port of the MariaDB `global.sql`: bcrypt accounts, saves, 24-skill highscores, GE offers, world rows — no mysqld | [#3](https://github.com/lavilao/2009scape-rust-rewrite/issues/3) |
 | Grand Exchange | Order book (price-time priority, autostock for singleplayer) | [#4](https://github.com/lavilao/2009scape-rust-rewrite/issues/4) |
 | Music | The real 530 soundtrack plays: the packed-MIDI tracks of cache index 6 (668/668 decode — RuneLite TrackLoader format ported to Rust) synthesized through GeneralUser GS (SoundFont) and streamed via cpal; the login screen plays *Scape Main*, `--mute` disables it; `fetch-cache` downloads the soundfont (~31 MB) | [#54](https://github.com/lavilao/2009scape-rust-rewrite/issues/54) |
+| Area music + jukebox | Music follows the region (Lumbridge = *Newbie Melody*, the swamp = *Troubled*, the wizards' tower = *The Tower*, east of the river = *Al Kharid*) and swaps as you walk; **J** opens the jukebox (25 named tracks), **M** mutes; the level-up jingle plays from cache index 11 and the area theme resumes after | [#55](https://github.com/lavilao/2009scape-rust-rewrite/issues/55) |
 
 ## What is still ahead
 
-- **Area music + SFX** — the synth engine works (every track decodes and
-  plays); next are the region→track table, the jukebox and ambient sound
-  effects from the client's synth definitions (#55).
+- **Ambient SFX** — door creaks, chops and mining ticks use the client's
+  oscillator-synth definitions (not cache files); a future batch ports
+  that engine for full audio parity.
 - **Real 530 interfaces** — the bank/shop/journal/inventory panels are
   custom-drawn; the full IF widget engine is a future milestone.
 - **More quests** — 11 of the ~130 quests ship today (5 in the first

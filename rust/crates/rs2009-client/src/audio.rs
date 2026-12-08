@@ -1,7 +1,14 @@
-//! The music engine: packed rev-530 MIDI tracks (cache index 6) synthesized
-//! through a SoundFont (`rustysynth`) and streamed to the default audio
-//! device via `cpal` — the same architecture as the 2009 Java client,
-//! which fed the unpacked MIDI to `javax.sound.midi`.
+//! The music engine: packed rev-530 MIDI tracks (cache indexes 6 and 11)
+//! synthesized through a SoundFont (`rustysynth`) and streamed to the
+//! default audio device via `cpal` — the same architecture as the 2009
+//! Java client, which fed the unpacked MIDI to `javax.sound.midi`.
+//!
+//! Layers:
+//! * area music — the track for the player's region (see [`crate::music_tracks`]),
+//!   looping, swapped when the player crosses an area boundary
+//! * jingles — short index-11 interludes (level up, quest complete) that
+//!   play once, then the area track resumes automatically
+//! * jukebox — a manually picked track (loops until the next area change)
 //!
 //! Failure modes are all soft: without a soundfont, without a cache or
 //! without an audio device the engine becomes a no-op (the game stays
@@ -11,6 +18,7 @@
 //! Soundfont: GeneralUser GS (mrbumpy409/GeneralUser-GS, free license),
 //! downloaded by `rs2009-launcher fetch-cache` into `<game>/data/soundfont.sf2`.
 
+use crate::music_tracks::{self, jingle};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rs2009_protocol::cache::DiskCache;
 use rs2009_protocol::music::{decode_track, MidiFile as PackedMidiFile};
@@ -24,10 +32,19 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
 
-/// Commands for the audio thread.
+/// The cache index of music tracks.
+pub const INDEX_MUSIC: u8 = 6;
+/// The cache index of jingles (interludes).
+pub const INDEX_JINGLES: u8 = 11;
+
+/// Commands for the audio thread (the pump owns the cache and decodes).
 enum Command {
-    /// Play a decoded MIDI (loops).
-    Play(Arc<MidiFile>),
+    /// Play the area track (looping; cached by id).
+    SetArea(u16),
+    /// Play a jingle (index 11) once, then resume the area track.
+    Jingle(u16),
+    /// Play a manual jukebox track (looping, until the next area change).
+    Jukebox(u16),
     /// Stop playback (silence).
     Stop,
     /// Master gain, 0..=100.
@@ -38,6 +55,13 @@ enum Command {
 struct Shared {
     sequencer: Mutex<Option<MidiFileSequencer>>,
     gain: AtomicU32,
+}
+
+/// Reads and decodes one packed track from the cache.
+fn load_track(cache: &DiskCache, index: u8, file: u16) -> Option<Arc<MidiFile>> {
+    let data = cache.read_data(index, file).ok()?;
+    let packed = decode_track(&data).ok()?;
+    midi_bytes_to_midi_file(&packed.bytes).map(Arc::new)
 }
 
 impl Shared {
@@ -63,16 +87,18 @@ impl Shared {
 pub mod track {
     /// The title-screen theme (login music).
     pub const SCAPE_MAIN: u16 = 0;
-    /// The in-game default area track (Lumbridge).
-    pub const NEWBIE_MELODY: u16 = 62;
 }
 
-/// The client's music player. `None`-like when audio is unavailable.
+/// The client's music player. No-ops when audio is unavailable.
 pub struct MusicEngine {
     sender: Option<mpsc::Sender<Command>>,
     /// The loaded soundfont path, when found.
     pub soundfont: Option<PathBuf>,
-    _keep: Option<std::sync::Arc<Shared>>,
+    /// The current area track (for jingle→resume and the HUD label).
+    area: Mutex<u16>,
+    /// Whether the manual (jukebox) override is active.
+    manual: Mutex<bool>,
+    _keep: Option<Arc<Shared>>,
 }
 
 impl MusicEngine {
@@ -96,8 +122,8 @@ impl MusicEngine {
             return Self::disabled();
         };
         let font = Arc::new(font);
+        let cache = cache_dir.and_then(|dir| DiskCache::open(dir).ok());
         let (sender, receiver) = mpsc::channel::<Command>();
-        // try the default output device
         let host = cpal::default_host();
         let device = host.default_output_device();
         let Some(device) = device else {
@@ -105,6 +131,8 @@ impl MusicEngine {
             return Self {
                 sender: Some(sender),
                 soundfont: soundfont.clone(),
+                area: Mutex::new(0),
+                manual: Mutex::new(false),
                 _keep: None,
             };
         };
@@ -116,6 +144,7 @@ impl MusicEngine {
         let Ok(synth) = Synthesizer::new(&font, &settings) else {
             return Self::disabled();
         };
+        let _ = synth; // per-command synthesizers are created fresh
         let shared = Arc::new(Shared {
             sequencer: Mutex::new(None),
             gain: AtomicU32::new(70),
@@ -128,19 +157,20 @@ impl MusicEngine {
                 move |data: &mut [f32], _| match channels {
                     2 => {
                         let n = data.len() / 2;
-                        let (left, right) = data.split_at_mut(n);
-                        let mut l = vec![0f32; n];
-                        let mut r = vec![0f32; n];
-                        stream_shared.render(&mut l, &mut r);
-                        for (dst, (l, r)) in data.iter_mut().zip(l.iter().zip(r.iter())) {
-                            *dst = (*l + *r) * 0.5;
+                        let mut left = vec![0f32; n];
+                        let mut right = vec![0f32; n];
+                        stream_shared.render(&mut left, &mut right);
+                        let mut it = left.iter().zip(right.iter());
+                        for dst in data.iter_mut() {
+                            let (l, r) = it.next().unwrap_or((&0.0, &0.0));
+                            *dst = (l + r) * 0.5;
                         }
                     }
                     1 => {
-                        let mut l = vec![0f32; data.len()];
-                        let mut r = vec![0f32; data.len()];
-                        stream_shared.render(&mut l, &mut r);
-                        for (dst, (l, r)) in data.iter_mut().zip(l.iter().zip(r.iter())) {
+                        let mut left = vec![0f32; data.len()];
+                        let mut right = vec![0f32; data.len()];
+                        stream_shared.render(&mut left, &mut right);
+                        for (dst, (l, r)) in data.iter_mut().zip(left.iter().zip(right.iter())) {
                             *dst = (*l + *r) * 0.5;
                         }
                     }
@@ -154,26 +184,79 @@ impl MusicEngine {
         // keep the stream alive for the process lifetime
         std::mem::forget(stream);
 
-        // command pump: applies Play/Stop/Volume to the shared sequencer
+        // command pump: decodes tracks, drives the sequencer; after a
+        // jingle ends, the area music resumes automatically
         let cmd_shared = Arc::clone(&shared);
         std::thread::Builder::new()
             .name("rs2009-music".into())
             .spawn(move || {
                 let shared = cmd_shared;
+                let area = Mutex::new(0u16);
+                let start = |shared: &Shared,
+                             font: &Arc<SoundFont>,
+                             settings: &SynthesizerSettings,
+                             midi: &Arc<MidiFile>,
+                             play_loop: bool| {
+                    let synth = Synthesizer::new(font, settings).expect("synth");
+                    let seq = MidiFileSequencer::new(synth);
+                    let mut guard = shared.sequencer.lock().unwrap();
+                    *guard = Some(seq);
+                    if let Some(seq) = guard.as_mut() {
+                        seq.play(midi, play_loop);
+                    }
+                };
                 while let Ok(cmd) = receiver.recv() {
                     match cmd {
-                        Command::Play(midi) => {
-                            let synth = Synthesizer::new(&font, &settings).expect("synth");
-                            let seq = MidiFileSequencer::new(synth);
-                            let mut guard = shared.sequencer.lock().unwrap();
-                            *guard = Some(seq);
-                            if let Some(seq) = guard.as_mut() {
-                                seq.play(&midi, true);
+                        Command::SetArea(track) => {
+                            *area.lock().unwrap() = track;
+                            if let Some(midi) = cache
+                                .as_ref()
+                                .and_then(|c| load_track(c, INDEX_MUSIC, track))
+                            {
+                                start(&shared, &font, &settings, &midi, true);
+                            }
+                        }
+                        Command::Jukebox(track) => {
+                            if let Some(midi) = cache
+                                .as_ref()
+                                .and_then(|c| load_track(c, INDEX_MUSIC, track))
+                            {
+                                start(&shared, &font, &settings, &midi, true);
+                            }
+                        }
+                        Command::Jingle(j) => {
+                            if let Some(midi) =
+                                cache.as_ref().and_then(|c| load_track(c, INDEX_JINGLES, j))
+                            {
+                                start(&shared, &font, &settings, &midi, false);
+                                // let the jingle finish; new commands queue in
+                                // the channel meanwhile (like the Java client)
+                                loop {
+                                    std::thread::sleep(std::time::Duration::from_millis(150));
+                                    let ended = shared
+                                        .sequencer
+                                        .lock()
+                                        .unwrap()
+                                        .as_ref()
+                                        .map(|s| s.end_of_sequence())
+                                        .unwrap_or(true);
+                                    if ended {
+                                        break;
+                                    }
+                                }
+                                let track = *area.lock().unwrap();
+                                if track > 0 {
+                                    if let Some(midi) = cache
+                                        .as_ref()
+                                        .and_then(|c| load_track(c, INDEX_MUSIC, track))
+                                    {
+                                        start(&shared, &font, &settings, &midi, true);
+                                    }
+                                }
                             }
                         }
                         Command::Stop => {
-                            let mut guard = shared.sequencer.lock().unwrap();
-                            *guard = None;
+                            *shared.sequencer.lock().unwrap() = None;
                         }
                         Command::Volume(v) => {
                             shared.gain.store(v.min(100), Ordering::Relaxed);
@@ -186,6 +269,8 @@ impl MusicEngine {
         Self {
             sender: Some(sender),
             soundfont,
+            area: Mutex::new(0),
+            manual: Mutex::new(false),
             _keep: Some(Arc::clone(&shared)),
         }
     }
@@ -194,6 +279,8 @@ impl MusicEngine {
         Self {
             sender: None,
             soundfont: None,
+            area: Mutex::new(0),
+            manual: Mutex::new(false),
             _keep: None,
         }
     }
@@ -203,26 +290,52 @@ impl MusicEngine {
         self._keep.is_some()
     }
 
-    /// Plays one packed music file from the cache.
-    pub fn play(&self, cache: &DiskCache, file: u16) -> bool {
-        let Some(sender) = &self.sender else {
-            return false;
-        };
-        let data = match cache.read_data(6, file) {
-            Ok(d) => d,
-            Err(_) => return false,
-        };
-        let midi = match decode_track(&data) {
-            Ok(m) => m,
-            Err(err) => {
-                tracing::warn!(file, err, "music decode failed");
-                return false;
-            }
-        };
-        match midi_bytes_to_midi_file(&midi.bytes) {
-            Some(file) => sender.send(Command::Play(Arc::new(file))).is_ok(),
+    /// The id of the current area track (0 before the first area set).
+    pub fn area_track(&self) -> u16 {
+        *self.area.lock().unwrap()
+    }
+
+    /// Whether a manual jukebox selection overrides the area music.
+    pub fn manual_override(&self) -> bool {
+        *self.manual.lock().unwrap()
+    }
+
+    /// Area music: swaps to the track for the tile when it changed.
+    /// A jukebox override is cleared by the next area change.
+    pub fn play_area(&self, x: u16, y: u16) -> bool {
+        let track = music_tracks::area_track(x, y);
+        *self.manual.lock().unwrap() = false;
+        let changed = *self.area.lock().unwrap() != track;
+        if changed {
+            *self.area.lock().unwrap() = track;
+        }
+        match &self.sender {
+            Some(sender) => sender.send(Command::SetArea(track)).is_ok(),
             None => false,
         }
+    }
+
+    /// Jukebox: a manual selection that loops until the next area change.
+    pub fn play_jukebox(&self, file: u16) -> bool {
+        *self.manual.lock().unwrap() = true;
+        *self.area.lock().unwrap() = file;
+        match &self.sender {
+            Some(sender) => sender.send(Command::Jukebox(file)).is_ok(),
+            None => false,
+        }
+    }
+
+    /// Plays a jingle (index 11) once; the area track resumes after.
+    pub fn play_jingle(&self, file: u16) -> bool {
+        match &self.sender {
+            Some(sender) => sender.send(Command::Jingle(file)).is_ok(),
+            None => false,
+        }
+    }
+
+    /// The level-up jingle (the verified Mining Level Up! id).
+    pub fn play_level_up(&self) -> bool {
+        self.play_jingle(jingle::LEVEL_UP)
     }
 
     pub fn stop(&self) {
@@ -278,8 +391,7 @@ pub fn render_pcm(
     let font = Arc::new(SoundFont::new(&mut font_file).map_err(|e| e.to_string())?);
     let settings = SynthesizerSettings::new(22_050);
     let synth = Synthesizer::new(&font, &settings).map_err(|e| e.to_string())?;
-    let seq = MidiFileSequencer::new(synth);
-    let seq = Mutex::new(seq);
+    let seq = Mutex::new(MidiFileSequencer::new(synth));
     let m = Arc::new(midi);
     seq.lock().unwrap().play(&m, true);
     let max_frames = (22_050.0 * max_seconds) as usize;
@@ -312,6 +424,7 @@ mod tests {
         assert!(!engine.active());
         engine.stop(); // must not panic
         engine.set_volume(50);
+        assert_eq!(engine.area_track(), 0);
     }
 
     /// Cache-gated (ignored): renders the title theme offline and asserts
@@ -334,5 +447,16 @@ mod tests {
         assert!(peak > 0.003, "non-silence (peak {peak})");
         let rms = (pcm.iter().map(|v| v * v).sum::<f32>() / pcm.len() as f32).sqrt();
         assert!(rms > 0.001, "audible energy (rms {rms})");
+    }
+
+    /// Cache-gated (ignored): the level-up jingle decodes from index 11.
+    #[test]
+    #[ignore]
+    fn level_up_jingle_decodes() {
+        let cache = std::env::var("RS2009_CACHE").expect("RS2009_CACHE");
+        let cache = DiskCache::open(&cache).unwrap();
+        let data = cache.read_data(INDEX_JINGLES, jingle::LEVEL_UP).unwrap();
+        let midi = decode_track(&data).expect("jingle decodes");
+        assert!(midi_bytes_to_midi_file(&midi.bytes).is_some());
     }
 }
