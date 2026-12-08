@@ -447,6 +447,41 @@ async fn fetch_cache(
         .iter()
         .map(|f| fs::metadata(dest_dir.join(f)).map(|m| m.len()).unwrap_or(0))
         .sum();
+
+    // the GeneralUser GS soundfont for the native music engine (#54):
+    // free license (mrbumpy409/GeneralUser-GS), ~31 MB
+    let sf2 = game_dir.join("data").join("soundfont.sf2");
+    if needs_download(&sf2, force) {
+        let url =
+            "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2";
+        info!(%url, "downloading music soundfont");
+        let part = game_dir.join("data").join("soundfont.sf2.part");
+        let output = Command::new("curl")
+            .arg("-L")
+            .arg("-f")
+            .arg("-sS")
+            .arg("--retry")
+            .arg("3")
+            .arg("--retry-delay")
+            .arg("2")
+            .arg("-o")
+            .arg(&part)
+            .arg(url)
+            .output()
+            .await
+            .map_err(|err| LauncherError::DownloadFailed {
+                file: "soundfont.sf2".into(),
+                detail: err.to_string(),
+            })?;
+        if output.status.success() {
+            fs::rename(&part, &sf2)?;
+        } else {
+            // the soundfont is optional: music is disabled without it, the
+            // game itself keeps working
+            let _ = fs::remove_file(&part);
+            warn!("soundfont download failed — music will be disabled");
+        }
+    }
     let _ = downloaded;
     Ok(total)
 }

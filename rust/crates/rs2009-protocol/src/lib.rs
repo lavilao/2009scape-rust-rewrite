@@ -24,6 +24,7 @@ pub mod isaac;
 pub mod js5;
 pub mod login;
 pub mod model;
+pub mod music;
 pub mod packets;
 pub mod worldlist;
 

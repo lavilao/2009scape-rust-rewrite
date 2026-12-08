@@ -116,6 +116,8 @@ pub struct App {
     pub port: u16,
     pub cache_dir: Option<std::path::PathBuf>,
     pub world_name: String,
+    /// The music engine (#54): starts with the login theme, area track in game.
+    pub music: crate::audio::MusicEngine,
 }
 
 impl App {
@@ -128,6 +130,22 @@ impl App {
         world_name: String,
         renderer: RendererChoice,
     ) -> Self {
+        Self::with_audio(
+            host, port, username, password, cache_dir, world_name, renderer, false,
+        )
+    }
+
+    pub fn with_audio(
+        host: String,
+        port: u16,
+        username: String,
+        password: String,
+        cache_dir: Option<std::path::PathBuf>,
+        world_name: String,
+        renderer: RendererChoice,
+        mute: bool,
+    ) -> Self {
+        let music = crate::audio::MusicEngine::start(cache_dir.as_deref(), mute);
         Self {
             state: ClientState::Login,
             login: LoginState {
@@ -153,7 +171,21 @@ impl App {
             port,
             cache_dir,
             world_name,
+            music,
         }
+    }
+
+    /// Plays the music for the player's current area (region-based mapping
+    /// arrives with #55; today: the Lumbridge default, Newbie Melody).
+    fn play_area_music(&mut self) {
+        let Some(dir) = self.cache_dir.clone() else {
+            return;
+        };
+        let Ok(cache) = rs2009_protocol::cache::DiskCache::open(&dir) else {
+            return;
+        };
+        let track = crate::audio::track::NEWBIE_MELODY;
+        self.music.play(&cache, track);
     }
 
     fn connect(&mut self, event_loop: &ActiveEventLoop) {
@@ -188,6 +220,9 @@ impl App {
                     game.push_chat("Click trees/rocks/fishing spots to train skills");
                     self.game = Some(game);
                     self.state = ClientState::Playing;
+                    // swap the login theme for the area music (#54: engine;
+                    // full region mapping lands with #55)
+                    self.play_area_music();
                 }
                 SessionEvent::LoginFailed(code) => {
                     self.login.status =
@@ -552,6 +587,12 @@ impl ApplicationHandler for App {
         }
         if self.gpu.is_none() {
             self.ensure_software_surface();
+        }
+        // the title-screen theme, like the Java client
+        if let Some(dir) = self.cache_dir.clone() {
+            if let Ok(cache) = rs2009_protocol::cache::DiskCache::open(&dir) {
+                self.music.play(&cache, crate::audio::track::SCAPE_MAIN);
+            }
         }
     }
 

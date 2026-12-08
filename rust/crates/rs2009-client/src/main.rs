@@ -35,6 +35,9 @@ struct Cli {
     /// Renderer backend: auto (GPU if available), gpu, sw (software).
     #[arg(long, default_value = "auto")]
     renderer: RendererChoice,
+    /// Start with music disabled.
+    #[arg(long)]
+    mute: bool,
 }
 
 fn main() {
@@ -57,7 +60,7 @@ fn main() {
     };
 
     let event_loop = EventLoop::new().expect("create event loop");
-    let mut app = App::new(
+    let mut app = App::with_audio(
         host,
         cli.port,
         cli.username,
@@ -65,6 +68,7 @@ fn main() {
         cache_dir,
         cli.world,
         cli.renderer,
+        cli.mute,
     );
     event_loop.run_app(&mut app);
 }

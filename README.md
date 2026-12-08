@@ -70,7 +70,7 @@ The client renders in 3D (real terrain from the cache) whenever a GPU is
 available; `--renderer sw` forces the software top-down view (what CI and
 headless machines use).
 
-## What works (267 tests green)
+## What works (270 tests green)
 
 | Piece | State | Issue |
 | --- | --- | --- |
@@ -93,13 +93,13 @@ headless machines use).
 | Launcher | `run / init-db / reset-db / grant-admin / validate-config / sync-cache / fetch-cache`; boots the native client (Java client stays opt-in via `client.jar`) | [#35](https://github.com/lavilao/2009scape-rust-rewrite/issues/35) |
 | Database | SQLite port of the MariaDB `global.sql`: bcrypt accounts, saves, 24-skill highscores, GE offers, world rows — no mysqld | [#3](https://github.com/lavilao/2009scape-rust-rewrite/issues/3) |
 | Grand Exchange | Order book (price-time priority, autostock for singleplayer) | [#4](https://github.com/lavilao/2009scape-rust-rewrite/issues/4) |
+| Music | The real 530 soundtrack plays: the packed-MIDI tracks of cache index 6 (668/668 decode — RuneLite TrackLoader format ported to Rust) synthesized through GeneralUser GS (SoundFont) and streamed via cpal; the login screen plays *Scape Main*, `--mute` disables it; `fetch-cache` downloads the soundfont (~31 MB) | [#54](https://github.com/lavilao/2009scape-rust-rewrite/issues/54) |
 
 ## What is still ahead
 
-- **The RS2 music engine** — rev 530 music (index 6) is a proprietary
-  sequencer format, not MIDI (audited: no `MThd` in any index; test
-  `music_scan.rs`). A faithful soundtrack needs that engine
-  reverse-engineered first.
+- **Area music + SFX** — the synth engine works (every track decodes and
+  plays); next are the region→track table, the jukebox and ambient sound
+  effects from the client's synth definitions (#55).
 - **Real 530 interfaces** — the bank/shop/journal/inventory panels are
   custom-drawn; the full IF widget engine is a future milestone.
 - **More quests** — 11 of the ~130 quests ship today (5 in the first
@@ -126,7 +126,7 @@ JS5 **43593** (the real singleplayer defaults).
 
 ```bash
 cd rust
-cargo test --workspace        # 267 tests incl. live client↔server e2e:
+cargo test --workspace        # 270 tests incl. live client↔server e2e:
                               # login → walk → ::pos → kill a Man → loot →
                               # equip → chop a tree for logs + XP → logout,
                               # plus: a full Romeo & Juliet quest run,

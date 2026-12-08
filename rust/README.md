@@ -9,7 +9,7 @@ the protocol honesty notes.
 | Crate | Purpose | Replaces |
 | --- | --- | --- |
 | `rs2009-config` | Typed parser for the real `config.json` (ports 43594/5555/43593, customization, debug flags) and `worldprops/default.json` (stringified numbers, `GameSettings`/`ServerSettings`/`PluginToggles`) plus the legacy `.conf` INI format | `game/config.json`, `game/worldprops/*` |
-| `rs2009-protocol` | RS2 530-family wire protocol: buffers (BE/LE/middle-endian, smart types, bit access), ISAAC cipher with the verified +50 rule, JS5, login blocks (plain mode, RSA hook reserved), world list, gameplay opcodes (NPC/ground-item/inventory/equipment/object frames), and the on-disk cache reader: XTEA region decryption, terrain (`mX_Y`) and loc (`lX_Y`) decoding, both model generations (45,460/45,469 decode byte-exactly), loc/npc/sequence definitions (indexes 16/18/20), animation frames + framemaps | `server.jar` network codec |
+| `rs2009-protocol` | RS2 530-family wire protocol: buffers (BE/LE/middle-endian, smart types, bit access), ISAAC cipher with the verified +50 rule, JS5, login blocks (plain mode, RSA hook reserved), world list, gameplay opcodes (NPC/ground-item/inventory/equipment/object frames), the on-disk cache reader (XTEA region decryption, terrain (`mX_Y`) and loc (`lX_Y`) decoding, both model generations — 45,460/45,469 decode byte-exactly, loc/npc/sequence definitions — indexes 16/18/20, animation frames + framemaps), and the packed-MIDI music decoder (index 6, RuneLite TrackLoader format → standard SMF) | `server.jar` network codec |
 | `rs2009-db` | SQLite port of the original MariaDB `global.sql`: members (bcrypt `$2a$12$`), highscores (24 skills), worlds, GE offers; `use_auth` strict vs auto-create login | `mysqld` + `global.sql` |
 | `rs2009-server` | tokio 600 ms tick engine; login service with ISAAC session ciphers; JS5 cache file server; world, players, movement (A* with real wall collisions + openable doors), combat (melee/ranged/magic + prayer boosts), skills, skilling actions, items (11,958 upstream definitions), bank, ground items, NPCs with drops; shops, quests, Grand Exchange order book with autostock | `server.jar` singleplayer core |
 | `rs2009-launcher` | CLI: `run` / `init-db` / `reset-db` / `grant-admin` / `validate-config` / `sync-cache` / `fetch-cache` (downloads the real 530 cache); boots the native client (Java client stays opt-in via `client.jar`) | `run-windows.cmd`, `run-linux.sh` |
@@ -18,7 +18,7 @@ the protocol honesty notes.
 ## Build & Test
 
 ```bash
-cargo test --workspace        # 267 tests including client-vs-server e2e:
+cargo test --workspace        # 270 tests including client-vs-server e2e:
                               # login → walk → ::pos → kill a Man → loot →
                               # equip → chop a tree for logs + XP → logout
 cargo build --release
