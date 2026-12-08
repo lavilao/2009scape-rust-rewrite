@@ -20,6 +20,7 @@
 
 pub mod buffer;
 pub mod cache;
+pub mod interfaces;
 pub mod isaac;
 pub mod js5;
 pub mod login;

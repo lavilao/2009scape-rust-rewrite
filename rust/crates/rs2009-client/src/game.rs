@@ -442,6 +442,8 @@ pub struct GameState {
     pub objects_anchor: Option<(i32, i32, u8)>,
     /// Real cache models: locs, npcs, animation sequences and skeletons.
     pub models: ModelCache,
+    /// The real 530 interface layouts (issue #56).
+    pub ifaces: crate::ifaces::InterfaceStore,
     /// Client-frame delta (ms), fed to the animation players each redraw.
     pub frame_delta_ms: f32,
     /// Per-entity animation state (npc index -> player).
@@ -496,6 +498,7 @@ impl GameState {
             terrain_anchor: None,
             objects_anchor: None,
             models: ModelCache::new(cache_dir),
+            ifaces: crate::ifaces::InterfaceStore::open(cache_dir),
             frame_delta_ms: 16.0,
             npc_anims: HashMap::new(),
             player_anim: EntityAnim::player(),
