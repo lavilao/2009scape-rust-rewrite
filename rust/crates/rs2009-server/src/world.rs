@@ -301,11 +301,7 @@ pub fn lumbridge_npc_spawns() -> Vec<NpcSpawn> {
             position: p(3204, 3232),
             wander_radius: 4,
         }, // Farmer
-        NpcSpawn {
-            npc_id: 278,
-            position: p(3212, 3252),
-            wander_radius: 3,
-        }, // Cook
+        // (the Cook 278 moved to the quest spawn in the castle kitchen)
         NpcSpawn {
             npc_id: 9,
             position: p(3221, 3232),
@@ -2261,6 +2257,12 @@ impl WorldState {
                 return true;
             }
         }
+        // a quest NPC with no tree at this stage never fights back
+        if crate::quests::quest_of_npc(npc_id).is_some() {
+            let name = crate::quests::npc_label(npc_id);
+            self.message(username, &format!("{name} has nothing to say right now."));
+            return true;
+        }
         // not a conversation starter: fall back to an attack
         self.attack_npc(username, index)
     }
@@ -3993,5 +3995,131 @@ mod tests {
                 .is_none(),
             "walking cancels the skilling action"
         );
+    }
+
+    #[test]
+    fn romeo_and_juliet_full_chain() {
+        let mut world = test_world();
+        world.login_player("rj", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("rj", tx);
+        // move the player next to Romeo
+        world.players.get_mut("rj").unwrap().position = p(3221, 3223);
+        let romeo = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 639)
+            .map(|n| n.index)
+            .expect("romeo spawned");
+        let juliet = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 637)
+            .map(|n| n.index)
+            .expect("juliet spawned");
+        let lawrence = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 640)
+            .map(|n| n.index)
+            .expect("lawrence spawned");
+
+        // stage 0: Romeo intro -> choice 0 -> choice 0 (Accept)
+        assert!(world.talk_to("rj", romeo));
+        let stage = |w: &WorldState| {
+            w.players
+                .get("rj")
+                .unwrap()
+                .quests
+                .get(&crate::quests::quest_id::ROMEO_AND_JULIET)
+                .copied()
+                .unwrap_or(0)
+        };
+        world.dialogue_choice("rj", 0); // "Yes, I've seen her."
+        world.dialogue_choice("rj", 0); // "I'll find her." = Accept
+        assert_eq!(stage(&world), 1, "Romeo accepts -> stage 1");
+
+        // stage 1: Juliet: three choice-0s lead to Advance(2)
+        world.players.get_mut("rj").unwrap().position = p(3211, 3229);
+        assert!(world.talk_to("rj", juliet));
+        world.dialogue_choice("rj", 0); // Romeo still loves you
+        world.dialogue_choice("rj", 0); // I'll speak with them
+        world.dialogue_choice("rj", 0); // Farewell -> Advance(2)
+        assert_eq!(stage(&world), 2, "Juliet's talk advances to stage 2");
+
+        // stage 2: Father Lawrence hands the potion -> Advance(3)
+        world.players.get_mut("rj").unwrap().position = p(3231, 3245);
+        assert!(world.talk_to("rj", lawrence));
+        world.dialogue_choice("rj", 0); // Can you help them?
+        world.dialogue_choice("rj", 0); // I'll take it to her -> Advance(3)
+        assert_eq!(stage(&world), 3);
+
+        // stage 3: Juliet drinks -> Advance(4)
+        world.players.get_mut("rj").unwrap().position = p(3211, 3229);
+        assert!(world.talk_to("rj", juliet));
+        world.dialogue_choice("rj", 0); // Drink it, then
+        world.dialogue_choice("rj", 0); // Sleep well
+        world.dialogue_choice("rj", 0); // Zzz -> Advance(4)
+        assert_eq!(stage(&world), 4);
+
+        // stage 4: Romeo completes the quest (5 QP)
+        world.players.get_mut("rj").unwrap().position = p(3221, 3223);
+        assert!(world.talk_to("rj", romeo));
+        world.dialogue_choice("rj", 0); // She drank it
+        world.dialogue_choice("rj", 0); // Congratulations -> Complete
+        assert_eq!(stage(&world), 100, "quest complete");
+        assert_eq!(
+            world.players.get("rj").unwrap().quest_points,
+            5,
+            "Romeo & Juliet grants 5 quest points"
+        );
+    }
+
+    #[test]
+    fn cooks_assistant_gather_and_complete() {
+        let mut world = test_world();
+        world.login_player("cook", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("cook", tx);
+        world.players.get_mut("cook").unwrap().position = p(3209, 3218);
+        let cook = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 278)
+            .map(|n| n.index)
+            .expect("cook spawned");
+        // accept: intro -> accept hands out bucket + pot
+        assert!(world.talk_to("cook", cook));
+        world.dialogue_choice("cook", 0); // What's wrong?
+        world.dialogue_choice("cook", 0); // I'll get them
+        world.dialogue_choice("cook", 0); // I'm on my way (Accept)
+        let player = world.players.get("cook").unwrap();
+        assert_eq!(player.quests.get(&0).copied(), Some(1));
+        assert!(player.count_item(1925) >= 1, "the cook hands a bucket");
+        assert!(player.count_item(1931) >= 1, "the cook hands a pot");
+        // gather: egg from the pen, milk from a cow, flour from the mill
+        world.players.get_mut("cook").unwrap().position = p(3226, 3226);
+        assert!(world.pickup_item("cook", 3226, 3225, 1944), "egg picked up");
+        let cow = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 81)
+            .map(|n| n.index)
+            .expect("cow spawned");
+        world.players.get_mut("cook").unwrap().position = p(3240, 3229);
+        assert!(world.talk_to("cook", cow), "milking needs no attack");
+        assert!(world.players.get("cook").unwrap().count_item(1927) == 1);
+        // wheat + hopper
+        world.object_action("cook", 3215, 3236);
+        world.object_action("cook", 3218, 3239);
+        assert!(world.players.get("cook").unwrap().count_item(1933) == 1);
+        // turn in: cook completes, 300 cooking XP + 1 QP
+        world.players.get_mut("cook").unwrap().position = p(3209, 3218);
+        assert!(world.talk_to("cook", cook));
+        world.dialogue_choice("cook", 0); // Here you go
+        let player = world.players.get("cook").unwrap();
+        assert_eq!(player.quests.get(&0).copied(), Some(100));
+        assert_eq!(player.quest_points, 1);
+        assert!(player.skills.xp[skill_id::COOKING] >= 300);
     }
 }

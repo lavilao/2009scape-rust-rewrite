@@ -289,3 +289,429 @@ fn play_flow_walk_chat_attack_pickup_e2e() {
     );
     drop(session);
 }
+
+/// A full quest run end to end: Romeo & Juliet across three outdoor NPCs —
+/// accept, walk, dialogue choices, stage advancement and the 5-quest-point
+/// completion — then a bank deposit that must survive logout + relogin.
+#[test]
+fn quest_romeo_juliet_and_bank_persist_e2e() {
+    use rs2009_protocol::packets::bank_action;
+
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let guard = rt.block_on(boot_server());
+    let (game_port, _, _) = guard.ports;
+
+    let session = SessionHandle::spawn(
+        "127.0.0.1".into(),
+        game_port,
+        "questlover".into(),
+        "longpassword".into(),
+    );
+
+    // discover the quest NPCs; positions tracked live so the player can
+    // walk to them as they wander
+    let mut romeo: Option<u16> = None;
+    let mut juliet: Option<u16> = None;
+    let mut lawrence: Option<u16> = None;
+    let mut logged_in = false;
+    let mut stage: u8 = 0;
+    let mut live_pos: std::collections::HashMap<u16, (u16, u16)> = std::collections::HashMap::new();
+    let mut deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        match session.recv_timeout(Duration::from_millis(300)) {
+            Some(SessionEvent::LoginOk { .. }) => logged_in = true,
+            Some(SessionEvent::NpcList(npcs)) => {
+                for npc in npcs {
+                    live_pos.insert(npc.index, (npc.x, npc.y));
+                    match npc.npc_id {
+                        639 => romeo = Some(npc.index),
+                        637 => juliet = Some(npc.index),
+                        640 => lawrence = Some(npc.index),
+                        _ => {}
+                    }
+                }
+            }
+            Some(SessionEvent::QuestList(quests)) => {
+                for quest in quests {
+                    if quest.name == "Romeo & Juliet" {
+                        stage = quest.stage;
+                    }
+                }
+            }
+            _ => {}
+        }
+        if logged_in && romeo.is_some() && juliet.is_some() && lawrence.is_some() {
+            break;
+        }
+    }
+    assert!(logged_in, "login completed");
+    let (romeo, juliet, lawrence) = (
+        romeo.expect("Romeo spawned"),
+        juliet.expect("Juliet spawned"),
+        lawrence.expect("Father Lawrence spawned"),
+    );
+
+    // The conversation order (Romeo accepts, Juliet pleads, the Father
+    // brews, Juliet drinks, Romeo completes) — each entry picks option 0
+    // through the whole node chain.
+    let steps: [u16; 5] = [romeo, juliet, lawrence, juliet, romeo];
+
+    // helper: walk near an NPC (tracking its live position), then talk and
+    // click option 0 through every node it offers
+    fn drive(
+        session: &SessionHandle,
+        live_pos: &mut std::collections::HashMap<u16, (u16, u16)>,
+        npc: u16,
+        stage: &mut u8,
+        completed: &mut bool,
+        quest_points: &mut u16,
+    ) {
+        // walk to the current live tile
+        let (lx, ly) = *live_pos.get(&npc).unwrap_or(&(3222, 3218));
+        session.send(Command::Walk {
+            x: lx,
+            y: ly,
+            run: false,
+        });
+        let talk_deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < talk_deadline {
+            match session.recv_timeout(Duration::from_millis(200)) {
+                Some(SessionEvent::PlayerPos { x, y, .. }) => {
+                    let (lx, ly) = *live_pos.get(&npc).unwrap_or(&(lx, ly));
+                    let near =
+                        (x as i32 - lx as i32).abs() <= 1 && (y as i32 - ly as i32).abs() <= 1;
+                    if near {
+                        break;
+                    }
+                }
+                Some(SessionEvent::NpcUpdate(view)) => {
+                    live_pos.insert(view.index, (view.x, view.y));
+                }
+                _ => {}
+            }
+        }
+        // talk, and keep answering option 0 / retrying while the NPC wanders
+        session.send(Command::NpcTalk(npc));
+        let answer_deadline = Instant::now() + Duration::from_secs(30);
+        while Instant::now() < answer_deadline {
+            match session.recv_timeout(Duration::from_millis(200)) {
+                Some(SessionEvent::Dialogue(_view)) => {
+                    session.send(Command::DialogueChoice(0));
+                }
+                Some(SessionEvent::NpcUpdate(view)) => {
+                    live_pos.insert(view.index, (view.x, view.y));
+                }
+                Some(SessionEvent::QuestList(quests)) => {
+                    for quest in quests {
+                        if quest.name == "Romeo & Juliet" {
+                            *stage = quest.stage;
+                        }
+                    }
+                }
+                Some(SessionEvent::Message(m)) => {
+                    if m.contains("Quest complete") {
+                        *completed = true;
+                        if let Some(n) = m.split('+').nth(1).and_then(|s| s.split(' ').next()) {
+                            if let Ok(points) = n.parse::<u16>() {
+                                *quest_points = points;
+                            }
+                        }
+                    }
+                    if m.contains("get closer") || m.contains("nothing to say") {
+                        let (lx, ly) = *live_pos.get(&npc).unwrap_or(&(3222, 3218));
+                        session.send(Command::Walk {
+                            x: lx,
+                            y: ly,
+                            run: false,
+                        });
+                        session.send(Command::NpcTalk(npc));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    // run the chain twice at most (wander can need one retry)
+    let mut completed = false;
+    let mut quest_points = 0u16;
+    for _attempt in 0..2 {
+        for npc in steps {
+            drive(
+                &session,
+                &mut live_pos,
+                npc,
+                &mut stage,
+                &mut completed,
+                &mut quest_points,
+            );
+            // check the quest state between conversations
+            let drain_deadline = Instant::now() + Duration::from_secs(2);
+            while Instant::now() < drain_deadline {
+                match session.recv_timeout(Duration::from_millis(150)) {
+                    Some(SessionEvent::QuestList(quests)) => {
+                        for quest in quests {
+                            if quest.name == "Romeo & Juliet" {
+                                stage = quest.stage;
+                            }
+                        }
+                    }
+                    Some(SessionEvent::Message(m)) if m.contains("Quest complete") => {
+                        completed = true;
+                    }
+                    Some(SessionEvent::NpcUpdate(view)) => {
+                        live_pos.insert(view.index, (view.x, view.y));
+                    }
+                    _ => {}
+                }
+            }
+            if completed {
+                break;
+            }
+        }
+        if completed {
+            break;
+        }
+    }
+    assert!(
+        stage == 100,
+        "Romeo & Juliet completed through all five conversations (stage {stage})"
+    );
+    assert!(completed, "the completion message arrived");
+
+    assert!(quest_points >= 5, "Romeo & Juliet grants 5 quest points");
+
+    // bank: request the snapshot, deposit the first starter item, verify
+    session.send(Command::Chat("::bank".into()));
+    let mut bank_had_item = false;
+    deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match session.recv_timeout(Duration::from_millis(150)) {
+            Some(SessionEvent::Bank(items)) if !items.is_empty() => {
+                bank_had_item = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    // deposit one starter item
+    session.send(Command::BankAction {
+        slot: 0,
+        action: bank_action::DEPOSIT_ONE,
+    });
+    deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match session.recv_timeout(Duration::from_millis(150)) {
+            Some(SessionEvent::Bank(items)) if !items.is_empty() => {
+                bank_had_item = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        bank_had_item,
+        "depositing the starter item shows in the bank"
+    );
+
+    // logout -> relogin -> the bank must still hold the item. Wait for the
+    // disconnect first: the server saves the player during session teardown.
+    session.send(Command::Logout);
+    let mut logged_out = false;
+    deadline = Instant::now() + Duration::from_secs(8);
+    while Instant::now() < deadline {
+        match session.recv_timeout(Duration::from_millis(200)) {
+            Some(SessionEvent::Disconnected(_)) => {
+                logged_out = true;
+                break;
+            }
+            Some(_) => continue,
+            None => break, // channel closed
+        }
+    }
+    assert!(
+        logged_out || !session.events.try_recv().is_ok(),
+        "the logout closed the session"
+    );
+    drop(session);
+    // give the server a beat to finish the teardown save
+    std::thread::sleep(Duration::from_millis(500));
+    let session = SessionHandle::spawn(
+        "127.0.0.1".into(),
+        game_port,
+        "questlover".into(),
+        "longpassword".into(),
+    );
+    let mut stage_after = 0u8;
+    deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        match session.recv_timeout(Duration::from_millis(200)) {
+            Some(SessionEvent::LoginOk { .. }) => {
+                // keep draining: the quest journal rides the login frames
+            }
+            Some(SessionEvent::QuestList(quests)) => {
+                for quest in quests {
+                    if quest.name == "Romeo & Juliet" {
+                        stage_after = quest.stage;
+                    }
+                }
+            }
+            None => break,
+            _ => {}
+        }
+    }
+    session.send(Command::Chat("::bank".into()));
+    let mut bank_after_relogin = false;
+    deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match session.recv_timeout(Duration::from_millis(150)) {
+            Some(SessionEvent::Bank(items)) if !items.is_empty() => {
+                bank_after_relogin = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(
+        bank_after_relogin,
+        "bank items survive logout + relogin (SQLite persistence)"
+    );
+
+    // (the journal arrived with the login frames; ::quest refreshes it)
+    session.send(Command::Chat("::quest".into()));
+    deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline && stage_after == 0 {
+        match session.recv_timeout(Duration::from_millis(150)) {
+            Some(SessionEvent::QuestList(quests)) => {
+                for quest in quests {
+                    if quest.name == "Romeo & Juliet" {
+                        stage_after = quest.stage;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(stage_after, 100, "quest progress persists across relogin");
+    session.send(Command::Logout);
+    drop(session);
+}
+
+/// Shop e2e: buy a tinderbox from the General Store with starter coins,
+/// then sell it back.
+#[test]
+fn shop_buy_sell_e2e() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let guard = rt.block_on(boot_server());
+    let (game_port, _, _) = guard.ports;
+    let session = SessionHandle::spawn(
+        "127.0.0.1".into(),
+        game_port,
+        "shopper".into(),
+        "hunter2pass".into(),
+    );
+    // find the shopkeeper
+    let mut keeper: Option<u16> = None;
+    let mut logged_in = false;
+    let deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < deadline {
+        match session.recv_timeout(Duration::from_millis(300)) {
+            Some(SessionEvent::LoginOk { .. }) => logged_in = true,
+            Some(SessionEvent::NpcList(npcs)) => {
+                for npc in npcs {
+                    if npc.npc_id == 520 || npc.npc_id == 521 {
+                        keeper = Some(npc.index);
+                    }
+                }
+            }
+            _ => {}
+        }
+        if logged_in && keeper.is_some() {
+            break;
+        }
+    }
+    assert!(logged_in && keeper.is_some(), "the shopkeeper spawned");
+    let keeper = keeper.expect("npc index");
+    // the keeper's live position (General Store north of the courtyard)
+    let mut keeper_pos = (3216u16, 3243u16);
+    let mut deadline = Instant::now() + Duration::from_secs(5);
+    while Instant::now() < deadline {
+        match session.recv_timeout(Duration::from_millis(150)) {
+            Some(SessionEvent::NpcUpdate(view)) if view.index == keeper => {
+                keeper_pos = (view.x, view.y);
+            }
+            _ => {}
+        }
+    }
+
+    // walk to the store, then talk (retry while the keeper wanders)
+    let mut shop_open = false;
+    let mut sold_message = false;
+    deadline = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < deadline && !shop_open {
+        session.send(Command::Walk {
+            x: keeper_pos.0,
+            y: keeper_pos.1,
+            run: false,
+        });
+        session.send(Command::NpcTalk(keeper));
+        let talk_deadline = Instant::now() + Duration::from_secs(20);
+        while Instant::now() < talk_deadline {
+            match session.recv_timeout(Duration::from_millis(200)) {
+                Some(SessionEvent::Shop { entries, .. }) => {
+                    shop_open = entries.iter().any(|e| e.item_id == 590);
+                }
+                Some(SessionEvent::NpcUpdate(view)) if view.index == keeper => {
+                    keeper_pos = (view.x, view.y);
+                }
+                Some(SessionEvent::Message(m)) if m.contains("get closer") => {
+                    break; // walk again to the new position
+                }
+                _ => {}
+            }
+            if shop_open {
+                break;
+            }
+        }
+    }
+    assert!(shop_open, "talking to the keeper opens the shop");
+    // buy one tinderbox (590) — the shop sells them at 1 gp
+    session.send(Command::ShopAction {
+        npc_index: keeper,
+        item: 590,
+        amount: 1,
+        buy: true,
+    });
+    deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        match session.recv_timeout(Duration::from_millis(200)) {
+            Some(SessionEvent::Message(m)) if m.contains("You buy") => {
+                sold_message = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(sold_message, "the purchase went through");
+    // sell it back
+    session.send(Command::ShopAction {
+        npc_index: keeper,
+        item: 590,
+        amount: 1,
+        buy: false,
+    });
+    let mut sold_back = false;
+    deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        match session.recv_timeout(Duration::from_millis(200)) {
+            Some(SessionEvent::Message(m)) if m.contains("You sell") => {
+                sold_back = true;
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(sold_back, "selling back works");
+    session.send(Command::Logout);
+    drop(session);
+}

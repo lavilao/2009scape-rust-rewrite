@@ -466,6 +466,10 @@ impl App {
                         if game.bank_open {
                             game.shop = None;
                             game.quest_open = false;
+                            // ask the server for the bank snapshot
+                            self.session
+                                .as_ref()
+                                .map(|s| s.send(Command::Chat("::bank".into())));
                         }
                     }
                     KeyCode::KeyQ if !game.chat_open => {
