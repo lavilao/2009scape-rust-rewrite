@@ -448,10 +448,56 @@ impl App {
                         if game.chat_open {
                             game.chat_open = false;
                             game.chat_input.clear();
+                        } else if game.dialogue.is_some() {
+                            game.dialogue = None;
+                        } else if game.shop.is_some() {
+                            game.shop = None;
+                        } else if game.bank_open {
+                            game.bank_open = false;
+                        } else if game.quest_open {
+                            game.quest_open = false;
                         }
                     }
                     KeyCode::KeyI if !game.chat_open => {
                         game.inv_open = !game.inv_open;
+                    }
+                    KeyCode::KeyB if !game.chat_open => {
+                        game.bank_open = !game.bank_open;
+                        if game.bank_open {
+                            game.shop = None;
+                            game.quest_open = false;
+                        }
+                    }
+                    KeyCode::KeyQ if !game.chat_open => {
+                        game.quest_open = !game.quest_open;
+                        if game.quest_open {
+                            game.bank_open = false;
+                        }
+                    }
+                    KeyCode::Digit1 | KeyCode::Digit2 | KeyCode::Digit3 | KeyCode::Digit4
+                        if game.dialogue.is_some() && !game.chat_open =>
+                    {
+                        let digit = match key {
+                            KeyCode::Digit1 => 0u8,
+                            KeyCode::Digit2 => 1,
+                            KeyCode::Digit3 => 2,
+                            KeyCode::Digit4 => 3,
+                            _ => 0,
+                        };
+                        if let Some(view) = game.dialogue.as_ref() {
+                            if (digit as usize) < view.options.len() {
+                                let cmd = Command::DialogueChoice(digit);
+                                self.session.as_ref().map(|s| s.send(cmd));
+                            } else {
+                                game.dialogue = None;
+                            }
+                        }
+                    }
+                    KeyCode::KeyX if !game.chat_open && game.shop.is_some() => {
+                        // close the shop
+                        if let Some(game) = self.game.as_mut() {
+                            game.shop = None;
+                        }
                     }
                     _ => {
                         if game.chat_open {
@@ -566,9 +612,27 @@ impl ApplicationHandler for App {
                     let right = button == MouseButton::Right;
                     if let (Some(game), Some(session)) = (&mut self.game, &self.session) {
                         let (w, h) = (self.screen.width as f32, self.screen.height as f32);
-                        // the item panel swallows clicks first
-                        let panel_cmd = game.click_panel(w, self.mouse.0, self.mouse.1, right);
-                        let cmd = match panel_cmd {
+                        // the minimap walks on click (before other routing)
+                        let mut cmd = None;
+                        if !right {
+                            if let Some((tx, ty)) = game.minimap_click(
+                                self.screen.width as i32,
+                                self.mouse.0,
+                                self.mouse.1,
+                            ) {
+                                cmd = Some(Command::Walk {
+                                    x: tx,
+                                    y: ty,
+                                    run: false,
+                                });
+                            }
+                        }
+                        // the item panel swallows clicks next
+                        let cmd = match cmd {
+                            Some(c) => Some(c),
+                            None => game.click_panel(w, h, self.mouse.0, self.mouse.1, right),
+                        };
+                        let cmd = match cmd {
                             Some(cmd) => Some(cmd),
                             None if !right => game.click(w, h, self.mouse.0, self.mouse.1, false),
                             None => None,

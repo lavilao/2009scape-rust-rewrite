@@ -6,19 +6,48 @@ use crate::mesh;
 use crate::models::{push_model, Animation, ModelCache};
 use crate::render::{pack, Font, Screen, BLACK, CYAN, DARK, GOLD, GRAY, GREEN, RED, WHITE};
 use crate::world::{Camera, WorldMap};
-use rs2009_protocol::packets::{item_action, GroundItemView, InvItemView, NpcView, ObjectView};
+use rs2009_protocol::packets::{
+    bank_action, item_action, DialogueView, GroundItemView, InvItemView, NpcView, ObjectView,
+    QuestView, ShopEntryView,
+};
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 /// Commands the UI wants the session to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
-    Walk { x: u16, y: u16, run: bool },
+    Walk {
+        x: u16,
+        y: u16,
+        run: bool,
+    },
     Chat(String),
     AttackNpc(u16),
-    Pickup { x: u16, y: u16, item_id: u16 },
-    ItemAction { slot: u8, action: u8 },
-    ObjectAction { x: u16, y: u16 },
+    NpcTalk(u16),
+    Pickup {
+        x: u16,
+        y: u16,
+        item_id: u16,
+    },
+    ItemAction {
+        slot: u8,
+        action: u8,
+    },
+    ObjectAction {
+        x: u16,
+        y: u16,
+    },
+    BankAction {
+        slot: u8,
+        action: u8,
+    },
+    DialogueChoice(u8),
+    ShopAction {
+        npc_index: u16,
+        item: u16,
+        amount: u32,
+        buy: bool,
+    },
     Logout,
 }
 
@@ -26,21 +55,47 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
     Connected,
-    LoginOk { rights: u8, message: String },
+    LoginOk {
+        rights: u8,
+        message: String,
+    },
     LoginFailed(u8),
     Message(String),
     RunEnergy(u8),
-    Skill { skill: u8, level: u8, xp: i32 },
-    Region { x: u16, y: u16, plane: u8 },
-    PlayerPos { x: u16, y: u16, plane: u8 },
+    Skill {
+        skill: u8,
+        level: u8,
+        xp: i32,
+    },
+    Region {
+        x: u16,
+        y: u16,
+        plane: u8,
+    },
+    PlayerPos {
+        x: u16,
+        y: u16,
+        plane: u8,
+    },
     NpcList(Vec<NpcView>),
     NpcUpdate(NpcView),
     NpcRemove(u16),
     GroundItemList(Vec<GroundItemView>),
     GroundItemSpawn(GroundItemView),
-    GroundItemRemove { x: u16, y: u16, item_id: u16 },
+    GroundItemRemove {
+        x: u16,
+        y: u16,
+        item_id: u16,
+    },
     Inventory(Vec<InvItemView>),
     Equipment(Vec<InvItemView>),
+    Bank(Vec<InvItemView>),
+    Dialogue(DialogueView),
+    Shop {
+        npc_index: u16,
+        entries: Vec<ShopEntryView>,
+    },
+    QuestList(Vec<QuestView>),
     ObjectList(Vec<ObjectView>),
     ObjectUpdate(ObjectView),
     Disconnected(String),
@@ -193,6 +248,24 @@ pub fn depleted_object_id(obj_id: u16) -> Option<u16> {
     }
 }
 
+/// The left-click action for an inventory item by id: food is eaten,
+/// bones buried, logs lit, raw food cooked, everything else equips.
+pub fn item_action_for(item_id: u16) -> u8 {
+    match item_id {
+        // cooked food
+        315 | 319 | 325 | 333 | 339 | 347 | 355 | 361 | 373 | 379 | 385 | 1969 | 2309 => {
+            item_action::EAT
+        }
+        // bones
+        526 | 532 => item_action::BURY,
+        // logs
+        1511 | 1521 => item_action::LIGHT,
+        // raw fish
+        317 | 327 | 331 | 335 | 341 | 345 | 349 | 359 | 371 | 377 => item_action::COOK,
+        _ => item_action::EQUIP,
+    }
+}
+
 /// One entity's animation state: which sequence is playing and where in
 /// it. The caller advances with a frame delta and the model cache
 /// resolves the sequence data.
@@ -336,8 +409,20 @@ pub struct GameState {
     pub inventory: Vec<InvItemView>,
     /// Worn equipment (slot, id, amount, name).
     pub equipment: Vec<InvItemView>,
+    /// Bank contents (B toggles the panel).
+    pub bank: Vec<InvItemView>,
+    /// The open NPC dialogue (quest conversation), if any.
+    pub dialogue: Option<DialogueView>,
+    /// The open shop: (npc_index, entries).
+    pub shop: Option<(u16, Vec<ShopEntryView>)>,
+    /// Quest journal rows.
+    pub quests: Vec<QuestView>,
     /// Whether the inventory panel is visible (I toggles).
     pub inv_open: bool,
+    /// Whether the bank panel is visible (B toggles).
+    pub bank_open: bool,
+    /// Whether the quest journal is visible (Q toggles).
+    pub quest_open: bool,
     pub chat: VecDeque<String>,
     pub chat_input: String,
     pub chat_open: bool,
@@ -370,7 +455,13 @@ impl GameState {
             objects: Vec::new(),
             inventory: Vec::new(),
             equipment: Vec::new(),
+            bank: Vec::new(),
+            dialogue: None,
+            shop: None,
+            quests: Vec::new(),
             inv_open: true,
+            bank_open: false,
+            quest_open: false,
             chat: VecDeque::new(),
             chat_input: String::new(),
             chat_open: false,
@@ -434,6 +525,19 @@ impl GameState {
             SessionEvent::Equipment(items) => {
                 self.equipment = items;
             }
+            SessionEvent::Bank(items) => {
+                self.bank = items;
+            }
+            SessionEvent::Dialogue(view) => {
+                self.dialogue = Some(view);
+            }
+            SessionEvent::Shop { npc_index, entries } => {
+                self.shop = Some((npc_index, entries));
+                self.dialogue = None; // the shop replaces the conversation
+            }
+            SessionEvent::QuestList(quests) => {
+                self.quests = quests;
+            }
             SessionEvent::ObjectList(objects) => {
                 self.objects = objects;
             }
@@ -496,7 +600,17 @@ impl GameState {
     ) -> Option<Command> {
         if let Some(index) = self.npc_at(screen_w, screen_h, sx, sy) {
             self.click_marker = None;
-            return Some(Command::AttackNpc(index));
+            // talkable NPCs open a conversation instead of a fight
+            let talkable = self
+                .npcs
+                .get(&index)
+                .map(|n| n.talkable != 0)
+                .unwrap_or(false);
+            return Some(if talkable || shift {
+                Command::NpcTalk(index)
+            } else {
+                Command::AttackNpc(index)
+            });
         }
         if let Some(item) = self.ground_item_at(screen_w, screen_h, sx, sy) {
             self.click_marker = None;
@@ -676,10 +790,36 @@ impl GameState {
     pub fn click_panel(
         &mut self,
         screen_w: f32,
+        screen_h: f32,
         sx: f32,
         sy: f32,
         right_click: bool,
     ) -> Option<Command> {
+        // 1) the dialogue box takes precedence (bottom centre)
+        if self.dialogue.is_some() {
+            return self.click_dialogue(screen_w, screen_h, sy, right_click);
+        }
+        // 2) the shop panel
+        if self.shop.is_some() {
+            if let Some(cmd) = self.click_shop(screen_w, sx, sy) {
+                return Some(cmd);
+            }
+            return None;
+        }
+        // 3) the bank panel
+        if self.bank_open {
+            if let Some(cmd) = self.click_bank(screen_w, sx, sy, right_click) {
+                return Some(cmd);
+            }
+        }
+        // 4) the quest journal (display only)
+        if self.quest_open {
+            let (qx, qy, qw, qh) = Self::quest_rect(screen_w as i32);
+            let (sx, sy) = (sx as i32, sy as i32);
+            if (qx..qx + qw).contains(&sx) && (qy..qy + qh).contains(&sy) {
+                return None;
+            }
+        }
         if !self.inv_open {
             return None;
         }
@@ -715,12 +855,133 @@ impl GameState {
         let Some(item) = self.inventory.iter().find(|i| i.slot == slot as u8) else {
             return None;
         };
+        // bank open: clicks deposit instead of equipping
+        if self.bank_open {
+            return Some(Command::BankAction {
+                slot: item.slot,
+                action: if right_click {
+                    bank_action::DEPOSIT_ONE
+                } else {
+                    bank_action::DEPOSIT_ALL
+                },
+            });
+        }
+        // shop open: clicks sell one of the item instead of equipping
+        if let Some((npc_index, _)) = &self.shop {
+            let npc = *npc_index;
+            return Some(Command::ShopAction {
+                npc_index: npc,
+                item: item.item_id,
+                amount: 1,
+                buy: false,
+            });
+        }
         Some(Command::ItemAction {
             slot: item.slot,
             action: if right_click {
                 item_action::DROP
             } else {
-                item_action::EQUIP
+                item_action_for(item.item_id)
+            },
+        })
+    }
+
+    /// The bank panel rectangle (left of the item panel).
+    pub fn bank_rect(screen_w: i32) -> (i32, i32, i32, i32) {
+        let w = 210;
+        let h = 330;
+        (screen_w - w - 266, 30, w, h)
+    }
+
+    /// The quest journal rectangle (centre left).
+    pub fn quest_rect(screen_w: i32) -> (i32, i32, i32, i32) {
+        let w = 230;
+        let h = 180;
+        (screen_w / 2 - w / 2, 40, w, h)
+    }
+
+    /// The dialogue box rectangle (bottom centre).
+    pub fn dialogue_rect(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32) {
+        let w = 420;
+        let h = 130;
+        (screen_w / 2 - w / 2, screen_h - h - 130, w, h)
+    }
+
+    /// Click routing for the dialogue box: option rows (or continue).
+    fn click_dialogue(
+        &mut self,
+        screen_w: f32,
+        screen_h: f32,
+        sy: f32,
+        right_click: bool,
+    ) -> Option<Command> {
+        let (_dx, dy, _dw, _dh) = Self::dialogue_rect(screen_w as i32, screen_h as i32);
+        let dy = dy as i32;
+        let (sy,) = (sy as i32,);
+        let _ = right_click;
+        let options = self
+            .dialogue
+            .as_ref()
+            .map(|d| d.options.clone())
+            .unwrap_or_default();
+        if options.is_empty() {
+            // "click here to continue" — close locally, tell the server
+            self.dialogue = None;
+            return Some(Command::DialogueChoice(0));
+        }
+        // option rows start 54 px into the box, 16 px apart
+        if sy < dy + 54 {
+            return None; // the speech text itself
+        }
+        let idx = ((sy - dy - 54) / 16) as usize;
+        if idx < options.len() {
+            Some(Command::DialogueChoice(idx as u8))
+        } else {
+            None
+        }
+    }
+
+    /// Click routing for the shop panel: rows buy 1 (shift-click 10).
+    fn click_shop(&mut self, screen_w: f32, sx: f32, sy: f32) -> Option<Command> {
+        let (x, y, w, h) = Self::bank_rect(screen_w as i32); // shop shares the bank slot
+        let _ = h;
+        let (sx, sy) = (sx as i32, sy as i32);
+        if !(x..x + w).contains(&sx) || !(y..y + 300).contains(&sy) {
+            return None;
+        }
+        let Some((npc_index, entries)) = self.shop.clone() else {
+            return None;
+        };
+        // rows start under the caption, 22 px apart
+        let row = ((sy - y - 26) / 22) as usize;
+        let Some(entry) = entries.get(row) else {
+            return None;
+        };
+        Some(Command::ShopAction {
+            npc_index,
+            item: entry.item_id,
+            amount: if sx > x + w / 2 { 10 } else { 1 },
+            buy: true,
+        })
+    }
+
+    /// Click routing for the bank panel: rows withdraw (shift = all).
+    fn click_bank(&mut self, screen_w: f32, sx: f32, sy: f32, shift: bool) -> Option<Command> {
+        let (x, y, w, _h) = Self::bank_rect(screen_w as i32);
+        let (sx, sy) = (sx as i32, sy as i32);
+        if !(x..x + w).contains(&sx) || !(y..y + 300).contains(&sy) {
+            return None;
+        }
+        let row = ((sy - y - 26) / 22) as usize;
+        let Some(item) = self.bank.iter().find(|i| i.slot as usize == row) else {
+            return None;
+        };
+        Some(Command::BankAction {
+            slot: item.slot,
+            action: if shift {
+                bank_action::WITHDRAW_ALL
+            } else {
+                bank_action::WITHDRAW_ONE
             },
         })
     }
@@ -845,6 +1106,17 @@ impl GameState {
                     }
                     let wx = crx * 64 + loc.x as i32;
                     let wy = cry * 64 + loc.y as i32;
+                    // server-side interactive objects own their tile (doors,
+                    // seeded trees/rocks): the static loc is skipped so the
+                    // interactive state (open door / stump) renders alone
+                    if self.objects.iter().any(|o| {
+                        o.x as i32 == wx
+                            && o.y as i32 == wy
+                            && o.plane == loc.plane
+                            && o.obj_id == loc.obj_id
+                    }) {
+                        continue;
+                    }
                     if (wx - ax).abs() > radius || (wy - ay).abs() > radius {
                         continue;
                     }
@@ -893,22 +1165,48 @@ impl GameState {
             }
         }
 
-        // interactive objects: real models (stumps when depleted)
+        // interactive objects: real models (stumps when depleted, doors
+        // rotated open — the server's depleted flag doubles as "open")
+        const DOOR_OBJ_IDS: &[u16] = &[
+            12348, 12349, 12350, 36844, 36845, 36846, 36847, 36848, 36912, 36913, 36914, 36915,
+            36916,
+        ];
         for obj in &self.objects {
             if obj.plane != plane {
                 continue;
             }
+            let is_door = DOOR_OBJ_IDS.contains(&obj.obj_id);
             let (draw_id, depleted) = if obj.depleted != 0 {
                 (depleted_object_id(obj.obj_id).unwrap_or(obj.obj_id), true)
             } else {
                 (obj.obj_id, false)
             };
-            let Some(model) = self.models.loc_model(draw_id, 10) else {
+            // doors render from the wall loc type (0) so they sit on the
+            // wall plane; when open, rotate a quarter like RSPS replacements
+            let model_type = if is_door { 0 } else { 10 };
+            let Some(model) = self.models.loc_model(draw_id, model_type) else {
                 let y = self.map.corner_height(obj.x, obj.y, plane);
                 b.ground_marker(obj.x, obj.y, y, [0.2, 0.2, 0.2], 0.85);
                 continue;
             };
             let ground = self.map.corner_height(obj.x, obj.y, plane);
+            let rotation = if is_door && depleted { 1 } else { 0 };
+            if is_door {
+                // doors: real scale, opened doors swing a quarter
+                push_model(
+                    &mut b,
+                    &model.verts,
+                    &model,
+                    obj.x as f32,
+                    obj.y as f32,
+                    ground,
+                    rotation,
+                    1.0,
+                    [0.0; 3],
+                    0.0,
+                );
+                continue;
+            }
             // depleted rocks/fishing spots render darker and smaller
             let (tint, amount, scale) = if depleted {
                 ([0.25, 0.25, 0.25], 0.55, 0.9)
@@ -1187,6 +1485,8 @@ impl GameState {
 
         self.draw_hud(screen, font);
         self.draw_item_panel(screen, font);
+        self.draw_overlays(screen, font);
+        self.draw_minimap(screen, font);
     }
 
     /// 3D mode: the wgpu backend draws the world (terrain mesh + markers);
@@ -1310,6 +1610,192 @@ impl GameState {
 
         self.draw_hud(screen, font);
         self.draw_item_panel(screen, font);
+        self.draw_overlays(screen, font);
+        self.draw_minimap(screen, font);
+    }
+
+    /// Draws the interactive overlays: dialogue box, shop, bank, journal.
+    fn draw_overlays(&mut self, screen: &mut Screen, font: &mut Font) {
+        let w = screen.width as i32;
+        let h = screen.height as i32;
+        // dialogue box (bottom centre)
+        if let Some(view) = &self.dialogue {
+            let (dx, dy, dw, dh) = Self::dialogue_rect(w, h);
+            screen.blend_rect(dx, dy, dw, dh, BLACK, 220);
+            screen.rect_outline(dx, dy, dw, dh, GOLD);
+            font.draw(screen, dx + 10, dy + 8, 15, GOLD, true, &view.name);
+            font.draw(screen, dx + 10, dy + 28, 14, WHITE, false, &view.line);
+            let mut oy = dy + 54;
+            for (i, option) in view.options.iter().enumerate() {
+                font.draw(
+                    screen,
+                    dx + 14,
+                    oy,
+                    13,
+                    CYAN,
+                    false,
+                    &format!("{}. {}", i + 1, option),
+                );
+                oy += 16;
+            }
+            if view.options.is_empty() {
+                font.draw(
+                    screen,
+                    dx + 14,
+                    oy,
+                    13,
+                    GRAY,
+                    false,
+                    "Click here to continue",
+                );
+            }
+        }
+        // shop panel
+        if let Some((_, entries)) = &self.shop {
+            let (x, y, bw, _bh) = Self::bank_rect(w);
+            screen.blend_rect(x, y, bw, 300, BLACK, 220);
+            screen.rect_outline(x, y, bw, 300, GOLD);
+            font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Shop");
+            font.draw(
+                screen,
+                x + 10,
+                y + 296 - 14,
+                11,
+                GRAY,
+                false,
+                "click buy 1 | right side x10 | click pack to sell",
+            );
+            let mut ry = y + 26;
+            for entry in entries.iter().take(12) {
+                let label = format!(
+                    "{} x{} — {}gp",
+                    first_word(&entry.name),
+                    entry.amount,
+                    entry.price
+                );
+                let out = if entry.amount == 0 {
+                    (DARK, format!("{} (sold out)", label))
+                } else {
+                    (WHITE, label)
+                };
+                font.draw(screen, x + 10, ry, 13, out.0, false, &out.1);
+                ry += 22;
+            }
+        }
+        // bank panel
+        if self.bank_open {
+            let (x, y, bw, _bh) = Self::bank_rect(w);
+            screen.blend_rect(x, y, bw, 300, BLACK, 220);
+            screen.rect_outline(x, y, bw, 300, GOLD);
+            font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Bank");
+            font.draw(
+                screen,
+                x + 10,
+                y + 296 - 14,
+                11,
+                GRAY,
+                false,
+                "click take 1 | shift take all | click pack to store",
+            );
+            let mut ry = y + 26;
+            for item in self.bank.iter().take(12) {
+                let label = if item.amount > 1 {
+                    format!("{} x{}", first_word(&item.name), item.amount)
+                } else {
+                    first_word(&item.name).to_string()
+                };
+                font.draw(screen, x + 10, ry, 13, WHITE, false, &label);
+                ry += 22;
+            }
+        }
+        // quest journal
+        if self.quest_open {
+            let (x, y, qw, qh) = Self::quest_rect(w);
+            screen.blend_rect(x, y, qw, qh, BLACK, 220);
+            screen.rect_outline(x, y, qw, qh, GOLD);
+            font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Quest Journal");
+            let mut ry = y + 26;
+            for quest in &self.quests {
+                let (color, label) = match quest.stage {
+                    0 => (GRAY, format!("○ {}", quest.name)),
+                    100 => (GREEN, format!("✔ {}", quest.name)),
+                    stage => (CYAN, format!("◐ {} ({stage}%)", quest.name)),
+                };
+                font.draw(screen, x + 10, ry, 13, color, false, &label);
+                ry += 16;
+            }
+        }
+    }
+
+    /// The minimap: terrain colours around the player + entity dots.
+    /// Clicking it walks (the app layer calls [`Self::minimap_click`]).
+    fn draw_minimap(&mut self, screen: &mut Screen, font: &mut Font) {
+        let size = 120; // px
+        let scale = 4; // 4x4 px per tile => 30x30 tiles visible
+        let (mx, my) = (screen.width as i32 - size - 8, 28);
+        let (px, py) = (self.player.x as i32, self.player.y as i32);
+        let half = size / 2 / scale;
+        screen.blend_rect(mx, my, size, size, BLACK, 210);
+        let plane = self.player.plane;
+        for tx in -half..half {
+            for ty in -half..half {
+                let (wx, wy) = (px + tx, py + ty);
+                if wx < 0 || wy < 0 {
+                    continue;
+                }
+                let (r, g, b) = self.map.tile_color(wx as u16, wy as u16, plane);
+                let sx = mx + (tx + half) * scale;
+                let sy = my + (half - ty) * scale;
+                screen.fill_rect(sx, sy, scale, scale, pack(r, g, b));
+            }
+        }
+        // dots: yellow NPCs, red drops
+        for npc in self.npcs.values() {
+            if npc.plane != plane {
+                continue;
+            }
+            let (dx, dy) = (npc.x as i32 - px, npc.y as i32 - py);
+            if dx.abs() <= half && dy.abs() <= half {
+                let sx = mx + (dx + half) * scale + 1;
+                let sy = my + (half - dy) * scale + 1;
+                screen.fill_rect(sx, sy, 2, 2, pack(255, 255, 0));
+            }
+        }
+        for item in &self.ground_items {
+            if item.plane != plane {
+                continue;
+            }
+            let (dx, dy) = (item.x as i32 - px, item.y as i32 - py);
+            if dx.abs() <= half && dy.abs() <= half {
+                let sx = mx + (dx + half) * scale + 1;
+                let sy = my + (half - dy) * scale + 1;
+                screen.fill_rect(sx, sy, 2, 2, RED);
+            }
+        }
+        // the player dot (centre)
+        screen.fill_rect(mx + size / 2 - 2, my + size / 2 - 2, 4, 4, WHITE);
+        screen.rect_outline(mx, my, size, size, GRAY);
+        font.draw(screen, mx + 4, my + size + 3, 11, GRAY, false, "minimap");
+    }
+
+    /// Maps a minimap click to a walk target (None when outside the map).
+    pub fn minimap_click(&self, screen_w: i32, sx: f32, sy: f32) -> Option<(u16, u16)> {
+        let size = 120;
+        let scale = 4;
+        let mx = screen_w - size - 8;
+        let my = 28;
+        let (sx, sy) = (sx as i32, sy as i32);
+        if !(mx..mx + size).contains(&sx) || !(my..my + size).contains(&sy) {
+            return None;
+        }
+        let half = size / 2 / scale;
+        let tx = (sx - mx) / scale - half;
+        let ty = half - (sy - my) / scale;
+        let (wx, wy) = (self.player.x as i32 + tx, self.player.y as i32 + ty);
+        if wx < 0 || wy < 0 {
+            return None;
+        }
+        Some((wx as u16, wy as u16))
     }
 
     fn draw_hud(&mut self, screen: &mut Screen, font: &mut Font) {
@@ -1595,7 +2081,7 @@ mod tests {
         let sx = (px + 4) as f32 + cell / 2.0;
         let sy = grid_y as f32 + cell / 2.0;
         assert_eq!(
-            s.click_panel(w, sx, sy, false),
+            s.click_panel(w, 480.0, sx, sy, false),
             Some(Command::ItemAction {
                 slot: 0,
                 action: item_action::EQUIP
@@ -1603,7 +2089,7 @@ mod tests {
         );
         // right click the same cell: drop
         assert_eq!(
-            s.click_panel(w, sx, sy, true),
+            s.click_panel(w, 480.0, sx, sy, true),
             Some(Command::ItemAction {
                 slot: 0,
                 action: item_action::DROP
@@ -1618,17 +2104,17 @@ mod tests {
         }];
         let strip_y = py + 26;
         assert_eq!(
-            s.click_panel(w, sx, strip_y as f32 + cell / 2.0, false),
+            s.click_panel(w, 480.0, sx, strip_y as f32 + cell / 2.0, false),
             Some(Command::ItemAction {
                 slot: 0,
                 action: item_action::UNEQUIP
             })
         );
         // a click outside the panel falls through (None)
-        assert_eq!(s.click_panel(w, 10.0, 10.0, false), None);
+        assert_eq!(s.click_panel(w, 480.0, 10.0, 10.0, false), None);
         // closed panel swallows nothing
         s.inv_open = false;
-        assert_eq!(s.click_panel(w, sx, sy, false), None);
+        assert_eq!(s.click_panel(w, 480.0, sx, sy, false), None);
     }
 
     #[test]
@@ -1845,5 +2331,133 @@ mod tests {
         let c = cam.clamped();
         assert!((c.pitch - 1.5).abs() < 1e-5);
         assert_eq!(c.dist, 40.0);
+    }
+
+    #[test]
+    fn item_actions_route_by_item_type() {
+        assert_eq!(item_action_for(315), item_action::EAT); // cooked shrimp
+        assert_eq!(item_action_for(379), item_action::EAT); // lobster
+        assert_eq!(item_action_for(526), item_action::BURY); // bones
+        assert_eq!(item_action_for(1511), item_action::LIGHT); // logs
+        assert_eq!(item_action_for(317), item_action::COOK); // raw shrimp
+        assert_eq!(item_action_for(1277), item_action::EQUIP); // sword
+    }
+
+    #[test]
+    fn bank_panel_clicks_withdraw() {
+        let mut s = state();
+        let w = 640.0;
+        s.bank_open = true;
+        s.bank = vec![InvItemView {
+            slot: 0,
+            item_id: 995,
+            amount: 500,
+            name: "Coins".into(),
+        }];
+        let (bx, by, _, _) = GameState::bank_rect(640);
+        let sx = (bx + 30) as f32;
+        let sy = (by + 26 + 11) as f32;
+        assert_eq!(
+            s.click_panel(w, 480.0, sx, sy, false),
+            Some(Command::BankAction {
+                slot: 0,
+                action: bank_action::WITHDRAW_ONE
+            })
+        );
+        // right-click takes the whole stack
+        assert_eq!(
+            s.click_panel(w, 480.0, sx, sy, true),
+            Some(Command::BankAction {
+                slot: 0,
+                action: bank_action::WITHDRAW_ALL
+            })
+        );
+        // with the bank open, pack clicks deposit
+        let (px, py, _, _) = GameState::panel_rect(640);
+        let grid_y = py + 26 + 44 + 26;
+        s.inventory = vec![InvItemView {
+            slot: 0,
+            item_id: 995,
+            amount: 100,
+            name: "Coins".into(),
+        }];
+        let ix = (px + 4) as f32 + 22.0;
+        let iy = grid_y as f32 + 22.0;
+        assert_eq!(
+            s.click_panel(w, 480.0, ix, iy, false),
+            Some(Command::BankAction {
+                slot: 0,
+                action: bank_action::DEPOSIT_ALL
+            })
+        );
+    }
+
+    #[test]
+    fn dialogue_box_options_and_continue() {
+        let mut s = state();
+        let w = 640.0;
+        s.dialogue = Some(DialogueView {
+            npc_index: 1,
+            name: "Cook".into(),
+            line: "What's wrong?".into(),
+            options: vec!["I'll help.".into(), "Too busy.".into()],
+        });
+        let (dx, dy, _, _) = GameState::dialogue_rect(640, 480);
+        // click option 1 (first row under the speech text)
+        let sx = (dx + 20) as f32;
+        let sy = (dy + 54 + 8) as f32;
+        assert_eq!(
+            s.click_panel(w, 480.0, sx, sy, false),
+            Some(Command::DialogueChoice(0))
+        );
+        let sy2 = (dy + 54 + 16 + 8) as f32;
+        assert_eq!(
+            s.click_panel(w, 480.0, sx, sy2, false),
+            Some(Command::DialogueChoice(1))
+        );
+        // optionless dialogue: any click closes and reports continue
+        s.dialogue = Some(DialogueView::npc(1, "Cook", "Thanks!"));
+        assert_eq!(
+            s.click_panel(w, 480.0, (dx + 20) as f32, (dy + 40) as f32, false),
+            Some(Command::DialogueChoice(0))
+        );
+        assert!(s.dialogue.is_none());
+    }
+
+    #[test]
+    fn talkable_npc_click_talks_instead_of_attacking() {
+        let mut s = state();
+        s.npcs.insert(
+            5,
+            NpcView {
+                index: 5,
+                npc_id: 278,
+                x: 3209,
+                y: 3217,
+                plane: 0,
+                hp_pct: 100,
+                talkable: 1,
+            },
+        );
+        let (nx, ny) = s.camera.world_to_screen(640.0, 480.0, 3209, 3217);
+        let cmd = s.click(640.0, 480.0, nx, ny, false).unwrap();
+        assert_eq!(cmd, Command::NpcTalk(5));
+    }
+
+    #[test]
+    fn minimap_click_maps_to_world_tiles() {
+        let s = state();
+        // the centre of the minimap is the player position
+        let (mx, my) = (640 - 120 - 8, 28);
+        let cx = (mx + 60) as f32;
+        let cy = (my + 60) as f32;
+        assert_eq!(s.minimap_click(640, cx, cy), Some((s.player.x, s.player.y)));
+        // a click 3 tiles east (+12 px)
+        assert_eq!(
+            s.minimap_click(640, cx + 12.0, cy),
+            Some((s.player.x + 3, s.player.y))
+        );
+        // outside the map: nothing
+        assert_eq!(s.minimap_click(640, 10.0, 10.0), None);
     }
 }

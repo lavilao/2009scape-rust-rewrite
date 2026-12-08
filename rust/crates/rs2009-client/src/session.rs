@@ -166,8 +166,17 @@ async fn run_session(
                 Command::Walk { x, y, run } => packets::encode_walk(x, y, run),
                 Command::Chat(text) => packets::encode_chat(&text),
                 Command::AttackNpc(index) => packets::encode_attack_npc(index),
+                Command::NpcTalk(index) => packets::encode_npc_talk(index),
                 Command::Pickup { x, y, item_id } => packets::encode_pickup(x, y, item_id),
                 Command::ItemAction { slot, action } => packets::encode_item_action(slot, action),
+                Command::BankAction { slot, action } => packets::encode_bank_action(slot, action),
+                Command::DialogueChoice(option) => packets::encode_dialogue_choice(option),
+                Command::ShopAction {
+                    npc_index,
+                    item,
+                    amount,
+                    buy,
+                } => packets::encode_shop_action(npc_index, item, amount, buy),
                 Command::ObjectAction { x, y } => packets::encode_object_action(x, y),
                 Command::Logout => packets::encode_logout(),
             };
@@ -320,6 +329,16 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
         packets::OPCODE_EQUIPMENT => packets::decode_equipment(payload)
             .ok()
             .map(SessionEvent::Equipment),
+        packets::OPCODE_BANK => packets::decode_bank(payload).ok().map(SessionEvent::Bank),
+        packets::OPCODE_DIALOGUE => packets::decode_dialogue(payload)
+            .ok()
+            .map(SessionEvent::Dialogue),
+        packets::OPCODE_SHOP => packets::decode_shop(payload)
+            .ok()
+            .map(|(npc_index, entries)| SessionEvent::Shop { npc_index, entries }),
+        packets::OPCODE_QUEST_LIST => packets::decode_quest_list(payload)
+            .ok()
+            .map(SessionEvent::QuestList),
         packets::OPCODE_OBJECTS => packets::decode_object_list(payload)
             .ok()
             .map(SessionEvent::ObjectList),
