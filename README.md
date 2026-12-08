@@ -55,21 +55,36 @@ still runs on the procedural world; get the real map with:
 | Right click (item panel) | Drop an inventory item |
 | Arrows (3D) · mouse wheel | Orbit the camera (yaw/pitch) · zoom in/out |
 | WASD · wheel · arrows (2D fallback) | Pan · zoom the top-down camera |
-| Enter | Chat, or `::pos` `::energy` `::npcs` `::home` commands |
-| I | Toggle inventory + equipment (click equips, right-click drops) |
+| Enter | Chat, or commands (see below) |
+| I | Toggle inventory + equipment (left-click: eat / bury / light / cook / equip by item type, right-click: drop) |
+| B | Bank panel (click withdraw 1, right-click take all; pack clicks deposit) |
+| Q | Quest journal (start / progress / complete) |
+| 1–4 | Pick a dialogue option |
+| X / Esc | Close the shop / panels |
+
+**Chat commands:** `::pos` `::energy` `::npcs` `::home` `::bank` `::quest`
+`::pray attack|strength|defence|off` (prayer boosts, drains points)
+`::spell wind|water|earth|fire|off` (combat spell; runes consumed per cast).
 
 The client renders in 3D (real terrain from the cache) whenever a GPU is
 available; `--renderer sw` forces the software top-down view (what CI and
 headless machines use).
 
-## What works (245 tests green)
+## What works (261 tests green)
 
 | Piece | State | Issue |
 | --- | --- | --- |
 | Server | 600 ms tick engine, ISAAC login, JS5 fileserver, world list, movement (run energy), melee combat with real maxHit, XP + level-ups, NPC spawns/wander/retaliate/respawn | [#29](https://github.com/lavilao/2009scape-rust-rewrite/issues/29), [#30](https://github.com/lavilao/2009scape-rust-rewrite/issues/30) |
 | Ground items | NPC drop tables, loot on the ground, click to pick up, 5-minute despawn | [#31](https://github.com/lavilao/2009scape-rust-rewrite/issues/31) |
 | Item system | 11,958 definitions from the upstream `item_configs.json`, inventory + equipment on the wire, equip/unequip/drop, level requirements, strength bonuses feeding maxHit | [#32](https://github.com/lavilao/2009scape-rust-rewrite/issues/32) |
-| Trainable skills | Woodcutting (tree/oak), mining (copper/tin), fishing (net) — tools, level gates, depletion/regrow, level-up messages | [#33](https://github.com/lavilao/2009scape-rust-rewrite/issues/33) |
+| Trainable skills | Woodcutting (tree/oak), mining (copper/tin/iron/clay), fishing (net), cooking (burn curve, fire or range), firemaking (fires burn out), smithing (smelt + anvil), crafting (spin wool) — tools, level gates, depletion/regrow, food heals, level-up messages | [#33](https://github.com/lavilao/2009scape-rust-rewrite/issues/33), [#44](https://github.com/lavilao/2009scape-rust-rewrite/issues/44) |
+| Bank | 250 slots, stack merging, deposit/withdraw (click 1, right-click all), persisted in SQLite | [#43](https://github.com/lavilao/2009scape-rust-rewrite/issues/43) |
+| Shops | Lumbridge General Store + Bob's Brilliant Axes (real NPC ids): buy with coins, sell at 60%, stock restocks | [#46](https://github.com/lavilao/2009scape-rust-rewrite/issues/46) |
+| Quests | 5 F2P quests with dialogue trees, journal and rewards: Cook's Assistant, Sheep Shearer, Romeo & Juliet, The Restless Ghost, Doric's Quest (real 2009 rewards: 300 Cooking / 150 Crafting / 1125 Prayer / 1307 Mining XP, quest points) — progress persists | [#47](https://github.com/lavilao/2009scape-rust-rewrite/issues/47) |
+| Doors | Real Door/Gate locs from the cache l-files toggle open/closed (collision follows); you can walk into the castle | [#45](https://github.com/lavilao/2009scape-rust-rewrite/issues/45) |
+| Combat styles | Melee, ranged (bow + bronze arrows, 8-tile reach) and magic (Wind/Water/Earth/Fire strike via `::spell`, runes consumed) — XP routes per style | [#48](https://github.com/lavilao/2009scape-rust-rewrite/issues/48) |
+| Prayer | Bury bones for XP; `::pray` attack/strength/defence boosts (+15%) drain prayer points | [#49](https://github.com/lavilao/2009scape-rust-rewrite/issues/49) |
+| Minimap | Real terrain colours + player/NPC/loot dots, click-to-walk | [#50](https://github.com/lavilao/2009scape-rust-rewrite/issues/50) |
 | Real map + pathfinding | XTEA-decrypted 530 cache: terrain **and** `l`-file walls/corners; A* with corner clipping — you cannot walk through the Lumbridge castle | [#34](https://github.com/lavilao/2009scape-rust-rewrite/issues/34) |
 | 3D renderer (GPU) | wgpu backend (ADR 001): real 3D terrain mesh from the cache (heights + palette, per-face RS lighting), RS-style orbit camera (arrows/wheel), ray picking so click-to-walk/attack/pickup works on the 3D world, HUD alpha-composited on top; automatic software fallback (`--renderer sw`) | [#38](https://github.com/lavilao/2009scape-rust-rewrite/issues/38)–[#40](https://github.com/lavilao/2009scape-rust-rewrite/issues/40) |
 | World objects in 3D | the region's `l`-file locs render as **real cache models** (castle walls, fences, scenery) — 45,460 of the cache's 45,469 model files decode byte-exactly; trees/rocks/fishing spots draw their true models, depleted trees become the real tree stump | [#41](https://github.com/lavilao/2009scape-rust-rewrite/issues/41) |
@@ -81,11 +96,16 @@ headless machines use).
 
 ## What is still ahead
 
-- **Bank & shops UI**, prayer/magic/ranged combat, cooking/firemaking on the
-  skilling backbone, doors that open.
+- **The RS2 music engine** — rev 530 music (index 6) is a proprietary
+  sequencer format, not MIDI (audited: no `MThd` in any index; test
+  `music_scan.rs`). A faithful soundtrack needs that engine
+  reverse-engineered first.
+- **Real 530 interfaces** — the bank/shop/journal/inventory panels are
+  custom-drawn; the full IF widget engine is a future milestone.
+- **More quests** — 5 of the ~130 quests ship today; the framework
+  (dialogue trees, stages, hand-ins, rewards) is in place for more.
 - **RSA login mode** — the offline plain-text mode is the default; the RSA
   hook point is reserved in the protocol crate.
-- **Music/sound**, minimap, interfaces (IF definitions).
 
 ## Build from source
 
@@ -103,9 +123,11 @@ JS5 **43593** (the real singleplayer defaults).
 
 ```bash
 cd rust
-cargo test --workspace        # 245 tests incl. live client↔server e2e:
+cargo test --workspace        # 261 tests incl. live client↔server e2e:
                               # login → walk → ::pos → kill a Man → loot →
-                              # equip → chop a tree for logs + XP → logout
+                              # equip → chop a tree for logs + XP → logout,
+                              # plus: a full Romeo & Juliet quest run,
+                              # bank deposit surviving relogin, shop trade
 # real-cache 3D terrain verification (needs a 530 cache dir):
 RS2009_CACHE=/path/to/cache cargo test -p rs2009-client --test terrain3d -- --ignored
 cargo fmt --all -- --check
