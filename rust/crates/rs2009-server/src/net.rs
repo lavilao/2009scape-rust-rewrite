@@ -541,7 +541,9 @@ where
     let opcode = frame[0];
     let payload = &frame[1..];
     let mut wire = vec![encode_cipher.encode_opcode(opcode)];
-    if payload.len() >= 160 {
+    // A zero length byte is the extended-length marker, so empty payloads
+    // must use the two-byte form or the reader desyncs.
+    if payload.is_empty() || payload.len() >= 160 {
         wire.push(0);
         wire.extend_from_slice(&(payload.len() as u16).to_be_bytes());
     } else {
@@ -590,6 +592,29 @@ mod tests {
         // frame = [opcode][payload jagstr "hi" + 10] -> wrapper size byte = 3
         assert_eq!(buf[1], 3, "payload len ('h','i',terminator)");
         assert_eq!(&buf[2..], &[b'h', b'i', 10]);
+    }
+
+    #[tokio::test]
+    async fn empty_payload_uses_extended_length() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let mut client = TcpStream::connect(addr).await.unwrap();
+        let (server, _) = listener.accept().await.unwrap();
+
+        let frame = packets::encode_trade_close();
+        tokio::spawn(async move {
+            let mut server = server;
+            let mut cipher = IsaacCipher::new([1, 2, 3, 4]);
+            send_frame(&mut server, &mut cipher, &frame).await.unwrap();
+        });
+
+        let mut buf = Vec::new();
+        client.read_to_end(&mut buf).await.unwrap();
+        assert_eq!(buf.len(), 4);
+        assert_eq!(buf[1], 0, "zero byte selects the extended length");
+        assert_eq!(&buf[2..], &[0, 0], "empty two-byte length");
+        let mut cipher = IsaacCipher::new([1, 2, 3, 4]);
+        assert_eq!(cipher.decode_opcode(buf[0]), packets::OPCODE_TRADE_CLOSE);
     }
 
     #[test]

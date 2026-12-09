@@ -272,7 +272,9 @@ where
     let opcode = frame[0];
     let payload = &frame[1..];
     let mut wire = vec![out_cipher.encode_opcode(opcode)];
-    if payload.len() >= 160 {
+    // A zero length byte is the extended-length marker, so empty payloads
+    // must use the two-byte form or the reader desyncs.
+    if payload.is_empty() || payload.len() >= 160 {
         wire.push(0);
         wire.extend_from_slice(&(payload.len() as u16).to_be_bytes());
     } else {
