@@ -3261,14 +3261,14 @@ impl WorldState {
             };
             (npc.npc_id, npc.position)
         };
-        let Some(player) = self.players.get(username) else {
-            return false;
-        };
         // a new conversation abandons an open skill menu (fletching/lamp)
         if let Some(player) = self.players.get_mut(username) {
             player.pending_fletch = None;
             player.pending_lamp = None;
         }
+        let Some(player) = self.players.get(username) else {
+            return false;
+        };
         // reach gate: talk within 2 tiles (or get pulled adjacent below)
         if chebyshev(&player.position, &npc_pos) > 3 {
             self.message(username, "You need to get closer to do that.");
