@@ -370,6 +370,8 @@ pub fn item_action_for(item_id: u16) -> u8 {
         1763 | 1765 | 1767 | 1769 => item_action::DYE,
         // antique lamp (Myths of the White Lands): rub for XP
         4447 => item_action::RUB,
+        // talismans (Runecrafting #59): locate the altar ruins
+        1438 | 1448 | 1444 | 1440 | 1442 | 1446 => item_action::LOCATE,
         _ => item_action::EQUIP,
     }
 }

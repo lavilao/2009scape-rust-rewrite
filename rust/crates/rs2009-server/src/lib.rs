@@ -23,6 +23,7 @@ pub mod movement;
 pub mod net;
 pub mod player;
 pub mod quests;
+pub mod runecrafting;
 pub mod shops;
 pub mod skilling;
 pub mod skills;

@@ -629,12 +629,44 @@ pub fn decompress_container(container: &[u8]) -> Result<Vec<u8>, CacheError> {
             let payload = &container[9..9 + compressed_len];
             let mut out = Vec::new();
             let mut decoder = flate2::read::GzDecoder::new(payload);
-            decoder
-                .read_to_end(&mut out)
-                .map_err(|err| CacheError::CorruptPayload(format!("gzip: {err}")))?;
-            Ok(out)
+            match decoder.read_to_end(&mut out) {
+                Ok(_) => Ok(out),
+                Err(strict_err) => raw_deflate_fallback(container, compressed_len)
+                    .ok_or(CacheError::CorruptPayload(format!("gzip: {strict_err}"))),
+            }
         }
         other => Err(CacheError::UnsupportedCompression(other)),
+    }
+}
+
+/// Recovery path for repacked caches: some containers in the 2009scape
+/// singleplayer build carry a corrupt gzip footer (CRC32/ISIZE garbage, or
+/// the footer starts past the declared compressed length) while the
+/// deflate stream itself is intact. Skip the fixed 10-byte gzip header
+/// (RS files always use FLG = 0) and inflate the raw deflate stream,
+/// validating the result against the container's uncompressed-size field.
+fn raw_deflate_fallback(container: &[u8], compressed_len: usize) -> Option<Vec<u8>> {
+    if compressed_len <= 10 {
+        return None;
+    }
+    let expected =
+        u32::from_be_bytes([container[5], container[6], container[7], container[8]]) as usize;
+    let payload = &container[9..9 + compressed_len];
+    // RS gzip headers use FLG = 0; a longer header would defeat the fixed
+    // 10-byte skip, so only recover on the plain case.
+    if payload.get(3) != Some(&0) {
+        return None;
+    }
+    let body = &payload[10..];
+    let mut out = vec![0u8; expected];
+    let mut inflater = flate2::Decompress::new(false);
+    inflater
+        .decompress(body, &mut out, flate2::FlushDecompress::Finish)
+        .ok()?;
+    if inflater.total_out() as usize == expected {
+        Some(out)
+    } else {
+        None
     }
 }
 

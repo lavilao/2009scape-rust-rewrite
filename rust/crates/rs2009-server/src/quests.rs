@@ -465,6 +465,9 @@ pub enum Target {
     Shop,
     /// Special: the sheep-shearing hint.
     Shear,
+    /// Special: teleport the player to the Rune Essence mine (#59 —
+    /// Sedridor/Aubury after Rune Mysteries).
+    EssenceMine,
 }
 
 /// One dialogue node: a speaker line plus up to four options.
@@ -906,6 +909,24 @@ const WIZARD_DONE: Tree = Tree {
         line: "The research continues, thanks to you. One day I will show you the altars myself.",
         options: &[("I'll be back.", Target::End)],
     }],
+};
+
+// After Rune Mysteries: Sedridor teleports you to the Rune Essence mine
+// (the same service the real head wizard offers from stage 3 onwards).
+const SEDRIDOR_RC_DONE: Tree = Tree {
+    entry: 0,
+    nodes: &[
+        Node {
+            line: "The talisman's secret is safe with us, adventurer. Shall I cast the essence teleport for you?",
+            options: &[
+                (
+                    "Yes — send me to the Rune Essence mine.",
+                    Target::EssenceMine,
+                ),
+                ("I'll be back.", Target::End),
+            ],
+        },
+    ],
 };
 
 // ---- Imp Catcher (Wizard Mizgog 706) -------------------------------------------
@@ -1882,7 +1903,7 @@ pub fn tree_for(quest: u8, npc_id: u16, stage: u8) -> Option<&'static Tree> {
         (quest_id::RUNE_MYSTERIES, 300, 1) => Some(&SEDRIDOR_STAGE1),
         (quest_id::RUNE_MYSTERIES, 300, 2) => Some(&SEDRIDOR_STAGE1),
         (quest_id::RUNE_MYSTERIES, 300, 3) => Some(&SEDRIDOR_STAGE3),
-        (quest_id::RUNE_MYSTERIES, 300, STAGE_COMPLETE) => Some(&WIZARD_DONE),
+        (quest_id::RUNE_MYSTERIES, 300, STAGE_COMPLETE) => Some(&SEDRIDOR_RC_DONE),
         (quest_id::RUNE_MYSTERIES, 553, 2) => Some(&AUBURY_STAGE2),
         (quest_id::RUNE_MYSTERIES, 553, STAGE_COMPLETE) => Some(&WIZARD_DONE),
         (quest_id::RUNE_MYSTERIES, 553, 0) | (quest_id::RUNE_MYSTERIES, 553, 1) => {
