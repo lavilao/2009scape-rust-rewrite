@@ -2710,10 +2710,17 @@ impl WorldState {
             self.message(username, "You need to get closer to do that.");
             return true;
         }
+        // Quest dialogue wins while the quest is still active: several
+        // shopkeepers (Aubury, Oziach, Sedridor) also hand out quest steps.
+        let quest_pending = crate::quests::quest_of_npc(npc_id)
+            .map(|q| *player.quests.get(&q).unwrap_or(&0) < 100)
+            .unwrap_or(false);
         // shops: any of the shopkeeper ids opens the store
-        if let Some(shop) = crate::shops::shop_of_npc(npc_id) {
-            self.open_shop(username, shop, index);
-            return true;
+        if !quest_pending {
+            if let Some(shop) = crate::shops::shop_of_npc(npc_id) {
+                self.open_shop(username, shop, index);
+                return true;
+            }
         }
         // sheep shearing (Sheep Shearer active and shears carried)
         if matches!(npc_id, 42 | 43 | 5148..=5165) {

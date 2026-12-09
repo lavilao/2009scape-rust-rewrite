@@ -210,7 +210,8 @@ mod tests {
             "Al Kharid General Store",
             "Varrock General Store",
             "Falador General Store",
-            "Draynor General Store",
+            "Draynor Seed Market",
+            "Karamja General Store",
         ] {
             assert!(all.iter().any(|s| s.name == name), "missing shop {name}");
         }
