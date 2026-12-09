@@ -71,6 +71,9 @@ pub struct Player {
     /// Lamp awaiting a skill choice (#112): (inventory slot, chosen skill
     /// group). `None` group = the group menu is open.
     pub pending_lamp: Option<(u8, Option<u8>)>,
+    /// Enchanted jewellery awaiting a destination choice (#107):
+    /// (inventory slot, family index into `jewellery::JEWELLERY`).
+    pub pending_jewellery: Option<(u8, u8)>,
 }
 
 impl Player {
@@ -116,6 +119,7 @@ impl Player {
             spell: 255,
             pending_fletch: None,
             pending_lamp: None,
+            pending_jewellery: None,
         };
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
