@@ -117,10 +117,10 @@ mod tests {
         let sword_only = WornBonuses::sum([1277]);
         assert_eq!(sword_only.attack[0], 4);
         assert_eq!(sword_only.strength, 5);
-        assert_eq!(sword_only.defence, [0; 5]);
+        assert_eq!(sword_only.defence, [0, 2, 1, 0, 0], "sword defence");
         let both = WornBonuses::sum([1277, 1171]);
-        assert_eq!(both.defence[0], 4, "wooden shield stab defence");
-        assert_eq!(both.defence[1], 5);
+        assert_eq!(both.defence[0], 4, "wooden shield + sword stab defence");
+        assert_eq!(both.defence[1], 7, "slash defence sums both items");
         assert_eq!(both.strength, 5, "shield adds no strength");
     }
 
