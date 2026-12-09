@@ -2571,11 +2571,11 @@ impl WorldState {
         true
     }
 
-    /// Uses one inventory item on another (Herblore #67).
+    /// Uses one inventory item on another (#65 fletching, #67 herblore).
     ///
-    /// Covers the vial-of-water -> unfinished potion step and the
-    /// unfinished potion + secondary -> 3-dose potion step. Any other pair
-    /// is a no-op with the classic message.
+    /// Covers carving, stringing, arrows and bolts, the vial-of-water ->
+    /// unfinished potion step and the unfinished potion + secondary step.
+    /// Any other pair is a no-op with the classic message.
     pub fn use_item_on_item(&mut self, username: &str, used: u8, target: u8) -> bool {
         if used == target {
             return false;
@@ -2596,6 +2596,22 @@ impl WorldState {
                 player.skills.levels()[skill_id::HERBLORE],
             )
         };
+        // fletching (#65)
+        if let Some(log) = crate::fletching::knife_log(a, b) {
+            return self.knife_on_log(username, log);
+        }
+        if let Some(row) = crate::fletching::string_pair(a, b) {
+            return self.string_bow(username, row);
+        }
+        if crate::fletching::shaft_feather(a, b) {
+            return self.attach_feathers(username);
+        }
+        if let Some(row) = crate::fletching::arrow_pair(a, b) {
+            return self.tip_arrows(username, row);
+        }
+        if let Some(row) = crate::fletching::bolt_pair(a, b) {
+            return self.finish_bolts(username, row);
+        }
         // clean herb + vial of water -> unfinished potion
         if let Some(row) = crate::herblore::unfinished_pair(a, b) {
             if level < row.level {
@@ -2661,6 +2677,256 @@ impl WorldState {
             return added;
         }
         self.message(username, "Nothing interesting happens.");
+        true
+    }
+
+    // ---- fletching (#65) -----------------------------------------------------
+
+    /// Knife + log: a single-recipe log crafts at once; a log with several
+    /// products opens the option menu (the dialogue box doubles as the
+    /// skill menu for this rewrite).
+    fn knife_on_log(&mut self, username: &str, log: u16) -> bool {
+        let recipes = crate::fletching::log_recipes(log);
+        let Some(first) = recipes.first().copied() else {
+            return false;
+        };
+        if recipes.len() == 1 {
+            return self.craft_from_log(username, log, first.product);
+        }
+        let options: Vec<String> = recipes
+            .iter()
+            .map(|row| self.item_defs.name(row.product).to_string())
+            .collect();
+        let line = format!(
+            "What would you like to make from the {}?",
+            self.item_defs.name(log)
+        );
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if player.count_item(crate::fletching::KNIFE) == 0 {
+                return false;
+            }
+            player.pending_fletch = Some(log);
+        }
+        self.send_to(
+            username,
+            &packets::encode_dialogue(&packets::DialogueView {
+                npc_index: 0,
+                name: "Fletching".into(),
+                line,
+                options,
+            }),
+        );
+        true
+    }
+
+    /// Carves one log into `product` (the menu choice lands here).
+    fn craft_from_log(&mut self, username: &str, log: u16, product: u16) -> bool {
+        let Some(row) = crate::fletching::log_recipes(log)
+            .into_iter()
+            .find(|row| row.product == product)
+            .copied()
+        else {
+            return false;
+        };
+        let level = match self.players.get(username) {
+            Some(player) => player.skills.levels()[skill_id::FLETCHING],
+            None => return false,
+        };
+        let name = self.item_defs.name(product).to_string();
+        if level < row.level {
+            let friendly = friendly_name(&name);
+            self.message(
+                username,
+                &format!(
+                    "You need a Fletching skill of {} or above to make {} {friendly}.",
+                    row.level,
+                    a_or_an(&friendly)
+                ),
+            );
+            return true;
+        }
+        let (amount, xp) = (row.amount as u32, row.xp);
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if player.count_item(crate::fletching::KNIFE) == 0 || player.count_item(log) == 0 {
+                return false;
+            }
+            remove_items(player, log, 1);
+            player.add_item(product, amount);
+        }
+        if product == crate::fletching::ARROW_SHAFT {
+            self.message(
+                username,
+                &format!("You carefully cut the wood into {amount} arrow shafts."),
+            );
+        } else {
+            let friendly = friendly_name(&name);
+            self.message(
+                username,
+                &format!(
+                    "You carefully cut the wood into {} {friendly}.",
+                    a_or_an(&friendly)
+                ),
+            );
+        }
+        self.send_item_panels(username);
+        self.award_xp(username, skill_id::FLETCHING, xp);
+        true
+    }
+
+    /// Bowstring / crossbow string + unstrung bow -> strung bow.
+    fn string_bow(&mut self, username: &str, row: &crate::fletching::StringRecipe) -> bool {
+        let level = match self.players.get(username) {
+            Some(player) => player.skills.levels()[skill_id::FLETCHING],
+            None => return false,
+        };
+        if level < row.level {
+            self.message(
+                username,
+                &format!("You need a fletching level of {} to do this.", row.level),
+            );
+            return true;
+        }
+        let (strung, xp) = (row.strung, row.xp);
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if player.count_item(row.unstrung) == 0 || player.count_item(row.string) == 0 {
+                return false;
+            }
+            remove_items(player, row.unstrung, 1);
+            remove_items(player, row.string, 1);
+            player.add_item(strung, 1);
+        }
+        self.message(username, "You add a string to the bow.");
+        self.send_item_panels(username);
+        self.award_xp(username, skill_id::FLETCHING, xp);
+        true
+    }
+
+    /// Feather + arrow shaft -> headless arrows (up to 15 per step).
+    fn attach_feathers(&mut self, username: &str) -> bool {
+        let amount = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            pack_count(player, crate::fletching::ARROW_SHAFT)
+                .min(pack_count(player, crate::fletching::FEATHER))
+                .min(15)
+        };
+        if amount == 0 {
+            return false;
+        }
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            remove_items(player, crate::fletching::ARROW_SHAFT, amount);
+            remove_items(player, crate::fletching::FEATHER, amount);
+            player.add_item(crate::fletching::HEADLESS_ARROW, amount);
+        }
+        let msg = if amount == 1 {
+            "You attach a feather to a shaft.".to_string()
+        } else {
+            format!("You attach feathers to {amount} arrow shafts.")
+        };
+        self.message(username, &msg);
+        self.send_item_panels(username);
+        self.award_xp(username, skill_id::FLETCHING, amount as f64);
+        true
+    }
+
+    /// Headless arrow + arrowhead -> arrows (up to 15 per step).
+    fn tip_arrows(&mut self, username: &str, row: &crate::fletching::ArrowRecipe) -> bool {
+        let level = match self.players.get(username) {
+            Some(player) => player.skills.levels()[skill_id::FLETCHING],
+            None => return false,
+        };
+        if level < row.level {
+            self.message(
+                username,
+                &format!("You need a fletching level of {} to do this.", row.level),
+            );
+            return true;
+        }
+        let amount = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            pack_count(player, crate::fletching::HEADLESS_ARROW)
+                .min(pack_count(player, row.tip))
+                .min(15)
+        };
+        if amount == 0 {
+            return false;
+        }
+        let (arrow, xp) = (row.arrow, row.xp * amount as f64);
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            remove_items(player, crate::fletching::HEADLESS_ARROW, amount);
+            remove_items(player, row.tip, amount);
+            player.add_item(arrow, amount);
+        }
+        let msg = if amount == 1 {
+            "You attach an arrow head to an arrow shaft.".to_string()
+        } else {
+            format!("You attach arrow heads to {amount} arrow shafts.")
+        };
+        self.message(username, &msg);
+        self.send_item_panels(username);
+        self.award_xp(username, skill_id::FLETCHING, xp);
+        true
+    }
+
+    /// Feather + unfinished bolt -> finished bolts (up to 10 per step).
+    fn finish_bolts(&mut self, username: &str, row: &crate::fletching::BoltRecipe) -> bool {
+        let level = match self.players.get(username) {
+            Some(player) => player.skills.levels()[skill_id::FLETCHING],
+            None => return false,
+        };
+        if level < row.level {
+            self.message(
+                username,
+                &format!("You need a fletching level of {} to do this.", row.level),
+            );
+            return true;
+        }
+        let amount = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            pack_count(player, crate::fletching::FEATHER)
+                .min(pack_count(player, row.unfinished))
+                .min(10)
+        };
+        if amount == 0 {
+            return false;
+        }
+        let (bolt, xp) = (row.bolt, row.xp * amount as f64);
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            remove_items(player, crate::fletching::FEATHER, amount);
+            remove_items(player, row.unfinished, amount);
+            player.add_item(bolt, amount);
+        }
+        let msg = if amount == 1 {
+            "You attach a feather to a bolt.".to_string()
+        } else {
+            format!("You fletch {amount} bolts")
+        };
+        self.message(username, &msg);
+        self.send_item_panels(username);
+        self.award_xp(username, skill_id::FLETCHING, xp);
         true
     }
 
@@ -3111,6 +3377,21 @@ impl WorldState {
 
     /// Advances the open dialogue by a chosen option (or click-to-continue).
     pub fn dialogue_choice(&mut self, username: &str, option: u8) {
+        // fletching menu (#65): a pending log has no quest dialogue state
+        let pending = self
+            .players
+            .get_mut(username)
+            .and_then(|player| player.pending_fletch.take());
+        if let Some(log) = pending {
+            let products: Vec<u16> = crate::fletching::log_recipes(log)
+                .iter()
+                .map(|row| row.product)
+                .collect();
+            if let Some(product) = products.get(option as usize).copied() {
+                self.craft_from_log(username, log, product);
+            }
+            return;
+        }
         let state = {
             let Some(player) = self.players.get(username) else {
                 return;
@@ -4652,6 +4933,34 @@ fn has_free_slot(player: &Player) -> bool {
     player.inventory.len() < Player::INVENTORY_CAPACITY
 }
 
+/// Counts one item across the backpack only (not the worn equipment).
+fn pack_count(player: &Player, id: u16) -> u32 {
+    player
+        .inventory
+        .iter()
+        .filter(|stack| stack.id == id)
+        .map(|stack| stack.amount)
+        .sum()
+}
+
+/// Lower-case a product name and strip the "(u)"/"(unf)" craft suffix.
+fn friendly_name(name: &str) -> String {
+    name.replace("(u)", "")
+        .replace("(unf)", "")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase()
+}
+
+/// "a" or "an" before a product name.
+fn a_or_an(word: &str) -> &'static str {
+    match word.chars().next() {
+        Some('a' | 'e' | 'i' | 'o' | 'u') => "an",
+        _ => "a",
+    }
+}
+
 /// Decrements/removes the two slots an item-on-item use consumes. The higher
 /// slot goes first so removing it cannot shift the lower slot's index.
 fn consume_two(player: &mut Player, first: u8, second: u8) {
@@ -5324,6 +5633,118 @@ mod tests {
         // a pair with no recipe does nothing
         assert!(world.use_item_on_item("herbalist", 0, 1));
         assert_eq!(world.players.get("herbalist").unwrap().count_item(227), 1);
+    }
+
+    #[test]
+    fn fletching_carves_strings_and_tips_over_the_item_on_item_path() {
+        let mut world = test_world();
+        world.props.default_xp_rate = 1.0;
+        world.login_player("fletcher", "pw").unwrap();
+        {
+            let player = world.players.get_mut("fletcher").unwrap();
+            player.inventory.clear();
+            player.add_item(946, 1); // knife
+            player.add_item(1515, 1); // yew log
+        }
+        // level 1: the menu opens, but the yew shortbow is refused
+        assert!(world.use_item_on_item("fletcher", 0, 1));
+        assert_eq!(
+            world.players.get("fletcher").unwrap().pending_fletch,
+            Some(1515)
+        );
+        world.dialogue_choice("fletcher", 0);
+        {
+            let player = world.players.get("fletcher").unwrap();
+            assert_eq!(player.count_item(1515), 1, "the log stays");
+            assert_eq!(player.count_item(68), 0);
+            assert_eq!(player.skills.xp[skill_id::FLETCHING], 0);
+            assert!(player.pending_fletch.is_none());
+        }
+        // level 99: carve, string, feathers and arrow heads
+        world.add_player_xp("fletcher", skill_id::FLETCHING, 13_034_431.0);
+        let before = world.players.get("fletcher").unwrap().skills.xp[skill_id::FLETCHING];
+        assert!(world.use_item_on_item("fletcher", 0, 1));
+        world.dialogue_choice("fletcher", 0);
+        {
+            let player = world.players.get("fletcher").unwrap();
+            assert_eq!(player.count_item(1515), 0);
+            assert_eq!(player.count_item(68), 1, "yew shortbow (u)");
+            assert_eq!(player.skills.xp[skill_id::FLETCHING], before + 68);
+        }
+        // (slot 0 knife, slot 1 unstrung bow)
+        {
+            let player = world.players.get_mut("fletcher").unwrap();
+            player.add_item(1777, 1); // bow string
+        }
+        assert!(world.use_item_on_item("fletcher", 1, 2));
+        {
+            let player = world.players.get("fletcher").unwrap();
+            assert_eq!(player.count_item(68), 0);
+            assert_eq!(player.count_item(1777), 0);
+            assert_eq!(player.count_item(857), 1, "strung yew shortbow");
+            assert_eq!(player.skills.xp[skill_id::FLETCHING], before + 68 + 68);
+        }
+        // feather + 15 shafts -> 15 headless arrows (1 XP each)
+        {
+            let player = world.players.get_mut("fletcher").unwrap();
+            player.add_item(52, 15);
+            player.add_item(314, 15);
+        }
+        assert!(world.use_item_on_item("fletcher", 2, 3));
+        {
+            let player = world.players.get("fletcher").unwrap();
+            assert_eq!(player.count_item(52), 0);
+            assert_eq!(player.count_item(314), 0);
+            assert_eq!(player.count_item(53), 15);
+            assert_eq!(player.skills.xp[skill_id::FLETCHING], before + 68 + 68 + 15);
+        }
+        // bronze arrowtips + headless arrows -> bronze arrows (1.3 XP each)
+        {
+            let player = world.players.get_mut("fletcher").unwrap();
+            player.add_item(39, 15);
+        }
+        assert!(world.use_item_on_item("fletcher", 2, 3));
+        {
+            let player = world.players.get("fletcher").unwrap();
+            assert_eq!(player.count_item(53), 0);
+            assert_eq!(player.count_item(39), 0);
+            assert_eq!(player.count_item(882), 15);
+            assert_eq!(
+                player.skills.xp[skill_id::FLETCHING],
+                before + 68 + 68 + 15 + 20,
+                "1.3 XP x 15 rounds to 20"
+            );
+        }
+    }
+
+    #[test]
+    fn fletching_refuses_wrong_pairs_without_touching_items() {
+        let mut world = test_world();
+        world.login_player("nofletch", "pw").unwrap();
+        {
+            let player = world.players.get_mut("nofletch").unwrap();
+            player.inventory.clear();
+            player.add_item(946, 1); // knife: not a fletching pair with a feather
+            player.add_item(314, 1);
+            player.add_item(9454, 1); // bronze crossbow (u)
+        }
+        assert!(world.use_item_on_item("nofletch", 0, 1));
+        {
+            let player = world.players.get("nofletch").unwrap();
+            assert_eq!(player.count_item(946), 1);
+            assert_eq!(player.count_item(314), 1);
+            assert_eq!(player.skills.xp[skill_id::FLETCHING], 0);
+        }
+        // a bow string cannot string a crossbow
+        {
+            let player = world.players.get_mut("nofletch").unwrap();
+            player.add_item(1777, 1);
+        }
+        assert!(world.use_item_on_item("nofletch", 2, 3));
+        let player = world.players.get("nofletch").unwrap();
+        assert_eq!(player.count_item(1777), 1);
+        assert_eq!(player.count_item(9454), 1);
+        assert_eq!(player.count_item(9174), 0);
     }
 
     #[test]

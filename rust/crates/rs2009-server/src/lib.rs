@@ -15,6 +15,7 @@
 //! (interval is measured from tick *start*, matching upstream's schedule).
 
 pub mod combat;
+pub mod fletching;
 pub mod ge;
 pub mod herblore;
 pub mod items;
