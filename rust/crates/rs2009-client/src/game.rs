@@ -35,6 +35,11 @@ pub enum Command {
         slot: u8,
         action: u8,
     },
+    /// Use the item in `used` on the item in `target` (Herblore).
+    UseItem {
+        used: u8,
+        target: u8,
+    },
     ObjectAction {
         x: u16,
         y: u16,
@@ -526,6 +531,9 @@ pub fn item_action_for(item_id: u16) -> u8 {
         4447 => item_action::RUB,
         // talismans (Runecrafting #59): locate the altar ruins
         1438 | 1448 | 1444 | 1440 | 1442 | 1446 => item_action::LOCATE,
+        // grimy herbs (Herblore #67): left-click cleans them
+        199 | 201 | 203 | 205 | 207 | 209 | 211 | 213 | 215 | 217 | 219 | 1525 | 1527 | 1529
+        | 1531 | 1533 | 2485 | 3049 | 3051 | 12174 => item_action::CLEAN,
         _ => item_action::EQUIP,
     }
 }
@@ -541,6 +549,7 @@ pub fn item_action_label(item_id: u16) -> &'static str {
         item_action::DYE => "Use",
         item_action::RUB => "Rub",
         item_action::LOCATE => "Locate",
+        item_action::CLEAN => "Clean",
         item_action::SMELT => "Smelt",
         item_action::SMITH => "Smith",
         item_action::DROP => "Drop",
@@ -680,6 +689,8 @@ pub enum MenuAction {
     Object(u16, u16),
     /// An inventory item action by slot.
     InvItem(u8, u8),
+    /// Start using the item in that slot on another item.
+    UseItem(u8),
     Cancel,
 }
 
@@ -764,6 +775,8 @@ pub struct GameState {
     pub objects: Vec<ObjectView>,
     /// Backpack contents (slot, id, amount, name).
     pub inventory: Vec<InvItemView>,
+    /// Item selected with "Use", waiting for its target slot (Herblore).
+    pub using_item: Option<u8>,
     /// Worn equipment (slot, id, amount, name).
     pub equipment: Vec<InvItemView>,
     /// Bank contents (B toggles the panel).
@@ -829,6 +842,7 @@ impl GameState {
             ground_items: Vec::new(),
             objects: Vec::new(),
             inventory: Vec::new(),
+            using_item: None,
             equipment: Vec::new(),
             bank: Vec::new(),
             dialogue: None,
@@ -1327,6 +1341,16 @@ impl GameState {
                 buy: false,
             });
         }
+        // an item selected with "Use": this click is its target (Herblore)
+        if let Some(used) = self.using_item.take() {
+            if used == item.slot {
+                return None;
+            }
+            return Some(Command::UseItem {
+                used,
+                target: item.slot,
+            });
+        }
         // right-click: the item's real option menu (issue #92)
         if right_click {
             let label = item_name(item.item_id).to_string();
@@ -1336,6 +1360,11 @@ impl GameState {
                 action: MenuAction::InvItem(item.slot, item_action_for(item.item_id)),
             }];
             if !self.bank_open && self.shop.is_none() && self.trade.is_none() {
+                entries.push(MenuEntry {
+                    action_label: "Use",
+                    target: label.clone(),
+                    action: MenuAction::UseItem(item.slot),
+                });
                 entries.push(MenuEntry {
                     action_label: "Drop",
                     target: label.clone(),
@@ -1518,6 +1547,11 @@ impl GameState {
                 Some(Command::ObjectAction { x, y })
             }
             MenuAction::InvItem(slot, action) => Some(Command::ItemAction { slot, action }),
+            MenuAction::UseItem(slot) => {
+                self.using_item = Some(slot);
+                self.push_chat("Select an item to use it with.");
+                None
+            }
             MenuAction::Cancel => None,
         }
     }
@@ -3664,6 +3698,38 @@ mod tests {
             }
             other => panic!("not an examine: {other:?}"),
         }
+    }
+
+    #[test]
+    fn use_selects_a_target_item() {
+        let mut s = state();
+        s.inv_open = true;
+        s.inventory.push(InvItemView {
+            slot: 0,
+            item_id: 249, // clean guam
+            amount: 1,
+            name: "Clean guam".into(),
+        });
+        s.inventory.push(InvItemView {
+            slot: 1,
+            item_id: 227, // vial of water
+            amount: 1,
+            name: "Vial of water".into(),
+        });
+        // the "Use" option picked slot 0; the next click is its target
+        s.using_item = Some(0);
+        let (px, py, _pw, _ph) = GameState::panel_rect(1024);
+        let cell = 44;
+        let grid_y = py + 26 + cell + 26;
+        let cmd = s.click_panel(
+            1024.0,
+            768.0,
+            (px + 4 + cell) as f32,
+            (grid_y + 2) as f32,
+            false,
+        );
+        assert_eq!(cmd, Some(Command::UseItem { used: 0, target: 1 }));
+        assert!(s.using_item.is_none(), "the use is consumed by the click");
     }
 
     #[test]

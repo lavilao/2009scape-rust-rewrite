@@ -169,6 +169,7 @@ async fn run_session(
                 Command::NpcTalk(index) => packets::encode_npc_talk(index),
                 Command::Pickup { x, y, item_id } => packets::encode_pickup(x, y, item_id),
                 Command::ItemAction { slot, action } => packets::encode_item_action(slot, action),
+                Command::UseItem { used, target } => packets::encode_use_item_on_item(used, target),
                 Command::BankAction { slot, action } => packets::encode_bank_action(slot, action),
                 Command::DialogueChoice(option) => packets::encode_dialogue_choice(option),
                 // client-side only: never reaches the wire
