@@ -229,18 +229,11 @@ impl DiskCache {
         Ok(Some(locs))
     }
 
-    /// Reads a map archive, applying the region's XTEA keys to the container
-    /// payload (after the 5-byte header, before decompression — matching the
-    /// upstream `CacheFile` read flow).
+    /// Reads a map archive, decrypting the region's XTEA keys only when the
+    /// container needs it (see [`decode_map_container`]).
     fn read_map_data(&self, archive: u16, rx: i32, ry: i32) -> Result<Vec<u8>, CacheError> {
-        let mut container = self.read_container(MAP_INDEX, archive)?;
-        let keys = self.xtea.keys_for(rx, ry);
-        if keys != [0, 0, 0, 0] && container.len() > 5 {
-            let tail = &mut container[5..];
-            let blocks = tail.len() / 8 * 8;
-            xtea_decrypt(&mut tail[..blocks], keys);
-        }
-        decompress_container(&container)
+        let container = self.read_container(MAP_INDEX, archive)?;
+        decode_map_container(&container, self.xtea.keys_for(rx, ry))
     }
 
     /// Splits a decompressed multi-file group into its `(sub_id, data)`
@@ -578,6 +571,33 @@ pub fn decode_locs(data: &[u8]) -> Result<Vec<LocEntry>, CacheError> {
 /// real cache: `m50_50` / `l50_50` live in index 5, addressed by name hash).
 pub const MAP_INDEX: u8 = 5;
 
+/// Upper bound on a decompressed container. Real cache files are far below
+/// this (the largest models are a few MB); the cap stops a corrupt or
+/// malicious size field from asking for gigabytes of memory.
+pub const MAX_DECOMPRESSED_SIZE: usize = 64 * 1024 * 1024;
+
+/// Decodes a map container (`mX_Y` / `lX_Y`), decrypting it with the region
+/// keys only when the plain container does not decompress.
+///
+/// Most caches store both map files XTEA-encrypted from offset 5 (after the
+/// 5-byte header) — see the upstream `CacheFile` read flow. The 2009scape
+/// singleplayer repack keeps the terrain (`m`) files unencrypted while the
+/// loc (`l`) files still carry keys; decrypting such a plain terrain file
+/// corrupts it (`gzip: invalid gzip header`). Decompressing the raw bytes
+/// first accepts both layouts: a successful inflate is the validation.
+fn decode_map_container(container: &[u8], keys: [u32; 4]) -> Result<Vec<u8>, CacheError> {
+    let plain = decompress_container(container);
+    if plain.is_ok() || keys == [0, 0, 0, 0] || container.len() <= 5 {
+        return plain;
+    }
+    let mut decrypted = container.to_vec();
+    let tail = &mut decrypted[5..];
+    let blocks = tail.len() / 8 * 8;
+    xtea_decrypt(&mut tail[..blocks], keys);
+    decompress_container(&decrypted)
+        .map_err(|_| plain.err().expect("plain decompression failed above"))
+}
+
 /// Decompresses a container read from disk.
 ///
 /// Header: `[compression u8][compressed_len u32][uncompressed_len u32 (only
@@ -614,11 +634,12 @@ pub fn decompress_container(container: &[u8]) -> Result<Vec<u8>, CacheError> {
             data.extend_from_slice(b"BZh1");
             data.extend_from_slice(payload);
             let mut out = Vec::new();
-            let mut decoder = bzip2::read::BzDecoder::new(data.as_slice());
+            let mut decoder =
+                bzip2::read::BzDecoder::new(data.as_slice()).take(MAX_DECOMPRESSED_SIZE as u64 + 1);
             decoder
                 .read_to_end(&mut out)
                 .map_err(|err| CacheError::CorruptPayload(format!("bzip2: {err}")))?;
-            Ok(out)
+            check_decompressed_size(out)
         }
         COMPRESSION_GZIP => {
             if container.len() < 9 + compressed_len {
@@ -628,11 +649,14 @@ pub fn decompress_container(container: &[u8]) -> Result<Vec<u8>, CacheError> {
             }
             let payload = &container[9..9 + compressed_len];
             let mut out = Vec::new();
-            let mut decoder = flate2::read::GzDecoder::new(payload);
+            let mut decoder =
+                flate2::read::GzDecoder::new(payload).take(MAX_DECOMPRESSED_SIZE as u64 + 1);
             match decoder.read_to_end(&mut out) {
-                Ok(_) => Ok(out),
-                Err(strict_err) => raw_deflate_fallback(container, compressed_len)
-                    .ok_or(CacheError::CorruptPayload(format!("gzip: {strict_err}"))),
+                Ok(_) => check_decompressed_size(out),
+                Err(strict_err) => match raw_deflate_fallback(container, compressed_len) {
+                    Some(recovered) => check_decompressed_size(recovered),
+                    None => Err(CacheError::CorruptPayload(format!("gzip: {strict_err}"))),
+                },
             }
         }
         other => Err(CacheError::UnsupportedCompression(other)),
@@ -646,15 +670,19 @@ pub fn decompress_container(container: &[u8]) -> Result<Vec<u8>, CacheError> {
 /// (RS files always use FLG = 0) and inflate the raw deflate stream,
 /// validating the result against the container's uncompressed-size field.
 fn raw_deflate_fallback(container: &[u8], compressed_len: usize) -> Option<Vec<u8>> {
-    if compressed_len <= 10 {
+    if compressed_len <= 10 || container.len() < 9 + compressed_len {
         return None;
     }
     let expected =
         u32::from_be_bytes([container[5], container[6], container[7], container[8]]) as usize;
     let payload = &container[9..9 + compressed_len];
-    // RS gzip headers use FLG = 0; a longer header would defeat the fixed
-    // 10-byte skip, so only recover on the plain case.
-    if payload.get(3) != Some(&0) {
+    // Only a real gzip header justifies the fixed 10-byte skip; RS gzip
+    // headers use FLG = 0. Without this check arbitrary (e.g. still
+    // encrypted) bytes could be inflated against a garbage size field.
+    if payload.len() <= 10 || payload[0] != 0x1f || payload[1] != 0x8b || payload[3] != 0 {
+        return None;
+    }
+    if expected > MAX_DECOMPRESSED_SIZE {
         return None;
     }
     let body = &payload[10..];
@@ -668,6 +696,17 @@ fn raw_deflate_fallback(container: &[u8], compressed_len: usize) -> Option<Vec<u
     } else {
         None
     }
+}
+
+/// Rejects a decompressed buffer that grew past [`MAX_DECOMPRESSED_SIZE`].
+fn check_decompressed_size(out: Vec<u8>) -> Result<Vec<u8>, CacheError> {
+    if out.len() > MAX_DECOMPRESSED_SIZE {
+        return Err(CacheError::CorruptPayload(format!(
+            "decompressed size {} exceeds {MAX_DECOMPRESSED_SIZE} byte cap",
+            out.len()
+        )));
+    }
+    Ok(out)
 }
 
 /// The RS 32-bit string name hash: `hash = (byte + (hash << 5)) - hash`
@@ -1211,6 +1250,69 @@ mod tests {
         container.extend_from_slice(&3u32.to_be_bytes());
         container.extend_from_slice(&[1, 2, 3]);
         assert_eq!(decompress_container(&container).unwrap(), vec![1, 2, 3]);
+    }
+
+    /// Builds an unencrypted gzip container the way the cache stores map
+    /// files: `[compression][len][uncompressed len][gzip stream]`.
+    fn gzip_container(payload: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        use std::io::Write;
+        encoder.write_all(payload).unwrap();
+        let compressed = encoder.finish().unwrap();
+        let mut container = vec![COMPRESSION_GZIP];
+        container.extend_from_slice(&(compressed.len() as u32).to_be_bytes());
+        container.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+        container.extend_from_slice(&compressed);
+        container
+    }
+
+    #[test]
+    fn map_container_plain_is_not_decrypted() {
+        // the 2009scape singleplayer cache keeps terrain unencrypted while
+        // xteas still lists keys for the region: decrypting would corrupt it
+        let payload = b"plain terrain data".to_vec();
+        let container = gzip_container(&payload);
+        let keys = [1, 2, 3, 4];
+        assert_eq!(decode_map_container(&container, keys).unwrap(), payload);
+    }
+
+    #[test]
+    fn map_container_encrypted_is_decrypted() {
+        let payload = b"encrypted landscape data".to_vec();
+        let keys = [0x1234_5678, 0x9ABC_DEF0, 0x0F0F_0F0F, 0x1357_9BDF];
+        let mut container = gzip_container(&payload);
+        let tail = &mut container[5..];
+        let blocks = tail.len() / 8 * 8;
+        xtea_encrypt(&mut tail[..blocks], keys);
+        assert_eq!(decode_map_container(&container, keys).unwrap(), payload);
+        // a plain container with no keys is read as-is
+        let plain = gzip_container(&payload);
+        assert_eq!(decode_map_container(&plain, [0, 0, 0, 0]).unwrap(), payload);
+    }
+
+    #[test]
+    fn corrupt_gzip_size_field_does_not_allocate_gigabytes() {
+        // a bad payload with a ~3.1 GB uncompressed-size field used to abort
+        // the process inside the raw-deflate recovery path
+        let mut container = vec![COMPRESSION_GZIP];
+        let body = vec![0xABu8; 64];
+        container.extend_from_slice(&(body.len() as u32).to_be_bytes());
+        container.extend_from_slice(&3_103_162_962u32.to_be_bytes());
+        container.extend_from_slice(&body);
+        let err = decompress_container(&container).unwrap_err();
+        assert!(err.to_string().contains("gzip"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn raw_deflate_fallback_recovers_a_corrupt_gzip_footer() {
+        let payload = b"terrain with a broken gzip footer".to_vec();
+        let mut container = gzip_container(&payload);
+        // corrupt the CRC32 + ISIZE footer, keeping the deflate stream intact
+        let len = container.len();
+        for byte in &mut container[len - 8..] {
+            *byte ^= 0xFF;
+        }
+        assert_eq!(decompress_container(&container).unwrap(), payload);
     }
 
     #[test]
