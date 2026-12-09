@@ -93,7 +93,6 @@ pub const ITEM_SILK: u16 = 950;
 pub const ITEM_PLANK: u16 = 960;
 pub const ITEM_STEEL_NAILS: u16 = 1539;
 pub const ITEM_MAP_PART: u16 = 1535;
-pub const ITEM_ANTIQUE_LAMP: u16 = 4447;
 
 /// Interactive object ids (real 530 loc ids — models verified in the cache).
 pub const OBJECT_WHEAT: u16 = 313;
@@ -2301,43 +2300,105 @@ impl WorldState {
         true
     }
 
-    /// Rubs an item: the antique lamp (Myths of the White Lands) grants
-    /// its 500 experience to the player's highest skill — the singleplayer
-    /// rendering of the real choose-a-skill lamp (the port has no lamp
-    /// picker UI; the message tells the truth about where it went).
+    // ---- experience lamps (#112) ---------------------------------------------
+
+    /// Rub a lamp: opens the skill picker (upstream `LampPlugin`, interface
+    /// 134 — rendered here as the two-step dialogue menu).
     fn rub_item(&mut self, username: &str, slot: u8) {
-        const LAMP_XP: f64 = 500.0;
-        let outcome = {
+        let item_id = {
+            let Some(player) = self.players.get(username) else {
+                return;
+            };
+            match player.inventory.get(slot as usize) {
+                Some(stack) => stack.id,
+                None => return,
+            }
+        };
+        if crate::lamps::lamp_for(item_id).is_none() {
+            return; // not a lamp: nothing to rub
+        }
+        if let Some(player) = self.players.get_mut(username) {
+            player.pending_lamp = Some((slot, None));
+            player.pending_fletch = None; // one menu at a time
+        }
+        let options = crate::lamps::SKILL_GROUPS
+            .iter()
+            .map(|(name, _)| (*name).to_string())
+            .collect();
+        self.send_to(
+            username,
+            &packets::encode_dialogue(&packets::DialogueView {
+                npc_index: 0,
+                name: "Lamp".into(),
+                line: "Which skill would you like the lamp's experience in?".into(),
+                options,
+            }),
+        );
+    }
+
+    /// Second lamp menu: the skills of the chosen group.
+    fn send_lamp_skills(&mut self, username: &str, group: u8) {
+        let Some((_, skills)) = crate::lamps::SKILL_GROUPS.get(group as usize) else {
+            return;
+        };
+        let options = skills
+            .iter()
+            .map(|&skill| crate::SKILL_NAMES[skill].to_string())
+            .collect();
+        self.send_to(
+            username,
+            &packets::encode_dialogue(&packets::DialogueView {
+                npc_index: 0,
+                name: "Lamp".into(),
+                line: "Which skill would you like the lamp's experience in?".into(),
+                options,
+            }),
+        );
+    }
+
+    /// Spends the lamp on one skill. The lamp is consumed before the XP is
+    /// awarded (upstream order), and the level gate leaves it untouched.
+    fn award_lamp(&mut self, username: &str, slot: u8, group: u8, option: u8) {
+        let Some((_, skills)) = crate::lamps::SKILL_GROUPS.get(group as usize) else {
+            return;
+        };
+        let Some(&skill) = skills.get(option as usize) else {
+            return;
+        };
+        let (item_id, level) = {
             let Some(player) = self.players.get(username) else {
                 return;
             };
             let Some(stack) = player.inventory.get(slot as usize) else {
                 return;
             };
-            if stack.id != ITEM_ANTIQUE_LAMP {
-                return; // nothing to rub
-            }
-            let levels = player.skills.levels();
-            // highest skill wins; ties break to the lowest skill id
-            let skill = levels
-                .iter()
-                .enumerate()
-                .max_by(|(a_id, a_lvl), (b_id, b_lvl)| a_lvl.cmp(b_lvl).then(b_id.cmp(a_id)))
-                .map(|(id, _)| id)
-                .unwrap_or(0);
-            skill
+            (stack.id, player.skills.levels()[skill])
         };
-        // consume the lamp
+        let Some(lamp) = crate::lamps::lamp_for(item_id) else {
+            return;
+        };
+        if level < lamp.level_req {
+            self.message(
+                username,
+                &format!(
+                    "You need at least {} {} to do this.",
+                    lamp.level_req,
+                    crate::SKILL_NAMES[skill]
+                ),
+            );
+            return;
+        }
+        let base = lamp.xp_for(level) as f64;
         let consumed = {
             let Some(player) = self.players.get_mut(username) else {
                 return;
             };
             match player.inventory.get_mut(slot as usize) {
-                Some(stack) if stack.id == ITEM_ANTIQUE_LAMP && stack.amount > 1 => {
+                Some(stack) if stack.id == item_id && stack.amount > 1 => {
                     stack.amount -= 1;
                     true
                 }
-                Some(stack) if stack.id == ITEM_ANTIQUE_LAMP => {
+                Some(stack) if stack.id == item_id => {
                     player.inventory.remove(slot as usize);
                     true
                 }
@@ -2347,21 +2408,27 @@ impl WorldState {
         if !consumed {
             return;
         }
-        let label = crate::SKILL_NAMES[outcome];
-        if let Some(gain) = self.add_player_xp(username, outcome, LAMP_XP) {
+        let label = crate::SKILL_NAMES[skill];
+        if let Some(gain) = self.add_player_xp(username, skill, base) {
             let xp_after = self
                 .players
                 .get(username)
-                .map(|p| p.skills.xp[outcome])
+                .map(|p| p.skills.xp[skill])
                 .unwrap_or(0);
             self.send_to(
                 username,
-                &packets::encode_skill_update(outcome, gain.new_level, xp_after as i32),
+                &packets::encode_skill_update(skill, gain.new_level, xp_after as i32),
             );
+            if gain.level_up {
+                self.message(
+                    username,
+                    &format!("Congratulations, you just advanced a {label} level."),
+                );
+            }
         }
         self.message(
             username,
-            &format!("You rub the lamp... and gain {LAMP_XP:.0} {label} experience!"),
+            &format!("You rub the lamp... and gain {base:.0} {label} experience!"),
         );
         self.send_item_panels(username);
     }
@@ -2709,6 +2776,7 @@ impl WorldState {
                 return false;
             }
             player.pending_fletch = Some(log);
+            player.pending_lamp = None; // one menu at a time
         }
         self.send_to(
             username,
@@ -3196,6 +3264,11 @@ impl WorldState {
         let Some(player) = self.players.get(username) else {
             return false;
         };
+        // a new conversation abandons an open skill menu (fletching/lamp)
+        if let Some(player) = self.players.get_mut(username) {
+            player.pending_fletch = None;
+            player.pending_lamp = None;
+        }
         // reach gate: talk within 2 tiles (or get pulled adjacent below)
         if chebyshev(&player.position, &npc_pos) > 3 {
             self.message(username, "You need to get closer to do that.");
@@ -3389,6 +3462,25 @@ impl WorldState {
                 .collect();
             if let Some(product) = products.get(option as usize).copied() {
                 self.craft_from_log(username, log, product);
+            }
+            return;
+        }
+        // lamp skill picker (#112): group menu first, then the skill menu
+        let pending_lamp = self
+            .players
+            .get_mut(username)
+            .and_then(|player| player.pending_lamp.take());
+        if let Some((slot, group)) = pending_lamp {
+            match group {
+                None => {
+                    if (option as usize) < crate::lamps::SKILL_GROUPS.len() {
+                        if let Some(player) = self.players.get_mut(username) {
+                            player.pending_lamp = Some((slot, Some(option)));
+                        }
+                        self.send_lamp_skills(username, option);
+                    }
+                }
+                Some(chosen) => self.award_lamp(username, slot, chosen, option),
             }
             return;
         }
@@ -6814,40 +6906,86 @@ mod tests {
         assert_eq!(p.quest_points, 6, "3 + 3");
     }
 
-    #[test]
-    fn antique_lamp_rubs_into_highest_skill() {
-        let mut world = test_world();
-        world.login_player("lampy", "pw").unwrap();
-        let (tx, _rx) = mpsc::unbounded_channel();
-        world.attach_session("lampy", tx);
-        {
-            let p = world.players.get_mut("lampy").unwrap();
-            // Hitpoints starts at level 10 (the highest skill)
-            p.add_item(ITEM_ANTIQUE_LAMP, 2);
-        }
+    /// Slots a lamp and rubs it, returning its inventory slot.
+    fn rub_lamp(world: &mut WorldState, username: &str, item: u16) -> u8 {
+        world.players.get_mut(username).unwrap().add_item(item, 1);
         let slot = world
             .players
-            .get("lampy")
+            .get(username)
             .unwrap()
             .inventory
             .iter()
-            .position(|s| s.id == ITEM_ANTIQUE_LAMP)
-            .expect("lamp") as u8;
-        assert!(world.item_action("lampy", slot, packets::item_action::RUB));
-        let p = world.players.get("lampy").unwrap();
-        assert!(p.skills.xp[packets::skill_id::HITPOINTS] >= 1154 + 500);
-        assert!(p.skills.xp[packets::skill_id::HITPOINTS] <= 1154 + 500 * 5);
-        assert_eq!(p.count_item(ITEM_ANTIQUE_LAMP), 1, "one lamp is spent");
-        // the second lamp still works
-        assert!(world.item_action("lampy", slot, packets::item_action::RUB));
+            .position(|s| s.id == item)
+            .expect("lamp in the pack") as u8;
+        assert!(world.item_action(username, slot, packets::item_action::RUB));
+        slot
+    }
+
+    #[test]
+    fn lamp_skill_picker_awards_the_exact_upstream_xp() {
+        let mut world = test_world();
+        world.props.default_xp_rate = 1.0;
+        world.login_player("lampy", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("lampy", tx);
+        // 4447 = the 10,000 XP antique lamp (level 30 gate)
+        world.add_player_xp("lampy", packets::skill_id::ATTACK, 13_034_431.0);
+        let slot = rub_lamp(&mut world, "lampy", 4447);
+        // first menu: the skill groups; group 0 is Combat
         assert_eq!(
-            world
-                .players
-                .get("lampy")
-                .unwrap()
-                .count_item(ITEM_ANTIQUE_LAMP),
-            0
+            world.players.get("lampy").unwrap().pending_lamp,
+            Some((slot, None))
         );
+        world.dialogue_choice("lampy", 0);
+        assert_eq!(
+            world.players.get("lampy").unwrap().pending_lamp,
+            Some((slot, Some(0)))
+        );
+        // second menu: Attack is the first Combat skill
+        let before = world.players.get("lampy").unwrap().skills.xp[packets::skill_id::ATTACK];
+        world.dialogue_choice("lampy", 0);
+        let p = world.players.get("lampy").unwrap();
+        assert_eq!(
+            p.skills.xp[packets::skill_id::ATTACK] - before,
+            10_000,
+            "the 4447 lamp awards exactly its 10,000 XP"
+        );
+        assert_eq!(p.count_item(4447), 0, "the lamp is spent");
+        assert!(p.pending_lamp.is_none(), "the picker is done");
+    }
+
+    #[test]
+    fn lamp_level_gate_keeps_the_lamp() {
+        let mut world = test_world();
+        world.props.default_xp_rate = 1.0;
+        world.login_player("lampy", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("lampy", tx);
+        // 13227 = the 10,000 XP mysterious lamp, needs level 30
+        let slot = rub_lamp(&mut world, "lampy", 13227);
+        world.dialogue_choice("lampy", 0); // Combat
+        world.dialogue_choice("lampy", 0); // Attack (level 1)
+        let p = world.players.get("lampy").unwrap();
+        assert_eq!(p.skills.xp[packets::skill_id::ATTACK], 0, "no XP");
+        assert_eq!(p.count_item(13227), 1, "the lamp is not spent");
+        assert!(p.pending_lamp.is_none());
+        let _ = slot;
+    }
+
+    #[test]
+    fn genie_lamp_awards_ten_xp_per_level() {
+        let mut world = test_world();
+        world.props.default_xp_rate = 1.0;
+        world.login_player("lampy", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("lampy", tx);
+        // Hitpoints starts at level 10: 10 XP per level = 100 XP
+        rub_lamp(&mut world, "lampy", crate::lamps::GENIE_LAMP);
+        world.dialogue_choice("lampy", 0); // Combat
+        world.dialogue_choice("lampy", 3); // Hitpoints
+        let p = world.players.get("lampy").unwrap();
+        assert_eq!(p.skills.xp[packets::skill_id::HITPOINTS], 1154 + 100);
+        assert_eq!(p.count_item(crate::lamps::GENIE_LAMP), 0);
     }
 
     #[test]
