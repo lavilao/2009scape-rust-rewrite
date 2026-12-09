@@ -566,6 +566,21 @@ impl App {
                             game.chat_input.clear();
                         } else if game.dialogue.is_some() {
                             game.dialogue = None;
+                        } else if game.trade.is_some() || game.trade_request.is_some() {
+                            let action = if game.trade.is_some() {
+                                rs2009_protocol::packets::trade_action::DECLINE
+                            } else {
+                                rs2009_protocol::packets::trade_action::DECLINE_REQUEST
+                            };
+                            game.trade = None;
+                            game.trade_request = None;
+                            self.session.as_ref().map(|s| {
+                                s.send(Command::TradeAction {
+                                    action,
+                                    index: 0,
+                                    amount: 0,
+                                })
+                            });
                         } else if game.shop.is_some() {
                             game.shop = None;
                         } else if game.bank_open {
@@ -650,6 +665,16 @@ impl App {
                         if let Some(game) = self.game.as_mut() {
                             game.shop = None;
                         }
+                    }
+                    KeyCode::KeyX if !game.chat_open && game.trade.is_some() => {
+                        game.trade = None;
+                        self.session.as_ref().map(|s| {
+                            s.send(Command::TradeAction {
+                                action: rs2009_protocol::packets::trade_action::DECLINE,
+                                index: 0,
+                                amount: 0,
+                            })
+                        });
                     }
                     _ => {
                         if game.chat_open || game.notes_open {

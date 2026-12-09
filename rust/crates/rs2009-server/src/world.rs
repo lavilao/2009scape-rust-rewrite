@@ -665,6 +665,64 @@ impl LiveObject {
     }
 }
 
+/// One live player-to-player trade. Offers are held in escrow until the
+/// trade completes or is cancelled.
+#[derive(Debug, Clone)]
+pub struct TradeSession {
+    pub a: String,
+    pub b: String,
+    pub a_offers: Vec<ItemStack>,
+    pub b_offers: Vec<ItemStack>,
+    /// First-screen accepts (both true moves to the confirm screen).
+    pub a_accepted: bool,
+    pub b_accepted: bool,
+    /// Second-screen confirms (both true executes the swap).
+    pub a_confirmed: bool,
+    pub b_confirmed: bool,
+    /// 0 = offer screen, 1 = confirm screen.
+    pub stage: u8,
+}
+
+impl TradeSession {
+    fn offers(&self, user: &str) -> Option<&Vec<ItemStack>> {
+        if self.a == user {
+            Some(&self.a_offers)
+        } else if self.b == user {
+            Some(&self.b_offers)
+        } else {
+            None
+        }
+    }
+
+    fn offers_mut(&mut self, user: &str) -> Option<&mut Vec<ItemStack>> {
+        if self.a == user {
+            Some(&mut self.a_offers)
+        } else if self.b == user {
+            Some(&mut self.b_offers)
+        } else {
+            None
+        }
+    }
+
+    fn partner_of(&self, user: &str) -> Option<&str> {
+        if self.a == user {
+            Some(&self.b)
+        } else if self.b == user {
+            Some(&self.a)
+        } else {
+            None
+        }
+    }
+
+    fn reset(&mut self) {
+        self.a_accepted = false;
+        self.b_accepted = false;
+        self.a_confirmed = false;
+        self.b_confirmed = false;
+        self.stage = 0;
+    }
+}
+
 /// Mutable world state.
 pub struct WorldState {
     pub props: WorldProps,
@@ -686,6 +744,10 @@ pub struct WorldState {
     pub shop_sold: HashMap<(usize, u16), u32>,
     /// Player stock sold to each shop: (shop index, item) -> units.
     pub shop_player_stock: HashMap<(usize, u16), u32>,
+    /// Live trades (at most one per player).
+    pub trades: Vec<TradeSession>,
+    /// Pending requests: target -> (requester, expiry tick).
+    pub trade_requests: HashMap<String, (String, u64)>,
     /// Doors toggled open: (x, y, plane) -> open obj id (for re-close and
     /// collision restore).
     pub doors: HashMap<(u16, u16, u8), DoorState>,
@@ -730,6 +792,8 @@ impl WorldState {
             item_defs: ItemDefs::fallback(),
             shop_sold: HashMap::new(),
             shop_player_stock: HashMap::new(),
+            trades: Vec::new(),
+            trade_requests: HashMap::new(),
             doors: HashMap::new(),
             fires_started: Vec::new(),
             ground_items: {
@@ -984,6 +1048,7 @@ impl WorldState {
         self.tick_skilling();
         self.tick_fires();
         self.tick_shops();
+        self.tick_trades();
         self.tick_prayers();
         self.tick_quest_ground_items();
     }
@@ -3140,6 +3205,431 @@ impl WorldState {
         self.send_to(username, &packets::encode_quest_list(&views));
     }
 
+    // ---- player trade (#101) --------------------------------------------------
+
+    /// Finds a player name without caring about case.
+    fn resolve_player(&self, name: &str) -> Option<String> {
+        self.players
+            .keys()
+            .find(|key| key.eq_ignore_ascii_case(name))
+            .cloned()
+    }
+
+    fn trade_index(&self, user: &str) -> Option<usize> {
+        self.trades.iter().position(|t| t.a == user || t.b == user)
+    }
+
+    fn trade_views(&self, offers: &[ItemStack]) -> Vec<packets::TradeItemView> {
+        offers
+            .iter()
+            .map(|stack| packets::TradeItemView {
+                item_id: stack.id,
+                amount: stack.amount,
+                name: self.item_defs.name(stack.id).to_string(),
+            })
+            .collect()
+    }
+
+    /// True when `incoming` fits in the player's current inventory.
+    fn trade_offers_fit(player: &Player, incoming: &[ItemStack]) -> bool {
+        let mut inventory = player.inventory.clone();
+        for stack in incoming {
+            if Player::stackable(stack.id) {
+                if let Some(existing) = inventory.iter_mut().find(|s| s.id == stack.id) {
+                    existing.amount = existing.amount.saturating_add(stack.amount);
+                    continue;
+                }
+            }
+            if inventory.len() >= Player::INVENTORY_CAPACITY {
+                return false;
+            }
+            inventory.push(*stack);
+        }
+        true
+    }
+
+    fn trade_view(&self, index: usize, user: &str) -> Option<packets::TradeView> {
+        let session = self.trades.get(index)?;
+        let partner = session.partner_of(user)?.to_string();
+        let my_offers = self.trade_views(session.offers(user)?);
+        let their_offers = self.trade_views(session.offers(&partner)?);
+        let (my_accepted, their_accepted) = if session.a == user {
+            (session.a_accepted, session.b_accepted)
+        } else {
+            (session.b_accepted, session.a_accepted)
+        };
+        Some(packets::TradeView {
+            stage: session.stage,
+            partner,
+            my_offers,
+            their_offers,
+            my_accepted,
+            their_accepted,
+        })
+    }
+
+    fn send_trade_update(&self, index: usize) {
+        let Some(session) = self.trades.get(index) else {
+            return;
+        };
+        for user in [&session.a, &session.b] {
+            if let Some(view) = self.trade_view(index, user) {
+                self.send_to(user, &packets::encode_trade_update(&view));
+            }
+        }
+    }
+
+    /// Sends a trade request to another player.
+    pub fn request_trade(&mut self, username: &str, target: &str) -> bool {
+        let Some(target) = self.resolve_player(target) else {
+            self.message(username, "That player is not online.");
+            return false;
+        };
+        if target.eq_ignore_ascii_case(username) {
+            self.message(username, "You cannot trade with yourself.");
+            return false;
+        }
+        if self.trade_index(username).is_some() {
+            self.message(username, "You are already trading.");
+            return false;
+        }
+        if self.trade_index(&target).is_some() {
+            self.message(username, "That player is already trading.");
+            return false;
+        }
+        let close = match (self.players.get(username), self.players.get(&target)) {
+            (Some(a), Some(b)) => chebyshev(&a.position, &b.position) > 3,
+            _ => return false,
+        };
+        if close {
+            self.message(
+                username,
+                "You need to get closer to trade with that player.",
+            );
+            return false;
+        }
+        self.trade_requests.insert(
+            target.clone(),
+            (username.to_string(), self.tick_count + 600),
+        );
+        self.send_to(&target, &packets::encode_trade_request_in(username));
+        self.message(&target, &format!("{username} wishes to trade with you."));
+        self.message(&target, "Open the trade request to accept or decline.");
+        self.message(username, &format!("Trade request sent to {target}."));
+        true
+    }
+
+    /// Accepts the pending request sent to this player and opens the trade.
+    pub fn accept_trade_request(&mut self, username: &str) -> bool {
+        let Some((requester, _)) = self.trade_requests.remove(username) else {
+            self.message(username, "You have no trade request.");
+            return false;
+        };
+        let Some(requester) = self.resolve_player(&requester) else {
+            self.message(username, "That player is no longer online.");
+            return false;
+        };
+        if self.trade_index(username).is_some() || self.trade_index(&requester).is_some() {
+            self.message(username, "One of you is already trading.");
+            return false;
+        }
+        let close = match (self.players.get(username), self.players.get(&requester)) {
+            (Some(a), Some(b)) => chebyshev(&a.position, &b.position) > 3,
+            _ => return false,
+        };
+        if close {
+            self.message(username, "That player is too far away.");
+            return false;
+        }
+        self.trades.push(TradeSession {
+            a: requester.clone(),
+            b: username.to_string(),
+            a_offers: Vec::new(),
+            b_offers: Vec::new(),
+            a_accepted: false,
+            b_accepted: false,
+            a_confirmed: false,
+            b_confirmed: false,
+            stage: 0,
+        });
+        let index = self.trades.len() - 1;
+        if let Some(player) = self.players.get_mut(username) {
+            player.shop_open = None;
+            player.dialogue = None;
+        }
+        if let Some(player) = self.players.get_mut(&requester) {
+            player.shop_open = None;
+            player.dialogue = None;
+        }
+        self.send_trade_update(index);
+        self.message(username, &format!("Trading with {requester}."));
+        self.message(&requester, &format!("Trading with {username}."));
+        true
+    }
+
+    pub fn decline_trade_request(&mut self, username: &str) -> bool {
+        let Some((requester, _)) = self.trade_requests.remove(username) else {
+            return false;
+        };
+        self.message(username, "Trade request declined.");
+        self.message(
+            &requester,
+            &format!("{username} declined your trade request."),
+        );
+        true
+    }
+
+    /// Moves one inventory stack into the player's offer.
+    fn trade_offer(&mut self, username: &str, slot: u8, amount: u32) -> bool {
+        let Some(index) = self.trade_index(username) else {
+            return false;
+        };
+        let taken = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            let slot = slot as usize;
+            if slot >= player.inventory.len() {
+                return false;
+            }
+            let take = amount.max(1).min(player.inventory[slot].amount);
+            if take == 0 {
+                return false;
+            }
+            let stack = ItemStack {
+                id: player.inventory[slot].id,
+                amount: take,
+            };
+            if take >= player.inventory[slot].amount {
+                player.inventory.remove(slot);
+            } else {
+                player.inventory[slot].amount -= take;
+            }
+            stack
+        };
+        if let Some(offers) = self.trades[index].offers_mut(username) {
+            if Player::stackable(taken.id) {
+                if let Some(existing) = offers.iter_mut().find(|s| s.id == taken.id) {
+                    existing.amount = existing.amount.saturating_add(taken.amount);
+                } else {
+                    offers.push(taken);
+                }
+            } else {
+                offers.push(taken);
+            }
+        }
+        self.trades[index].reset();
+        self.send_item_panels(username);
+        self.send_trade_update(index);
+        true
+    }
+
+    /// Returns one offer row to its owner.
+    fn trade_remove_offer(&mut self, username: &str, row: u8) -> bool {
+        let Some(index) = self.trade_index(username) else {
+            return false;
+        };
+        let taken = {
+            let Some(offers) = self.trades[index].offers_mut(username) else {
+                return false;
+            };
+            let row = row as usize;
+            if row >= offers.len() {
+                return false;
+            }
+            offers.remove(row)
+        };
+        self.return_trade_items(username, &[taken]);
+        self.trades[index].reset();
+        self.send_item_panels(username);
+        self.send_trade_update(index);
+        true
+    }
+
+    /// Gives escrow items back; a full pack drops them at the owner's feet.
+    fn return_trade_items(&mut self, username: &str, items: &[ItemStack]) {
+        for stack in items {
+            let added = self
+                .players
+                .get_mut(username)
+                .map(|p| p.add_item(stack.id, stack.amount))
+                .unwrap_or(false);
+            if !added {
+                let position = self
+                    .players
+                    .get(username)
+                    .map(|p| p.position)
+                    .unwrap_or(SPAWN);
+                self.spawn_ground_item(stack.id, stack.amount, position);
+                self.message(
+                    username,
+                    "Your pack was full, so the item was placed on the ground.",
+                );
+            }
+        }
+    }
+
+    /// Cancels one trade and returns both offers.
+    fn cancel_trade(&mut self, index: usize, reason: &str) {
+        if index >= self.trades.len() {
+            return;
+        }
+        let session = self.trades.remove(index);
+        self.return_trade_items(&session.a, &session.a_offers);
+        self.return_trade_items(&session.b, &session.b_offers);
+        for user in [&session.a, &session.b] {
+            self.send_to(user, &packets::encode_trade_close());
+            self.message(user, reason);
+            self.send_item_panels(user);
+        }
+    }
+
+    /// Cancels any trade or pending request for a player (logout).
+    pub fn cancel_trade_for(&mut self, username: &str, reason: &str) {
+        if let Some(index) = self.trade_index(username) {
+            self.cancel_trade(index, reason);
+        }
+        let pending_from: Vec<String> = self
+            .trade_requests
+            .iter()
+            .filter(|(_, (from, _))| from == username)
+            .map(|(target, _)| target.clone())
+            .collect();
+        for target in pending_from {
+            self.trade_requests.remove(&target);
+            self.message(&target, &format!("{username} logged out."));
+        }
+        self.trade_requests.remove(username);
+    }
+
+    /// Runs the final swap after both players confirm.
+    fn execute_trade(&mut self, index: usize) -> bool {
+        let session = self.trades[index].clone();
+        let (a_in, b_in) = (session.b_offers.clone(), session.a_offers.clone());
+        let fits = match (self.players.get(&session.a), self.players.get(&session.b)) {
+            (Some(a), Some(b)) => {
+                Self::trade_offers_fit(a, &a_in) && Self::trade_offers_fit(b, &b_in)
+            }
+            _ => false,
+        };
+        if !fits {
+            self.trades[index].a_confirmed = false;
+            self.trades[index].b_confirmed = false;
+            self.message(
+                &session.a,
+                "You do not have enough inventory space for that trade.",
+            );
+            self.message(
+                &session.b,
+                "The other player does not have enough inventory space.",
+            );
+            self.send_trade_update(index);
+            return false;
+        }
+        self.trades.remove(index);
+        for stack in &a_in {
+            let added = self
+                .players
+                .get_mut(&session.a)
+                .map(|p| p.add_item(stack.id, stack.amount))
+                .unwrap_or(false);
+            if !added {
+                let pos = self
+                    .players
+                    .get(&session.a)
+                    .map(|p| p.position)
+                    .unwrap_or(SPAWN);
+                self.spawn_ground_item(stack.id, stack.amount, pos);
+            }
+        }
+        for stack in &b_in {
+            let added = self
+                .players
+                .get_mut(&session.b)
+                .map(|p| p.add_item(stack.id, stack.amount))
+                .unwrap_or(false);
+            if !added {
+                let pos = self
+                    .players
+                    .get(&session.b)
+                    .map(|p| p.position)
+                    .unwrap_or(SPAWN);
+                self.spawn_ground_item(stack.id, stack.amount, pos);
+            }
+        }
+        self.message(&session.a, &format!("Accepted trade with {}.", session.b));
+        self.message(&session.b, &format!("Accepted trade with {}.", session.a));
+        for user in [&session.a, &session.b] {
+            self.send_to(user, &packets::encode_trade_close());
+            self.send_item_panels(user);
+        }
+        true
+    }
+
+    /// Handles one trade button action from the client.
+    pub fn trade_action(&mut self, username: &str, action: u8, index: u8, amount: u32) -> bool {
+        use packets::trade_action as act;
+        match action {
+            act::ACCEPT_REQUEST => return self.accept_trade_request(username),
+            act::DECLINE_REQUEST => return self.decline_trade_request(username),
+            _ => {}
+        }
+        let Some(trade) = self.trade_index(username) else {
+            return false;
+        };
+        match action {
+            act::OFFER => self.trade_offer(username, index, amount),
+            act::REMOVE => self.trade_remove_offer(username, index),
+            act::ACCEPT => {
+                if self.trades[trade].stage != 0 {
+                    return false;
+                }
+                if self.trades[trade].a == username {
+                    self.trades[trade].a_accepted = true;
+                } else {
+                    self.trades[trade].b_accepted = true;
+                }
+                let both = self.trades[trade].a_accepted && self.trades[trade].b_accepted;
+                if both {
+                    self.trades[trade].stage = 1;
+                    self.trades[trade].a_confirmed = false;
+                    self.trades[trade].b_confirmed = false;
+                }
+                self.send_trade_update(trade);
+                true
+            }
+            act::CONFIRM => {
+                if self.trades[trade].stage != 1 {
+                    return false;
+                }
+                if self.trades[trade].a == username {
+                    self.trades[trade].a_confirmed = true;
+                } else {
+                    self.trades[trade].b_confirmed = true;
+                }
+                let both = self.trades[trade].a_confirmed && self.trades[trade].b_confirmed;
+                if both {
+                    self.execute_trade(trade)
+                } else {
+                    self.send_trade_update(trade);
+                    true
+                }
+            }
+            act::DECLINE => {
+                self.cancel_trade(trade, "Trade cancelled.");
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Expires stale trade requests.
+    fn tick_trades(&mut self) {
+        let tick = self.tick_count;
+        self.trade_requests
+            .retain(|_, (_, expires)| tick < *expires);
+    }
+
     // ---- shops (#46) ----------------------------------------------------------
 
     /// Opens a shop panel for a player.
@@ -3611,6 +4101,12 @@ impl WorldState {
         if let Some(cmd) = text.strip_prefix("::") {
             let mut parts = cmd.split_whitespace();
             match (parts.next().unwrap_or(""), parts.next()) {
+                ("trade", Some(name)) => {
+                    self.request_trade(username, name);
+                }
+                ("trade", None) => {
+                    self.message(username, "Use ::trade <player>.");
+                }
                 ("pos", _) => {
                     let Some(player) = self.players.get(username) else {
                         return;
@@ -3834,6 +4330,11 @@ impl WorldState {
     /// Removes a player (logout), saving first. Returns true when the player
     /// was online.
     pub fn logout_player(&mut self, username: &str) -> Result<bool, ServerError> {
+        if !self.players.contains_key(username) {
+            return Ok(false);
+        }
+        // Return escrow items before the save is taken.
+        self.cancel_trade_for(username, "The other player left the trade.");
         let Some(player) = self.players.get(username) else {
             return Ok(false);
         };
@@ -4584,6 +5085,132 @@ mod tests {
         let bob = crate::shops::shop_of_npc(519).expect("Bob's axes");
         world.open_shop("seller", bob, 519);
         assert!(!world.shop_action("seller", 519, 526, 1, false));
+    }
+
+    fn trade_pair() -> WorldState {
+        let mut world = test_world();
+        world.login_player("alice", "pw").unwrap();
+        world.login_player("bob", "pw").unwrap();
+        for name in ["alice", "bob"] {
+            let player = world.players.get_mut(name).unwrap();
+            player.inventory.clear();
+            player.position = SPAWN;
+        }
+        world
+    }
+
+    #[test]
+    fn trade_completes_with_items_and_coins() {
+        use packets::trade_action as act;
+        let mut world = trade_pair();
+        {
+            let alice = world.players.get_mut("alice").unwrap();
+            alice.add_item(995, 1_000);
+            alice.add_item(1277, 1);
+            world.players.get_mut("bob").unwrap().add_item(1511, 2);
+        }
+        assert!(world.request_trade("alice", "bob"));
+        assert!(world.accept_trade_request("bob"));
+        assert!(world.trade_action("alice", act::OFFER, 0, 1_000));
+        // the sword moved into slot 0 after the coins left
+        assert!(world.trade_action("alice", act::OFFER, 0, 1));
+        assert!(world.trade_action("bob", act::OFFER, 0, 2));
+        assert!(world.trade_action("alice", act::ACCEPT, 0, 0));
+        assert_eq!(
+            world.trade_view(0, "alice").unwrap().stage,
+            0,
+            "one accept stays on the offer screen"
+        );
+        assert!(world.trade_action("bob", act::ACCEPT, 0, 0));
+        let view = world.trade_view(0, "alice").unwrap();
+        assert_eq!(view.stage, 1, "both accepts open the confirm screen");
+        assert!(view.my_accepted && view.their_accepted);
+        assert!(world.trade_action("alice", act::CONFIRM, 0, 0));
+        assert!(world.trade_action("bob", act::CONFIRM, 0, 0));
+        assert!(world.trades.is_empty(), "the trade ended");
+        let alice = world.players.get("alice").unwrap();
+        let bob = world.players.get("bob").unwrap();
+        assert_eq!(alice.count_item(995), 0);
+        assert_eq!(alice.count_item(1277), 0);
+        assert_eq!(alice.count_item(1511), 2);
+        assert_eq!(bob.count_item(995), 1_000);
+        assert_eq!(bob.count_item(1277), 1);
+        assert_eq!(bob.count_item(1511), 0);
+    }
+
+    #[test]
+    fn trade_decline_returns_every_item() {
+        use packets::trade_action as act;
+        let mut world = trade_pair();
+        {
+            world.players.get_mut("alice").unwrap().add_item(995, 500);
+            world.players.get_mut("bob").unwrap().add_item(1511, 3);
+        }
+        assert!(world.request_trade("alice", "bob"));
+        assert!(world.accept_trade_request("bob"));
+        assert!(world.trade_action("alice", act::OFFER, 0, 500));
+        assert!(world.trade_action("bob", act::OFFER, 0, 3));
+        assert!(world.trade_action("bob", act::DECLINE, 0, 0));
+        assert!(world.trades.is_empty());
+        let alice = world.players.get("alice").unwrap();
+        let bob = world.players.get("bob").unwrap();
+        assert_eq!(alice.count_item(995), 500);
+        assert_eq!(alice.count_item(1511), 0);
+        assert_eq!(bob.count_item(1511), 3);
+        assert_eq!(bob.count_item(995), 0);
+    }
+
+    #[test]
+    fn trade_offer_change_resets_both_accepts() {
+        use packets::trade_action as act;
+        let mut world = trade_pair();
+        {
+            let alice = world.players.get_mut("alice").unwrap();
+            alice.add_item(995, 100);
+            alice.add_item(1277, 1);
+            world.players.get_mut("bob").unwrap().add_item(1511, 1);
+        }
+        assert!(world.request_trade("alice", "bob"));
+        assert!(world.accept_trade_request("bob"));
+        assert!(world.trade_action("alice", act::OFFER, 0, 100));
+        assert!(world.trade_action("bob", act::OFFER, 0, 1));
+        assert!(world.trade_action("alice", act::ACCEPT, 0, 0));
+        assert!(world.trade_action("bob", act::ACCEPT, 0, 0));
+        assert_eq!(world.trade_view(0, "alice").unwrap().stage, 1);
+        // adding an item after the first accept resets both players
+        assert!(world.trade_action("alice", act::OFFER, 0, 1));
+        let view = world.trade_view(0, "alice").unwrap();
+        assert_eq!(view.stage, 0);
+        assert!(!view.my_accepted && !view.their_accepted);
+        assert!(world.trade_action("alice", act::DECLINE, 0, 0));
+        let alice = world.players.get("alice").unwrap();
+        assert_eq!(alice.count_item(995), 100);
+        assert_eq!(alice.count_item(1277), 1);
+        assert_eq!(world.players.get("bob").unwrap().count_item(1511), 1);
+    }
+
+    #[test]
+    fn trade_blocks_when_the_receiver_has_no_space() {
+        use packets::trade_action as act;
+        let mut world = trade_pair();
+        {
+            world.players.get_mut("alice").unwrap().add_item(995, 100);
+            let bob = world.players.get_mut("bob").unwrap();
+            for id in 1_000u16..1_028 {
+                assert!(bob.add_item(id, 1));
+            }
+        }
+        assert!(world.request_trade("alice", "bob"));
+        assert!(world.accept_trade_request("bob"));
+        assert!(world.trade_action("alice", act::OFFER, 0, 100));
+        assert!(world.trade_action("alice", act::ACCEPT, 0, 0));
+        assert!(world.trade_action("bob", act::ACCEPT, 0, 0));
+        assert!(world.trade_action("alice", act::CONFIRM, 0, 0));
+        assert!(!world.trade_action("bob", act::CONFIRM, 0, 0));
+        assert_eq!(world.trades.len(), 1, "the trade stays open");
+        assert!(world.trade_action("bob", act::DECLINE, 0, 0));
+        assert_eq!(world.players.get("alice").unwrap().count_item(995), 100);
+        assert_eq!(world.players.get("bob").unwrap().inventory.len(), 28);
     }
 
     #[test]

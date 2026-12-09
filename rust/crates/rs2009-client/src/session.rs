@@ -179,6 +179,12 @@ async fn run_session(
                     amount,
                     buy,
                 } => packets::encode_shop_action(npc_index, item, amount, buy),
+                Command::TradeRequest(name) => packets::encode_trade_request(&name),
+                Command::TradeAction {
+                    action,
+                    index,
+                    amount,
+                } => packets::encode_trade_action(action, index, amount),
                 Command::ObjectAction { x, y } => packets::encode_object_action(x, y),
                 Command::Logout => packets::encode_logout(),
             };
@@ -338,6 +344,13 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
         packets::OPCODE_SHOP => packets::decode_shop(payload)
             .ok()
             .map(|(npc_index, entries)| SessionEvent::Shop { npc_index, entries }),
+        packets::OPCODE_TRADE_REQUEST_IN => packets::decode_trade_request_in(payload)
+            .ok()
+            .map(SessionEvent::TradeRequest),
+        packets::OPCODE_TRADE_UPDATE => packets::decode_trade_update(payload)
+            .ok()
+            .map(SessionEvent::Trade),
+        packets::OPCODE_TRADE_CLOSE => Some(SessionEvent::TradeClose),
         packets::OPCODE_QUEST_LIST => packets::decode_quest_list(payload)
             .ok()
             .map(SessionEvent::QuestList),
@@ -408,6 +421,37 @@ mod tests {
         )
         .unwrap();
         assert_eq!(list, SessionEvent::NpcList(npcs));
+
+        let view = packets::TradeView {
+            stage: 0,
+            partner: "bob".into(),
+            my_offers: vec![packets::TradeItemView {
+                item_id: 995,
+                amount: 10,
+                name: "Coins".into(),
+            }],
+            their_offers: Vec::new(),
+            my_accepted: false,
+            their_accepted: false,
+        };
+        let trade = decode_event(
+            packets::OPCODE_TRADE_UPDATE,
+            &packets::encode_trade_update(&view)[1..],
+        )
+        .unwrap();
+        assert_eq!(trade, SessionEvent::Trade(view));
+        assert_eq!(
+            decode_event(packets::OPCODE_TRADE_CLOSE, &[]).unwrap(),
+            SessionEvent::TradeClose
+        );
+        assert_eq!(
+            decode_event(
+                packets::OPCODE_TRADE_REQUEST_IN,
+                &packets::encode_trade_request_in("alice")[1..]
+            )
+            .unwrap(),
+            SessionEvent::TradeRequest("alice".into())
+        );
     }
 
     #[test]

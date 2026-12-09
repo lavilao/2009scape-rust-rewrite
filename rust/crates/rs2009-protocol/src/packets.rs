@@ -741,6 +741,167 @@ pub fn decode_shop_action(payload: &[u8]) -> Result<(u16, u16, u32, bool), &'sta
     Ok((npc_index, item, amount, buy))
 }
 
+// ---- player trade ------------------------------------------------------------
+
+/// Client → server: request a trade with another player. Payload `[name jagstr10]`.
+pub const OPCODE_TRADE_REQUEST: u8 = 94;
+/// Client → server: trade action. Payload `[action u8][index u8][amount u32]`.
+pub const OPCODE_TRADE_ACTION: u8 = 95;
+/// Server → client: incoming trade request. Payload `[from jagstr10]`.
+pub const OPCODE_TRADE_REQUEST_IN: u8 = 96;
+/// Server → client: full trade state.
+pub const OPCODE_TRADE_UPDATE: u8 = 97;
+/// Server → client: the trade ended (completed or cancelled).
+pub const OPCODE_TRADE_CLOSE: u8 = 98;
+
+/// Trade actions for [`OPCODE_TRADE_ACTION`].
+#[allow(dead_code)]
+pub mod trade_action {
+    /// Offer an inventory slot: `index` = slot, `amount` = units.
+    pub const OFFER: u8 = 0;
+    /// Remove one offer row: `index` = offer row.
+    pub const REMOVE: u8 = 1;
+    /// Accept on the first screen.
+    pub const ACCEPT: u8 = 2;
+    /// Confirm on the second screen.
+    pub const CONFIRM: u8 = 3;
+    /// Cancel the trade.
+    pub const DECLINE: u8 = 4;
+    /// Accept the pending request from the partner.
+    pub const ACCEPT_REQUEST: u8 = 5;
+    /// Decline the pending request.
+    pub const DECLINE_REQUEST: u8 = 6;
+}
+
+/// One item row in a trade offer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TradeItemView {
+    pub item_id: u16,
+    pub amount: u32,
+    pub name: String,
+}
+
+/// The trade screen state for one player.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TradeView {
+    /// 0 = offer screen, 1 = confirm screen.
+    pub stage: u8,
+    pub partner: String,
+    pub my_offers: Vec<TradeItemView>,
+    pub their_offers: Vec<TradeItemView>,
+    pub my_accepted: bool,
+    pub their_accepted: bool,
+}
+
+/// Builds a trade-request frame: `[opcode][name jagstr10]`.
+pub fn encode_trade_request(name: &str) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_TRADE_REQUEST);
+    w.write_jagstr10(name);
+    w.into_bytes()
+}
+
+/// Decodes a trade-request name.
+pub fn decode_trade_request(payload: &[u8]) -> Result<String, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    r.read_jagstr10().map_err(|_| "name")
+}
+
+/// Builds a trade-action frame: `[opcode][action u8][index u8][amount u32]`.
+pub fn encode_trade_action(action: u8, index: u8, amount: u32) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_TRADE_ACTION);
+    w.write_u8(action);
+    w.write_u8(index);
+    w.write_u32(amount);
+    w.into_bytes()
+}
+
+/// Decodes a trade action: `(action, index, amount)`.
+pub fn decode_trade_action(payload: &[u8]) -> Result<(u8, u8, u32), &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let action = r.read_u8().map_err(|_| "action")?;
+    let index = r.read_u8().map_err(|_| "index")?;
+    let amount = r.read_u32().map_err(|_| "amount")?;
+    Ok((action, index, amount))
+}
+
+/// Builds an incoming-request frame: `[opcode][from jagstr10]`.
+pub fn encode_trade_request_in(from: &str) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_TRADE_REQUEST_IN);
+    w.write_jagstr10(from);
+    w.into_bytes()
+}
+
+/// Decodes an incoming-request name.
+pub fn decode_trade_request_in(payload: &[u8]) -> Result<String, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    r.read_jagstr10().map_err(|_| "from")
+}
+
+fn write_trade_items(w: &mut super::buffer::PacketWriter, items: &[TradeItemView]) {
+    w.write_u8(items.len().min(255) as u8);
+    for item in items.iter().take(255) {
+        w.write_u16(item.item_id);
+        w.write_u32(item.amount);
+        w.write_jagstr10(&item.name);
+    }
+}
+
+/// Builds a trade-state frame:
+/// `[opcode][stage][partner jagstr][my items][their items][my accept][their accept]`.
+pub fn encode_trade_update(view: &TradeView) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_TRADE_UPDATE);
+    w.write_u8(view.stage);
+    w.write_jagstr10(&view.partner);
+    write_trade_items(&mut w, &view.my_offers);
+    write_trade_items(&mut w, &view.their_offers);
+    w.write_u8(u8::from(view.my_accepted));
+    w.write_u8(u8::from(view.their_accepted));
+    w.into_bytes()
+}
+
+fn read_trade_items(
+    r: &mut super::buffer::PacketReader<'_>,
+) -> Result<Vec<TradeItemView>, &'static str> {
+    let count = r.read_u8().map_err(|_| "count")? as usize;
+    let mut items = Vec::with_capacity(count.min(255));
+    for _ in 0..count {
+        items.push(TradeItemView {
+            item_id: r.read_u16().map_err(|_| "item_id")?,
+            amount: r.read_u32().map_err(|_| "amount")?,
+            name: r.read_jagstr10().map_err(|_| "name")?,
+        });
+    }
+    Ok(items)
+}
+
+/// Decodes a trade-state frame.
+pub fn decode_trade_update(payload: &[u8]) -> Result<TradeView, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    let stage = r.read_u8().map_err(|_| "stage")?;
+    let partner = r.read_jagstr10().map_err(|_| "partner")?;
+    let my_offers = read_trade_items(&mut r)?;
+    let their_offers = read_trade_items(&mut r)?;
+    let my_accepted = r.read_u8().map_err(|_| "my_accepted")? != 0;
+    let their_accepted = r.read_u8().map_err(|_| "their_accepted")? != 0;
+    Ok(TradeView {
+        stage,
+        partner,
+        my_offers,
+        their_offers,
+        my_accepted,
+        their_accepted,
+    })
+}
+
+/// Builds the trade-close frame: `[opcode]`.
+pub fn encode_trade_close() -> Vec<u8> {
+    vec![OPCODE_TRADE_CLOSE]
+}
+
 // ---- quests ------------------------------------------------------------------
 
 /// One quest row as seen on the wire.
@@ -923,6 +1084,44 @@ mod tests {
     fn attack_npc_round_trip() {
         let frame = encode_attack_npc(9);
         assert_eq!(decode_attack_npc(&frame[1..]).unwrap(), 9);
+    }
+
+    #[test]
+    fn trade_frames_round_trip() {
+        let request = encode_trade_request("alice");
+        assert_eq!(request[0], OPCODE_TRADE_REQUEST);
+        assert_eq!(decode_trade_request(&request[1..]).unwrap(), "alice");
+
+        let action = encode_trade_action(trade_action::OFFER, 3, 250);
+        assert_eq!(action[0], OPCODE_TRADE_ACTION);
+        assert_eq!(
+            decode_trade_action(&action[1..]).unwrap(),
+            (trade_action::OFFER, 3, 250)
+        );
+
+        let incoming = encode_trade_request_in("bob");
+        assert_eq!(decode_trade_request_in(&incoming[1..]).unwrap(), "bob");
+
+        let view = TradeView {
+            stage: 1,
+            partner: "bob".into(),
+            my_offers: vec![TradeItemView {
+                item_id: 995,
+                amount: 100,
+                name: "Coins".into(),
+            }],
+            their_offers: vec![TradeItemView {
+                item_id: 1277,
+                amount: 1,
+                name: "Bronze sword".into(),
+            }],
+            my_accepted: true,
+            their_accepted: false,
+        };
+        let frame = encode_trade_update(&view);
+        assert_eq!(frame[0], OPCODE_TRADE_UPDATE);
+        assert_eq!(decode_trade_update(&frame[1..]).unwrap(), view);
+        assert_eq!(encode_trade_close(), vec![OPCODE_TRADE_CLOSE]);
     }
 
     #[test]

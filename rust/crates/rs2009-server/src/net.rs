@@ -502,6 +502,24 @@ async fn session_loop(
                 }
                 Err(err) => warn!(username, err, "bad object action payload"),
             },
+            packets::OPCODE_TRADE_REQUEST => match packets::decode_trade_request(&payload) {
+                Ok(target) => {
+                    let mut w = world.write().await;
+                    if !w.request_trade(username, &target) {
+                        tracing::debug!(username, %target, "trade request refused");
+                    }
+                }
+                Err(err) => warn!(username, err, "bad trade request payload"),
+            },
+            packets::OPCODE_TRADE_ACTION => match packets::decode_trade_action(&payload) {
+                Ok((action, index, amount)) => {
+                    let mut w = world.write().await;
+                    if !w.trade_action(username, action, index, amount) {
+                        tracing::debug!(username, action, index, "trade action refused");
+                    }
+                }
+                Err(err) => warn!(username, err, "bad trade action payload"),
+            },
             _ => {
                 tracing::debug!(opcode, size, "unhandled opcode");
             }
