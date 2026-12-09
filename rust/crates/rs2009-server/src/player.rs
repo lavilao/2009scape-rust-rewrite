@@ -66,6 +66,8 @@ pub struct Player {
     /// Selected combat spell: 0 Wind, 1 Water, 2 Earth, 3 Fire strike;
     /// 255 = none (melee).
     pub spell: u8,
+    /// Log chosen with a knife, waiting for the fletching option (#65).
+    pub pending_fletch: Option<u16>,
 }
 
 impl Player {
@@ -109,6 +111,7 @@ impl Player {
             prayer_points: xp[skill_id::PRAYER].max(0) as u8, // level-derived; refined below
             active_prayers: 0,
             spell: 255,
+            pending_fletch: None,
         };
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
