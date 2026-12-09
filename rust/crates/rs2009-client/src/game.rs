@@ -9,8 +9,8 @@ use crate::render::{pack, Font, Screen, BLACK, CYAN, DARK, GOLD, GRAY, GREEN, RE
 use crate::skills::{SkillState, SKILLS};
 use crate::world::{Camera, WorldMap};
 use rs2009_protocol::packets::{
-    bank_action, item_action, DialogueView, GroundItemView, InvItemView, NpcView, ObjectView,
-    QuestView, ShopEntryView,
+    bank_action, item_action, trade_action, DialogueView, GroundItemView, InvItemView, NpcView,
+    ObjectView, QuestView, ShopEntryView, TradeView,
 };
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
@@ -49,6 +49,12 @@ pub enum Command {
         item: u16,
         amount: u32,
         buy: bool,
+    },
+    TradeRequest(String),
+    TradeAction {
+        action: u8,
+        index: u8,
+        amount: u32,
     },
     /// Client-side: play a jukebox track (never sent to the server).
     PlayMusic(u16),
@@ -99,6 +105,9 @@ pub enum SessionEvent {
         npc_index: u16,
         entries: Vec<ShopEntryView>,
     },
+    TradeRequest(String),
+    Trade(TradeView),
+    TradeClose,
     QuestList(Vec<QuestView>),
     ObjectList(Vec<ObjectView>),
     ObjectUpdate(ObjectView),
@@ -763,6 +772,10 @@ pub struct GameState {
     pub dialogue: Option<DialogueView>,
     /// The open shop: (npc_index, entries).
     pub shop: Option<(u16, Vec<ShopEntryView>)>,
+    /// The incoming trade request (requester name).
+    pub trade_request: Option<String>,
+    /// The open trade screen.
+    pub trade: Option<TradeView>,
     /// Quest journal rows.
     pub quests: Vec<QuestView>,
     /// Whether the inventory panel is visible (I toggles).
@@ -820,6 +833,8 @@ impl GameState {
             bank: Vec::new(),
             dialogue: None,
             shop: None,
+            trade_request: None,
+            trade: None,
             quests: Vec::new(),
             inv_open: true,
             bank_open: false,
@@ -906,6 +921,18 @@ impl GameState {
             SessionEvent::Shop { npc_index, entries } => {
                 self.shop = Some((npc_index, entries));
                 self.dialogue = None; // the shop replaces the conversation
+            }
+            SessionEvent::TradeRequest(from) => {
+                self.trade_request = Some(from);
+            }
+            SessionEvent::Trade(view) => {
+                self.trade_request = None;
+                self.trade = Some(view);
+                self.shop = None;
+                self.dialogue = None;
+            }
+            SessionEvent::TradeClose => {
+                self.trade = None;
             }
             SessionEvent::QuestList(quests) => {
                 self.quests = quests;
@@ -1177,6 +1204,21 @@ impl GameState {
         sy: f32,
         right_click: bool,
     ) -> Option<Command> {
+        // 0) trade screens are modal: request prompt first, then the trade
+        if self.trade_request.is_some() {
+            return self.click_trade_request(screen_w, sx, sy);
+        }
+        if self.trade.is_some() {
+            if let Some(cmd) = self.click_trade(screen_w, sx, sy) {
+                return Some(cmd);
+            }
+            // The pack stays clickable while trading; other world clicks do not.
+            let (px, py, pw, ph) = Self::panel_rect(screen_w as i32);
+            let (ix, iy) = (sx as i32, sy as i32);
+            if !(px..px + pw).contains(&ix) || !(py..py + ph).contains(&iy) {
+                return None;
+            }
+        }
         // 1) the dialogue box takes precedence (bottom centre)
         if self.dialogue.is_some() {
             return self.click_dialogue(screen_w, screen_h, sy, right_click);
@@ -1256,6 +1298,14 @@ impl GameState {
         let Some(item) = self.inventory.iter().find(|i| i.slot == slot as u8) else {
             return None;
         };
+        // trade open: clicks offer the whole stack
+        if self.trade.is_some() {
+            return Some(Command::TradeAction {
+                action: trade_action::OFFER,
+                index: item.slot,
+                amount: item.amount,
+            });
+        }
         // bank open: clicks deposit instead of equipping
         if self.bank_open {
             return Some(Command::BankAction {
@@ -1285,7 +1335,7 @@ impl GameState {
                 target: label.clone(),
                 action: MenuAction::InvItem(item.slot, item_action_for(item.item_id)),
             }];
-            if !self.bank_open && self.shop.is_none() {
+            if !self.bank_open && self.shop.is_none() && self.trade.is_none() {
                 entries.push(MenuEntry {
                     action_label: "Drop",
                     target: label.clone(),
@@ -1656,6 +1706,91 @@ impl GameState {
         } else {
             None
         }
+    }
+
+    /// The trade screen rectangle (centre of the window).
+    pub fn trade_rect(screen_w: i32) -> (i32, i32, i32, i32) {
+        let (w, h) = (520, 340);
+        // keep the trade screen left of the pack panel so both are clickable
+        ((screen_w - w - 270).max(4), 84, w, h)
+    }
+
+    /// The incoming-request prompt rectangle.
+    pub fn trade_request_rect(screen_w: i32) -> (i32, i32, i32, i32) {
+        let (w, h) = (380, 150);
+        ((screen_w - w) / 2, 200, w, h)
+    }
+
+    fn trade_buttons(x: i32, y: i32, h: i32) -> ((i32, i32), (i32, i32)) {
+        ((x + 300, y + h - 36), (x + 412, y + h - 36))
+    }
+
+    fn click_trade_request(&mut self, screen_w: f32, sx: f32, sy: f32) -> Option<Command> {
+        let (x, y, w, h) = Self::trade_request_rect(screen_w as i32);
+        let (sx, sy) = (sx as i32, sy as i32);
+        if !(x..x + w).contains(&sx) || !(y..y + h).contains(&sy) {
+            return None;
+        }
+        let (accept, decline) = (x + 40, x + 220);
+        if (accept..accept + 120).contains(&sx) && (y + 95..y + 123).contains(&sy) {
+            self.trade_request = None;
+            return Some(Command::TradeAction {
+                action: trade_action::ACCEPT_REQUEST,
+                index: 0,
+                amount: 0,
+            });
+        }
+        if (decline..decline + 120).contains(&sx) && (y + 95..y + 123).contains(&sy) {
+            self.trade_request = None;
+            return Some(Command::TradeAction {
+                action: trade_action::DECLINE_REQUEST,
+                index: 0,
+                amount: 0,
+            });
+        }
+        None
+    }
+
+    fn click_trade(&mut self, screen_w: f32, sx: f32, sy: f32) -> Option<Command> {
+        let (x, y, w, h) = Self::trade_rect(screen_w as i32);
+        let (sx, sy) = (sx as i32, sy as i32);
+        if !(x..x + w).contains(&sx) || !(y..y + h).contains(&sy) {
+            return None;
+        }
+        let Some(view) = self.trade.clone() else {
+            return None;
+        };
+        let ((accept_x, button_y), (decline_x, _)) = Self::trade_buttons(x, y, h);
+        if (accept_x..accept_x + 100).contains(&sx) && (button_y..button_y + 26).contains(&sy) {
+            let action = if view.stage == 1 {
+                trade_action::CONFIRM
+            } else {
+                trade_action::ACCEPT
+            };
+            return Some(Command::TradeAction {
+                action,
+                index: 0,
+                amount: 0,
+            });
+        }
+        if (decline_x..decline_x + 100).contains(&sx) && (button_y..button_y + 26).contains(&sy) {
+            self.trade = None;
+            return Some(Command::TradeAction {
+                action: trade_action::DECLINE,
+                index: 0,
+                amount: 0,
+            });
+        }
+        // clicking a row in your own offer returns it to the pack
+        let row = ((sy - y - 64) / 20) as usize;
+        if sy >= y + 64 && sx < x + 250 && row < view.my_offers.len() {
+            return Some(Command::TradeAction {
+                action: trade_action::REMOVE,
+                index: row as u8,
+                amount: 0,
+            });
+        }
+        None
     }
 
     /// Click routing for the shop panel: rows buy 1 (shift-click 10).
@@ -2735,6 +2870,99 @@ impl GameState {
                 font.draw(screen, x + 10, ry, 13, out.0, false, &out.1);
                 ry += 22;
             }
+        }
+        // incoming trade request prompt
+        if let Some(from) = &self.trade_request {
+            let (x, y, pw, ph) = Self::trade_request_rect(w);
+            screen.blend_rect(x, y, pw, ph, BLACK, 235);
+            screen.rect_outline(x, y, pw, ph, GOLD);
+            font.draw(screen, x + 10, y + 8, 14, GOLD, true, "Trade Request");
+            font.draw(
+                screen,
+                x + 10,
+                y + 36,
+                13,
+                WHITE,
+                false,
+                &format!("{from} wishes to trade with you."),
+            );
+            screen.fill_rect(x + 40, y + 95, 120, 28, 0x1F_6B_2F);
+            screen.rect_outline(x + 40, y + 95, 120, 28, GREEN);
+            font.draw(screen, x + 78, y + 100, 13, WHITE, true, "Accept");
+            screen.fill_rect(x + 220, y + 95, 120, 28, 0x6B_1F_1F);
+            screen.rect_outline(x + 220, y + 95, 120, 28, RED);
+            font.draw(screen, x + 255, y + 100, 13, WHITE, true, "Decline");
+        }
+        // trade screen
+        if let Some(view) = self.trade.clone() {
+            let (x, y, pw, ph) = Self::trade_rect(w);
+            screen.blend_rect(x, y, pw, ph, BLACK, 235);
+            screen.rect_outline(x, y, pw, ph, GOLD);
+            font.draw(
+                screen,
+                x + 10,
+                y + 8,
+                14,
+                GOLD,
+                true,
+                &format!("Trading with {}", view.partner),
+            );
+            let stage_text = if view.stage == 1 {
+                "Confirm your offer. Any change returns both players to the offer screen."
+            } else {
+                "Click a pack item to offer it. Click your offer to take it back."
+            };
+            font.draw(screen, x + 10, y + 30, 11, GRAY, false, stage_text);
+            font.draw(screen, x + 12, y + 48, 12, CYAN, true, "Your offer");
+            font.draw(screen, x + 272, y + 48, 12, CYAN, true, "Their offer");
+            for (column, items) in [(x + 12, &view.my_offers), (x + 272, &view.their_offers)] {
+                let mut ry = y + 64;
+                for (i, item) in items.iter().take(9).enumerate() {
+                    let label = if item.amount > 1 {
+                        format!("{}. {} x{}", i + 1, first_word(&item.name), item.amount)
+                    } else {
+                        format!("{}. {}", i + 1, first_word(&item.name))
+                    };
+                    font.draw(screen, column, ry, 12, WHITE, false, &label);
+                    ry += 20;
+                }
+            }
+            let my_state = if view.my_accepted {
+                "You accepted"
+            } else {
+                "Waiting for you"
+            };
+            let their_state = if view.their_accepted {
+                "They accepted"
+            } else {
+                "Waiting for them"
+            };
+            font.draw(screen, x + 12, y + ph - 58, 11, GRAY, false, my_state);
+            font.draw(screen, x + 272, y + ph - 58, 11, GRAY, false, their_state);
+            let ((accept_x, button_y), (decline_x, _)) = Self::trade_buttons(x, y, ph);
+            screen.fill_rect(accept_x, button_y, 100, 26, 0x1F_6B_2F);
+            screen.rect_outline(accept_x, button_y, 100, 26, GREEN);
+            let accept_label = if view.stage == 1 { "Confirm" } else { "Accept" };
+            font.draw(
+                screen,
+                accept_x + 26,
+                button_y + 5,
+                12,
+                WHITE,
+                true,
+                accept_label,
+            );
+            screen.fill_rect(decline_x, button_y, 100, 26, 0x6B_1F_1F);
+            screen.rect_outline(decline_x, button_y, 100, 26, RED);
+            font.draw(
+                screen,
+                decline_x + 24,
+                button_y + 5,
+                12,
+                WHITE,
+                true,
+                "Decline",
+            );
         }
         // bank panel — the real interface 762 frame behind the rows (#57)
         if self.bank_open {
