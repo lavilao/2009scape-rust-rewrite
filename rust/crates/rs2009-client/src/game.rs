@@ -250,15 +250,158 @@ pub fn item_name(id: u16) -> &'static str {
     }
 }
 
-/// Interactive object id → label (client-side mirror of the server table).
+/// Real NPC examine texts (issue #92) — verbatim from the upstream
+/// `npc_configs.json` dump for every id `npc_name` covers.
+pub fn npc_examine(npc_id: u16) -> &'static str {
+    match npc_id {
+        0 => "Servant of the Duke of Lumbridge.",
+        1..=6 => "One of 2009Scape's many citizens.",
+        7 => "He grows the crops in this area.",
+        9 => "He tries to keep order around here.",
+        42 => "Freshly sheared.",
+        43 => "White and fluffy.",
+        47 => "A popular dwarven delicacy.",
+        100..=102 => "An ugly green creature.",
+        278 => "Lumbridge Castle's head cook.",
+        285 => "She doesn't look too happy.",
+        288 => "Yep. Definitely a chicken.",
+        307 => "An old motherly witch with a curious smile and a hooked nose.",
+        375 => "A pirate.",
+        606 => "Indentured servant of a Knight.",
+        611 => "The Black Knights' resident witch.",
+        646 => "Curator of the museum.",
+        741 => "Duke Horacio of Lumbridge.",
+        742 => "Roar! A dragon!",
+        745 => "A badly-behaved goblin.",
+        753 => "He looks totally insane!",
+        756 => "A retired vampyre hunter.",
+        757 => "Stop looking and run!",
+        7969 => "He looks like a professional explorer.",
+        882 => "An old gypsy lady.",
+        884 => "The head of the palace guard.",
+        916 => "A crafter at the pinnacle of his art.",
+        917 => "I wonder who he's guarding?",
+        923 => "The emir's chief advisor and physician.",
+        6739 => "It looks right at home here.",
+        3391 | 3392 => "An ugly green creature.",
+        _ => "",
+    }
+}
+
+/// Real item examine texts (issue #92) — verbatim from the upstream
+/// `item_configs.json` dump (curated where the dump has multi-part text).
+pub fn item_examine(id: u16) -> &'static str {
+    match id {
+        271 => "It looks like part of a machine",
+        276 => "It's slightly charred.",
+        277 => "It's pretty full.",
+        286 | 287 | 288 => "Armour designed to fit goblins.",
+        290 => "This contains some vital research results.",
+        291 => "Aubury's research notes.",
+        300 => "A bit of rat.",
+        301 => "Useful for catching lobsters.",
+        303 => "Useful for catching small fish.",
+        317 => "I should try cooking this.",
+        436 | 438 => "This needs refining.",
+        554..=557 => "One of the 4 basic elemental Runes.",
+        558 => "Used for basic missile spells.",
+        559 => "Used for Curse spells",
+        590 => "Useful for lighting a fire.",
+        668 => "Definitely blue.",
+        763 | 765 => "Half of the Shield of Arrav.",
+        841 => "A shortbow made of wood.",
+        882 => "Arrows with bronze heads.",
+        950 => "It's a sheet of silk.",
+        954 => "A coil of rope.",
+        960 => "A plank of wood!",
+        995 => "Lovely money!",
+        1171 => "A solid wooden shield.",
+        1205 => "Short but pointy.",
+        1265 => "Used for mining.",
+        1277 => "A razor sharp sword.",
+        1351 => "A woodcutter's hatchet.",
+        1436 => "A small rock with magical properties.",
+        1438 => "A mysterious power emanates from the talisman...",
+        1470 => "A small round red bead.",
+        1472 => "A small round yellow bead.",
+        1474 => "A small round black bead.",
+        1476 => "A small round white bead.",
+        1511 => "A number of wooden logs.",
+        1521 => "Logs cut from an Oak Tree.",
+        1540 => "This provides partial protection from dragon-breath attacks.",
+        1763 => "A little bottle of red dye.",
+        1765 => "A little bottle of yellow dye.",
+        1767 => "A little bottle of blue dye",
+        1769 => "A little bottle of orange dye.",
+        1957 => "A strong smelling onion.",
+        1965 => "Yuck, I don't like cabbage.",
+        2132 => "I need to cook this first.",
+        2146 => "Oh dear, it's totally burnt!",
+        2357 => "It's a bar of gold.",
+        4447 => "I wonder what happens if I rub it.",
+        _ => "",
+    }
+}
+
+/// The real left-click verb for a world object id (issue #92).
+pub fn object_verb(obj_id: u16) -> &'static str {
+    match obj_id {
+        1276 | 1278 => "Chop down", // Tree, Oak
+        2090 | 2094 | 2093 | 2106 | 2110 | 2491 => "Mine",
+        316 => "Net",                  // fishing spot
+        313 => "Pick-from",            // wheat
+        2452..=2457 => "Enter",        // mysterious ruins
+        2465..=2470 | 2492 => "Enter", // exit / essence portals
+        2478..=2483 => "Craft-rune",   // the altars
+        11009 => "Smelt",              // furnace
+        2782 => "Smith",               // anvil
+        9682 => "Cook",                // range
+        2644 => "Spin",                // spinning wheel
+        2716 => "Operate",             // mill hopper
+        _ => "Use",
+    }
+}
+
+/// The display name of a seeded world object (issue #92).
 pub fn object_name(obj_id: u16) -> &'static str {
     match obj_id {
         1276 => "Tree",
         1278 => "Oak",
+        2090 | 2094 | 2093 | 2106 | 2110 => "Rocks",
+        2491 => "Rune essence",
         316 => "Fishing spot",
-        2090 => "Copper rock",
-        2094 => "Tin rock",
+        313 => "Wheat",
+        2452..=2457 => "Mysterious ruins",
+        2465..=2470 | 2492 => "Portal",
+        2478..=2483 => "Altar",
+        11009 => "Furnace",
+        2782 => "Anvil",
+        9682 => "Cooking range",
+        2644 => "Spinning wheel",
+        2716 => "Hopper",
         _ => "Object",
+    }
+}
+
+/// The real object examine text (issue #92) — from the upstream
+/// `object_configs.json` examine dump.
+pub fn object_examine(obj_id: u16) -> &'static str {
+    match obj_id {
+        1276 => "One of the most common trees in RuneScape.",
+        1278 => "A commonly found tree.",
+        2090 | 2094 | 2093 | 2106 | 2110 => "A rocky outcrop.",
+        2491 => "A chunk of rune essence.",
+        316 => "These fish look tasty.",
+        313 => "A field of wheat.",
+        2452..=2457 => "There's something behind these roots.",
+        2465..=2470 | 2492 => "A portal from this mystical place.",
+        2478..=2483 => "A mysterious altar.",
+        11009 => "A hot furnace.",
+        2782 => "An anvil.",
+        9682 => "Ideal for cooking.",
+        2644 => "Used for spinning thread.",
+        2716 => "A machine for processing wheat.",
+        _ => "An interesting object.",
     }
 }
 
@@ -373,6 +516,26 @@ pub fn item_action_for(item_id: u16) -> u8 {
         // talismans (Runecrafting #59): locate the altar ruins
         1438 | 1448 | 1444 | 1440 | 1442 | 1446 => item_action::LOCATE,
         _ => item_action::EQUIP,
+    }
+}
+
+/// The menu label of an inventory item's primary action (issue #92) —
+/// the real 2009 option names.
+pub fn item_action_label(item_id: u16) -> &'static str {
+    match item_action_for(item_id) {
+        item_action::EAT => "Eat",
+        item_action::BURY => "Bury",
+        item_action::LIGHT => "Light",
+        item_action::COOK => "Cook",
+        item_action::DYE => "Use",
+        item_action::RUB => "Rub",
+        item_action::LOCATE => "Locate",
+        item_action::SMELT => "Smelt",
+        item_action::SMITH => "Smith",
+        item_action::DROP => "Drop",
+        item_action::UNEQUIP => "Remove",
+        item_action::EQUIP => "Wear",
+        _ => "Use",
     }
 }
 
@@ -501,7 +664,22 @@ pub enum MenuAction {
     Pickup(u16, u16, u16),
     Examine(String),
     Tab(&'static str),
+    /// Interact with the world object on that tile (same path as a
+    /// left-click on it).
+    Object(u16, u16),
+    /// An inventory item action by slot.
+    InvItem(u8, u8),
     Cancel,
+}
+
+/// The interactive thing under the cursor (issue #92).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HoverKind {
+    Default,
+    Attack,
+    Talk,
+    Pickup,
+    Object,
 }
 
 /// One "Action Target" line of the menu.
@@ -1042,14 +1220,64 @@ impl GameState {
                 buy: false,
             });
         }
+        // right-click: the item's real option menu (issue #92)
+        if right_click {
+            let label = item_name(item.item_id).to_string();
+            let mut entries = vec![MenuEntry {
+                action_label: item_action_label(item.item_id),
+                target: label.clone(),
+                action: MenuAction::InvItem(item.slot, item_action_for(item.item_id)),
+            }];
+            if !self.bank_open && self.shop.is_none() {
+                entries.push(MenuEntry {
+                    action_label: "Drop",
+                    target: label.clone(),
+                    action: MenuAction::InvItem(item.slot, item_action::DROP),
+                });
+            }
+            let examine = item_examine(item.item_id);
+            let text = if examine.is_empty() {
+                format!("A {}.", label)
+            } else {
+                examine.to_string()
+            };
+            entries.push(MenuEntry {
+                action_label: "Examine",
+                target: label,
+                action: MenuAction::Examine(text),
+            });
+            self.menu = Some(ContextMenu {
+                x: sx,
+                y: sy,
+                entries,
+            });
+            return None; // the menu handles the rest
+        }
         Some(Command::ItemAction {
             slot: item.slot,
-            action: if right_click {
-                item_action::DROP
-            } else {
-                item_action_for(item.item_id)
-            },
+            action: item_action_for(item.item_id),
         })
+    }
+
+    /// What interactive thing sits under the cursor (issue #92) —
+    /// drives the cursor icon change (attack crosshair, talk pointer...).
+    pub fn hover_kind(&mut self, screen_w: f32, screen_h: f32, sx: f32, sy: f32) -> HoverKind {
+        if let Some(index) = self.npc_at(screen_w, screen_h, sx, sy) {
+            if let Some(view) = self.npcs.get(&index) {
+                return if view.talkable != 0 {
+                    HoverKind::Talk
+                } else {
+                    HoverKind::Attack
+                };
+            }
+        }
+        if self.ground_item_at(screen_w, screen_h, sx, sy).is_some() {
+            return HoverKind::Pickup;
+        }
+        if self.object_at(screen_w, screen_h, sx, sy).is_some() {
+            return HoverKind::Object;
+        }
+        HoverKind::Default
     }
 
     /// Builds the right-click menu for what's under the cursor (issue #57):
@@ -1073,19 +1301,51 @@ impl GameState {
                     target: name.clone(),
                     action: MenuAction::Attack(index),
                 });
+                let examine = npc_examine(view.npc_id);
+                let text = if examine.is_empty() {
+                    format!("A {}.", name)
+                } else {
+                    examine.to_string()
+                };
                 entries.push(MenuEntry {
                     action_label: "Examine",
                     target: name.clone(),
-                    action: MenuAction::Examine(format!("A {}.", name)),
+                    action: MenuAction::Examine(text),
                 });
             }
         }
         // a ground item
         if let Some(item) = self.ground_item_at(screen_w, screen_h, sx, sy) {
+            let label = item_name(item.item_id).to_string();
             entries.push(MenuEntry {
                 action_label: "Take",
-                target: item_name(item.item_id).to_string(),
+                target: label.clone(),
                 action: MenuAction::Pickup(item.x, item.y, item.item_id),
+            });
+            let examine = item_examine(item.item_id);
+            let text = if examine.is_empty() {
+                format!("A {}.", label)
+            } else {
+                examine.to_string()
+            };
+            entries.push(MenuEntry {
+                action_label: "Examine",
+                target: label,
+                action: MenuAction::Examine(text),
+            });
+        }
+        // a world object (issue #92): its real verb + examine text
+        if let Some(obj) = self.object_at(screen_w, screen_h, sx, sy) {
+            let name = object_name(obj.obj_id).to_string();
+            entries.push(MenuEntry {
+                action_label: object_verb(obj.obj_id),
+                target: name.clone(),
+                action: MenuAction::Object(obj.x, obj.y),
+            });
+            entries.push(MenuEntry {
+                action_label: "Examine",
+                target: name,
+                action: MenuAction::Examine(object_examine(obj.obj_id).to_string()),
             });
         }
         // a tile (always offered, like the Java client)
@@ -1146,6 +1406,11 @@ impl GameState {
                 self.toggle_tab(name);
                 None
             }
+            MenuAction::Object(x, y) => {
+                self.click_marker = None;
+                Some(Command::ObjectAction { x, y })
+            }
+            MenuAction::InvItem(slot, action) => Some(Command::ItemAction { slot, action }),
             MenuAction::Cancel => None,
         }
     }
@@ -2551,9 +2816,18 @@ mod tests {
                 action: item_action::EQUIP
             })
         );
-        // right click the same cell: drop
+        // right click the same cell: the item menu opens (#92), and
+        // picking its Drop entry fires the drop action
+        assert!(s.click_panel(w, 480.0, sx, sy, true).is_none());
+        let menu = s.menu.as_ref().expect("right-click opens the item menu");
+        let drop_row = menu
+            .entries
+            .iter()
+            .position(|e| e.action_label == "Drop")
+            .expect("drop offered");
+        let cmd = s.menu_pick(sx, sy + 28.0 + drop_row as f32 * 18.0 + 2.0);
         assert_eq!(
-            s.click_panel(w, 480.0, sx, sy, true),
+            cmd,
             Some(Command::ItemAction {
                 slot: 0,
                 action: item_action::DROP
@@ -2691,6 +2965,175 @@ mod tests {
         let cmd = s.menu_pick(10.0, 10.0);
         assert!(cmd.is_none());
         assert!(s.menu.is_none());
+    }
+
+    #[test]
+    fn examine_texts_are_the_real_dump_lines() {
+        // verbatim from the upstream npc_configs.json / item_configs.json
+        assert_eq!(npc_examine(0), "Servant of the Duke of Lumbridge.");
+        assert_eq!(npc_examine(278), "Lumbridge Castle's head cook.");
+        assert_eq!(npc_examine(742), "Roar! A dragon!");
+        assert_eq!(item_examine(995), "Lovely money!");
+        assert_eq!(item_examine(1351), "A woodcutter's hatchet.");
+        assert_eq!(
+            item_examine(1438),
+            "A mysterious power emanates from the talisman..."
+        );
+        // unknown ids fall back to empty (the caller prints "A {name}.")
+        assert_eq!(npc_examine(60000), "");
+        assert_eq!(item_examine(60000), "");
+        assert_eq!(
+            object_examine(1276),
+            "One of the most common trees in RuneScape."
+        );
+        assert_eq!(
+            object_examine(2452),
+            "There's something behind these roots."
+        );
+    }
+
+    #[test]
+    fn object_menu_uses_the_real_verb() {
+        let mut s = state();
+        s.objects.push(ObjectView {
+            x: 3223,
+            y: 3217,
+            plane: 0,
+            obj_id: 1276, // the tutorial tree
+            depleted: 0,
+        });
+        let (ox, oy) = s.camera.world_to_screen(640.0, 480.0, 3223, 3217);
+        s.build_menu(640.0, 480.0, ox, oy);
+        let menu = s.menu.as_ref().expect("menu built");
+        let chop = menu
+            .entries
+            .iter()
+            .find(|e| e.action_label == "Chop down")
+            .expect("the real tree verb");
+        assert_eq!(chop.target, "Tree");
+        // picking it sends the object action for the tile
+        let row = menu
+            .entries
+            .iter()
+            .position(|e| e.action_label == "Chop down")
+            .unwrap();
+        let cmd = s.menu_pick(ox, oy + 28.0 + row as f32 * 18.0 + 2.0);
+        assert_eq!(cmd, Some(Command::ObjectAction { x: 3223, y: 3217 }));
+        // the examine entry prints the real text
+        s.build_menu(640.0, 480.0, ox, oy);
+        let menu = s.menu.as_ref().unwrap();
+        let ex = menu
+            .entries
+            .iter()
+            .find(|e| e.action_label == "Examine")
+            .expect("examine offered for objects");
+        match &ex.action {
+            MenuAction::Examine(text) => {
+                assert_eq!(text, "One of the most common trees in RuneScape.")
+            }
+            other => panic!("not an examine: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn inventory_right_click_opens_the_item_menu() {
+        let mut s = state();
+        s.inv_open = true;
+        s.inventory.push(InvItemView {
+            slot: 0,
+            item_id: 1351, // bronze axe: Wear, Drop, Examine
+            amount: 1,
+            name: "Bronze axe".into(),
+        });
+        let (px, py, _pw, _ph) = GameState::panel_rect(1024);
+        let cell = 44;
+        let grid_y = py + 26 + cell + 26;
+        let sx = (px + 4) as f32;
+        let sy = (grid_y + 2) as f32;
+        let cmd = s.click_panel(1024.0, 768.0, sx, sy, true);
+        assert!(cmd.is_none(), "the right-click is handled by the menu");
+        let menu = s.menu.as_ref().expect("item menu open");
+        assert_eq!(menu.entries[0].action_label, "Wear", "primary option");
+        assert!(menu.entries.iter().any(|e| e.action_label == "Drop"));
+        let ex = menu
+            .entries
+            .iter()
+            .find(|e| e.action_label == "Examine")
+            .unwrap();
+        match &ex.action {
+            MenuAction::Examine(text) => assert_eq!(text, "A woodcutter's hatchet."),
+            other => panic!("not an examine: {other:?}"),
+        }
+        // picking Drop fires the drop item action
+        let drop_row = menu
+            .entries
+            .iter()
+            .position(|e| e.action_label == "Drop")
+            .unwrap();
+        let cmd = s
+            .menu_pick(sx, sy + 28.0 + drop_row as f32 * 18.0 + 2.0)
+            .expect("drop command");
+        assert_eq!(
+            cmd,
+            Command::ItemAction {
+                slot: 0,
+                action: item_action::DROP
+            }
+        );
+    }
+
+    #[test]
+    fn talisman_menu_locates_and_the_examine_is_real() {
+        let mut s = state();
+        s.inv_open = true;
+        s.inventory.push(InvItemView {
+            slot: 1,
+            item_id: 1438, // air talisman
+            amount: 1,
+            name: "Air talisman".into(),
+        });
+        let (px, py, _pw, _ph) = GameState::panel_rect(1024);
+        let cell = 44;
+        let grid_y = py + 26 + cell + 26;
+        let sx = (px + 4 + cell) as f32; // slot 1: second column
+        let sy = (grid_y + 2) as f32;
+        let cmd = s.click_panel(1024.0, 768.0, sx, sy, true);
+        assert!(cmd.is_none());
+        let menu = s.menu.as_ref().expect("menu");
+        assert_eq!(menu.entries[0].action_label, "Locate", "talisman verb");
+        assert_eq!(item_action_label(1438), "Locate");
+    }
+
+    #[test]
+    fn hover_kinds_map_the_cursor_targets() {
+        let mut s = state();
+        // empty world: default
+        assert_eq!(s.hover_kind(640.0, 480.0, 320.0, 240.0), HoverKind::Default);
+        // a talkable NPC under the cursor
+        s.npcs.insert(
+            4,
+            NpcView {
+                index: 4,
+                npc_id: 278,
+                x: 3222,
+                y: 3218,
+                plane: 0,
+                hp_pct: 100,
+                talkable: 1,
+            },
+        );
+        let (nx, ny) = s.camera.world_to_screen(640.0, 480.0, 3222, 3218);
+        assert_eq!(s.hover_kind(640.0, 480.0, nx, ny), HoverKind::Talk);
+        // an object under the cursor
+        s.objects.push(ObjectView {
+            x: 3225,
+            y: 3217,
+            plane: 0,
+            obj_id: 1276,
+            depleted: 0,
+        });
+        let (ox, oy) = s.camera.world_to_screen(640.0, 480.0, 3225, 3217);
+        assert_eq!(s.hover_kind(640.0, 480.0, ox, oy), HoverKind::Object);
     }
 
     #[test]

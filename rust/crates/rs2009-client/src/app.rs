@@ -15,7 +15,7 @@ use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
 use winit::event_loop::ActiveEventLoop;
 use winit::keyboard::{KeyCode, PhysicalKey};
-use winit::window::{Window, WindowId};
+use winit::window::{CursorIcon, Window, WindowId};
 
 /// Which screen the client shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -714,6 +714,21 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = (position.x as f32, position.y as f32);
+                // the cursor follows the hover target (issue #92):
+                // crosshair over an attackable NPC, hand over talk/pickup
+                if self.state == ClientState::Playing {
+                    if let (Some(game), Some(window)) = (&mut self.game, &self.window) {
+                        let (w, h) = (self.screen.width as f32, self.screen.height as f32);
+                        let icon = match game.hover_kind(w, h, self.mouse.0, self.mouse.1) {
+                            crate::game::HoverKind::Attack => CursorIcon::Crosshair,
+                            crate::game::HoverKind::Talk => CursorIcon::Pointer,
+                            crate::game::HoverKind::Pickup => CursorIcon::Grab,
+                            crate::game::HoverKind::Object => CursorIcon::Pointer,
+                            crate::game::HoverKind::Default => CursorIcon::Default,
+                        };
+                        window.set_cursor_icon(icon);
+                    }
+                }
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(game) = &mut self.game {
@@ -801,9 +816,13 @@ impl ApplicationHandler for App {
                             None => None,
                         };
                         // right-click with no action: open the Java-style
-                        // context menu at the cursor (#57)
-                        if cmd.is_none() && right {
+                        // context menu at the cursor (#57) — unless the
+                        // panel already opened an item menu (#92)
+                        if cmd.is_none() && right && game.menu.is_none() {
                             game.build_menu(w, h, self.mouse.0, self.mouse.1);
+                            return;
+                        }
+                        if cmd.is_none() && right {
                             return;
                         }
                         if let Some(cmd) = cmd {
