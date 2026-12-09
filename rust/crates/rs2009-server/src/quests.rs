@@ -89,11 +89,7 @@ pub struct QuestDef {
 /// (QP gates: Black Knights' Fortress 12, Dragon Slayer 33 — the
 /// Champions' Guild; skill gates: 10 Mining for The Knight's Sword,
 /// the blurite mining level).
-pub fn requirement_failure(
-    def: &QuestDef,
-    quest_points: u16,
-    levels: &[u8],
-) -> Option<String> {
+pub fn requirement_failure(def: &QuestDef, quest_points: u16, levels: &[u8]) -> Option<String> {
     if def.req_qp > 0 && quest_points < def.req_qp {
         return Some(format!(
             "You need {} quest points to start this quest. (You have {}.)",
@@ -105,7 +101,10 @@ pub fn requirement_failure(
             return Some(format!(
                 "You need a level of {} in {} to start this quest.",
                 level,
-                crate::SKILL_NAMES.get(skill).copied().unwrap_or("the skill")
+                crate::SKILL_NAMES
+                    .get(skill)
+                    .copied()
+                    .unwrap_or("the skill")
             ));
         }
     }
@@ -163,9 +162,14 @@ pub fn stage_consume(quest: u8, stage: u8) -> &'static [(u16, u32)] {
         // the ship, planks and 90 steel nails for the Lady Lumbridge.
         (quest_id::DRAGON_SLAYER, 3) => &[(1791, 1), (1907, 1), (301, 1), (950, 1)],
         (quest_id::DRAGON_SLAYER, 5) => &[(995, 10_000)],
-        (quest_id::DRAGON_SLAYER, 6) => {
-            &[(995, 2000), (960, 3), (1539, 90), (1536, 1), (1535, 1), (1537, 1)]
-        }
+        (quest_id::DRAGON_SLAYER, 6) => &[
+            (995, 2000),
+            (960, 3),
+            (1539, 90),
+            (1536, 1),
+            (1535, 1),
+            (1537, 1),
+        ],
         _ => &[],
     }
 }
@@ -182,7 +186,14 @@ pub const QUEST_KILL_ADVANCE: &[(u16, u8, u8, u8, &[(u16, u32)], Option<Position
     // Melzar the Mad drops his map part.
     (753, quest_id::DRAGON_SLAYER, 3, 4, &[(1535, 1)], None),
     // Elvarg falls; the player sails home with the news.
-    (742, quest_id::DRAGON_SLAYER, 7, 8, &[], Some(CRANDOR_RETURN)),
+    (
+        742,
+        quest_id::DRAGON_SLAYER,
+        7,
+        8,
+        &[],
+        Some(CRANDOR_RETURN),
+    ),
 ];
 
 /// The sailing step: advancing to this quest stage moves the player
@@ -1841,7 +1852,8 @@ pub fn tree_for(quest: u8, npc_id: u16, stage: u8) -> Option<&'static Tree> {
         // Romeo & Juliet — Romeo drives the stage, Juliet and the Father
         // react to it
         (quest_id::ROMEO_AND_JULIET, 639, STAGE_NOT_STARTED) => Some(&ROMEO_INTRO),
-        (quest_id::ROMEO_AND_JULIET, 639, 1) | (quest_id::ROMEO_AND_JULIET, 639, 2)
+        (quest_id::ROMEO_AND_JULIET, 639, 1)
+        | (quest_id::ROMEO_AND_JULIET, 639, 2)
         | (quest_id::ROMEO_AND_JULIET, 639, 3) => Some(&ROMEO_STAGE1),
         (quest_id::ROMEO_AND_JULIET, 639, 4) => Some(&ROMEO_STAGE3),
         (quest_id::ROMEO_AND_JULIET, 639, STAGE_COMPLETE) => Some(&ROMEO_DONE),
@@ -2616,7 +2628,10 @@ mod tests {
             QUESTS[quest_id::SHIELD_OF_ARRAV as usize].reward_items,
             &[(995, 1200)]
         );
-        assert_eq!(QUESTS[quest_id::SHIELD_OF_ARRAV as usize].hand_over, &[(763, 1)]);
+        assert_eq!(
+            QUESTS[quest_id::SHIELD_OF_ARRAV as usize].hand_over,
+            &[(763, 1)]
+        );
         assert_eq!(QUESTS[quest_id::DEMON_SLAYER as usize].points, 3);
         assert_eq!(
             QUESTS[quest_id::THE_KNIGHTS_SWORD as usize].rewards,
@@ -2668,14 +2683,8 @@ mod tests {
         assert_eq!(stage_grant(quest_id::DRAGON_SLAYER, 3), &[(1536, 1)]);
         assert_eq!(stage_grant(quest_id::DRAGON_SLAYER, 5), &[(1537, 1)]);
         // batch-3 stage tables
-        assert_eq!(
-            stage_consume(quest_id::VAMPIRE_SLAYER, 2),
-            &[(1917, 1)]
-        );
-        assert_eq!(
-            stage_consume(quest_id::SHIELD_OF_ARRAV, 2),
-            &[(995, 10)]
-        );
+        assert_eq!(stage_consume(quest_id::VAMPIRE_SLAYER, 2), &[(1917, 1)]);
+        assert_eq!(stage_consume(quest_id::SHIELD_OF_ARRAV, 2), &[(995, 10)]);
         assert_eq!(
             stage_consume(quest_id::BLACK_KNIGHTS_FORTRESS, 2),
             &[(1965, 1)]
@@ -2685,10 +2694,7 @@ mod tests {
             stage_consume(quest_id::THE_KNIGHTS_SWORD, 3),
             &[(668, 1), (2351, 2)]
         );
-        assert_eq!(
-            stage_consume(quest_id::PRINCE_ALI_RESCUE, 5),
-            &[(1917, 3)]
-        );
+        assert_eq!(stage_consume(quest_id::PRINCE_ALI_RESCUE, 5), &[(1917, 3)]);
         assert_eq!(
             stage_consume(quest_id::DRAGON_SLAYER, 3),
             &[(1791, 1), (1907, 1), (301, 1), (950, 1)]
@@ -2750,10 +2756,7 @@ mod tests {
             let intro = tree_for(quest, npc, STAGE_NOT_STARTED).expect("intro tree");
             let mut has_accept = false;
             walk_nodes(quest, intro, &mut |n| {
-                has_accept |= n
-                    .options
-                    .iter()
-                    .any(|(_, t)| matches!(t, Target::Accept));
+                has_accept |= n.options.iter().any(|(_, t)| matches!(t, Target::Accept));
             });
             assert!(has_accept, "quest {quest} npc {npc} has no Accept");
         }
@@ -2768,19 +2771,21 @@ mod tests {
             (923, quest_id::PRINCE_ALI_RESCUE),
             (747, quest_id::DRAGON_SLAYER),
         ] {
-            let has_complete = (1..=99)
-                .any(|stage| {
-                    tree_for(quest, npc, stage).is_some_and(|t| {
-                        t.nodes
+            let has_complete = (1..=99).any(|stage| {
+                tree_for(quest, npc, stage).is_some_and(|t| {
+                    t.nodes.iter().any(|n| {
+                        n.options
                             .iter()
-                            .any(|n| n.options.iter().any(|(_, tg)| matches!(tg, Target::Complete)))
+                            .any(|(_, tg)| matches!(tg, Target::Complete))
                     })
-                }) || tree_for(quest, npc, STAGE_COMPLETE)
-                    .is_some_and(|t| {
-                        t.nodes
-                            .iter()
-                            .any(|n| n.options.iter().any(|(_, tg)| matches!(tg, Target::Complete)))
-                    });
+                })
+            }) || tree_for(quest, npc, STAGE_COMPLETE).is_some_and(|t| {
+                t.nodes.iter().any(|n| {
+                    n.options
+                        .iter()
+                        .any(|(_, tg)| matches!(tg, Target::Complete))
+                })
+            });
             assert!(has_complete, "quest {quest} npc {npc} never completes");
         }
     }
@@ -2869,10 +2874,8 @@ mod tests {
     fn quest_spawns_are_unique_tiles() {
         let spawns = quest_npc_spawns();
         assert_eq!(spawns.len(), 52); // 20 (batches 1-2) + 32 (batch 3)
-        let mut tiles: Vec<(u16, u16, u8)> = spawns
-            .iter()
-            .map(|(_, p)| (p.x, p.y, p.plane))
-            .collect();
+        let mut tiles: Vec<(u16, u16, u8)> =
+            spawns.iter().map(|(_, p)| (p.x, p.y, p.plane)).collect();
         tiles.sort();
         tiles.dedup();
         assert_eq!(tiles.len(), spawns.len());
@@ -2906,9 +2909,21 @@ mod tests {
             assert!(has_accept, "quest {quest} npc {npc} has no Accept option");
         }
         // mid-quest actors exist for the chains
-        assert!(tree_for(quest_id::RUNE_MYSTERIES, 300, 1).is_some(), "Sedridor at stage 1");
-        assert!(tree_for(quest_id::RUNE_MYSTERIES, 553, 2).is_some(), "Aubury at stage 2");
-        assert!(tree_for(quest_id::RUNE_MYSTERIES, 300, 3).is_some(), "Sedridor completes");
-        assert!(tree_for(quest_id::ERNEST_THE_CHICKEN, 286, 1).is_some(), "Oddenstein at stage 1");
+        assert!(
+            tree_for(quest_id::RUNE_MYSTERIES, 300, 1).is_some(),
+            "Sedridor at stage 1"
+        );
+        assert!(
+            tree_for(quest_id::RUNE_MYSTERIES, 553, 2).is_some(),
+            "Aubury at stage 2"
+        );
+        assert!(
+            tree_for(quest_id::RUNE_MYSTERIES, 300, 3).is_some(),
+            "Sedridor completes"
+        );
+        assert!(
+            tree_for(quest_id::ERNEST_THE_CHICKEN, 286, 1).is_some(),
+            "Oddenstein at stage 1"
+        );
     }
 }

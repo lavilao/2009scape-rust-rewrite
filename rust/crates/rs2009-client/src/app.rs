@@ -128,7 +128,6 @@ pub struct App {
     muted: bool,
 }
 
-
 /// Nearest-neighbour sprite draw with a float scale (the title background
 /// covers windows of any size; 1.0 draws 1:1).
 fn draw_sprite_scaled(
@@ -139,7 +138,9 @@ fn draw_sprite_scaled(
     y: i32,
     scale: f64,
 ) {
-    let Some(c) = pack.children.get(child) else { return };
+    let Some(c) = pack.children.get(child) else {
+        return;
+    };
     let (w, h) = (c.width as usize, c.height as usize);
     let (dw, dh) = ((w as f64 * scale) as usize, (h as f64 * scale) as usize);
     for dy in 0..dh {
@@ -158,7 +159,9 @@ fn draw_sprite_scaled(
             if idx == 0 {
                 continue;
             }
-            let Some(rgb) = pack.palette.get(idx) else { continue };
+            let Some(rgb) = pack.palette.get(idx) else {
+                continue;
+            };
             s.buf[py as usize * s.width + px as usize] = 0xFF_00_00_00 | (rgb & 0xFF_FF_FF);
         }
     }

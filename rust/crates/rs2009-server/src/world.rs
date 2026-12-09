@@ -1689,9 +1689,7 @@ impl WorldState {
                 }
                 // quest guards (#58): killing Draynor/Delrith/Melzar/Elvarg
                 // advances the journal (and Elvarg's death sails you home)
-                for (guard, quest, from, to, items, teleport) in
-                    crate::quests::QUEST_KILL_ADVANCE
-                {
+                for (guard, quest, from, to, items, teleport) in crate::quests::QUEST_KILL_ADVANCE {
                     if *guard != npc_id {
                         continue;
                     }
@@ -2146,9 +2144,7 @@ impl WorldState {
             let skill = levels
                 .iter()
                 .enumerate()
-                .max_by(|(a_id, a_lvl), (b_id, b_lvl)| {
-                    a_lvl.cmp(b_lvl).then(b_id.cmp(a_id))
-                })
+                .max_by(|(a_id, a_lvl), (b_id, b_lvl)| a_lvl.cmp(b_lvl).then(b_id.cmp(a_id)))
                 .map(|(id, _)| id)
                 .unwrap_or(0);
             skill
@@ -2830,7 +2826,11 @@ impl WorldState {
                 // requirement gates first (#58): QP and skill checks with the
                 // real numbers before the quest can start
                 let gate = crate::quests::quest_def(quest).and_then(|def| {
-                    crate::quests::requirement_failure(def, player.quest_points, player.skills.levels())
+                    crate::quests::requirement_failure(
+                        def,
+                        player.quest_points,
+                        player.skills.levels(),
+                    )
                 });
                 if let Some(reason) = gate {
                     if let Some(p) = self.players.get_mut(username) {
@@ -2869,14 +2869,9 @@ impl WorldState {
                     // keep the dialogue open; tell the player what's missing
                     let names: Vec<String> = missing
                         .iter()
-                        .map(|(item, amount)| {
-                            format!("{}x {}", amount, item_name(*item))
-                        })
+                        .map(|(item, amount)| format!("{}x {}", amount, item_name(*item)))
                         .collect();
-                    self.message(
-                        username,
-                        &format!("You don't have {}.", names.join(", ")),
-                    );
+                    self.message(username, &format!("You don't have {}.", names.join(", ")));
                     return;
                 }
                 let granted = crate::quests::stage_grant(quest, stage).to_vec();
@@ -2910,13 +2905,8 @@ impl WorldState {
                         player.combat_target = None;
                         player.position = pos;
                     }
-                    self.broadcast(&packets::encode_player_pos(
-                        pos.x, pos.y, pos.plane,
-                    ));
-                    self.message(
-                        username,
-                        "You set sail and land on the shores of Crandor.",
-                    );
+                    self.broadcast(&packets::encode_player_pos(pos.x, pos.y, pos.plane));
+                    self.message(username, "You set sail and land on the shores of Crandor.");
                 }
                 self.message(username, "Your quest journal has been updated.");
                 self.send_quest_list(username);
@@ -4725,28 +4715,24 @@ mod tests {
         assert!(talk_at(&mut world, "gate", 747));
         world.dialogue_choice("gate", 0); // I am ready for the test
         world.dialogue_choice("gate", 0); // I'll slay the dragon (Accept) — blocked
-        assert!(
-            world
-                .players
-                .get("gate")
-                .unwrap()
-                .quests
-                .get(&crate::quests::quest_id::DRAGON_SLAYER)
-                .is_none()
-        );
+        assert!(world
+            .players
+            .get("gate")
+            .unwrap()
+            .quests
+            .get(&crate::quests::quest_id::DRAGON_SLAYER)
+            .is_none());
         // The Knight's Sword needs 10 Mining (the blurite)
         assert!(talk_at(&mut world, "gate", 606));
         world.dialogue_choice("gate", 0);
         world.dialogue_choice("gate", 0);
-        assert!(
-            world
-                .players
-                .get("gate")
-                .unwrap()
-                .quests
-                .get(&crate::quests::quest_id::THE_KNIGHTS_SWORD)
-                .is_none()
-        );
+        assert!(world
+            .players
+            .get("gate")
+            .unwrap()
+            .quests
+            .get(&crate::quests::quest_id::THE_KNIGHTS_SWORD)
+            .is_none());
     }
 
     #[test]
@@ -4760,7 +4746,7 @@ mod tests {
         assert!(talk_at(&mut world, "witch", 608));
         world.dialogue_choice("witch", 0);
         world.dialogue_choice("witch", 0); // accept
-        // the witch's sabotage needs a cabbage
+                                           // the witch's sabotage needs a cabbage
         assert!(talk_at(&mut world, "witch", 611));
         world.dialogue_choice("witch", 0); // drop a cabbage — none in pack
         assert_eq!(
@@ -4785,7 +4771,9 @@ mod tests {
         world.dialogue_choice("witch", 0);
         let player = world.players.get("witch").unwrap();
         assert_eq!(
-            player.quests.get(&crate::quests::quest_id::BLACK_KNIGHTS_FORTRESS),
+            player
+                .quests
+                .get(&crate::quests::quest_id::BLACK_KNIGHTS_FORTRESS),
             Some(&2)
         );
         assert_eq!(player.count_item(ITEM_CABBAGE), 0, "the cabbage is used");
@@ -4841,11 +4829,7 @@ mod tests {
         world.dialogue_choice("dragonslayer", 0);
         assert_eq!(stage(&world), 3, "the Oracle's map part is granted");
         assert_eq!(
-            world
-                .players
-                .get("dragonslayer")
-                .unwrap()
-                .count_item(1536),
+            world.players.get("dragonslayer").unwrap().count_item(1536),
             1
         );
         // Melzar the Mad drops the second map part (kill hook); a hero
@@ -4853,7 +4837,12 @@ mod tests {
         max_out_hero(&mut world, "dragonslayer");
         let melzar = npc_index(&world, 753).expect("Melzar spawned");
         {
-            let pos = world.npcs.iter().find(|n| n.index == melzar).unwrap().position;
+            let pos = world
+                .npcs
+                .iter()
+                .find(|n| n.index == melzar)
+                .unwrap()
+                .position;
             world.players.get_mut("dragonslayer").unwrap().position = pos;
         }
         {
@@ -4868,7 +4857,10 @@ mod tests {
             }
         }
         assert_eq!(stage(&world), 4, "Melzar's death advances the journal");
-        assert_eq!(world.players.get("dragonslayer").unwrap().count_item(1535), 1);
+        assert_eq!(
+            world.players.get("dragonslayer").unwrap().count_item(1535),
+            1
+        );
         // Wormbrain sells the third piece for 10,000 coins
         assert!(talk_at(&mut world, "dragonslayer", 745));
         world.dialogue_choice("dragonslayer", 0); // Here's 10,000 coins — none
@@ -4881,7 +4873,10 @@ mod tests {
         assert!(talk_at(&mut world, "dragonslayer", 745));
         world.dialogue_choice("dragonslayer", 0);
         assert_eq!(stage(&world), 5);
-        assert_eq!(world.players.get("dragonslayer").unwrap().count_item(1537), 1);
+        assert_eq!(
+            world.players.get("dragonslayer").unwrap().count_item(1537),
+            1
+        );
         // Klarense needs the ship supplies + the three map parts
         assert!(talk_at(&mut world, "dragonslayer", 744));
         world.dialogue_choice("dragonslayer", 0); // Here's everything — missing
@@ -4909,7 +4904,12 @@ mod tests {
         }
         assert!(world.attack_npc("dragonslayer", elvarg));
         assert!(
-            world.players.get("dragonslayer").unwrap().combat_target.is_none(),
+            world
+                .players
+                .get("dragonslayer")
+                .unwrap()
+                .combat_target
+                .is_none(),
             "dragonfire gate holds without the shield"
         );
         // equip the shield and slay her
@@ -4924,7 +4924,12 @@ mod tests {
             assert!(world.item_action("dragonslayer", slot, packets::item_action::EQUIP));
         }
         {
-            let pos = world.npcs.iter().find(|n| n.index == elvarg).unwrap().position;
+            let pos = world
+                .npcs
+                .iter()
+                .find(|n| n.index == elvarg)
+                .unwrap()
+                .position;
             world.players.get_mut("dragonslayer").unwrap().position = pos;
         }
         assert!(world.attack_npc("dragonslayer", elvarg));
@@ -4937,7 +4942,11 @@ mod tests {
         assert_eq!(stage(&world), 8, "Elvarg falls");
         // the ship ride home lands on the Port Sarim docks
         let pos = world.players.get("dragonslayer").unwrap().position;
-        assert_eq!((pos.x, pos.y), (3033, 3214), "Elvarg's death sails you home");
+        assert_eq!(
+            (pos.x, pos.y),
+            (3033, 3214),
+            "Elvarg's death sails you home"
+        );
         // Oziach completes the quest: 2 QP + 18650 Str + 18650 Def
         assert!(talk_at(&mut world, "dragonslayer", 747));
         world.dialogue_choice("dragonslayer", 0); // Elvarg is slain
@@ -5011,7 +5020,12 @@ mod tests {
             .unwrap()
             .add_item(ITEM_STAKE, 1);
         {
-            let pos = world.npcs.iter().find(|n| n.index == draynor).unwrap().position;
+            let pos = world
+                .npcs
+                .iter()
+                .find(|n| n.index == draynor)
+                .unwrap()
+                .position;
             world.players.get_mut("hunter").unwrap().position = pos;
         }
         assert!(world.attack_npc("hunter", draynor));
@@ -5063,10 +5077,16 @@ mod tests {
         world.players.get_mut("hunter").unwrap().add_item(526, 25);
         assert!(talk_at(&mut world, "hunter", 881));
         world.dialogue_choice("hunter", 0);
-        assert_eq!(world.players.get("hunter").unwrap().quests.get(&ds), Some(&2));
+        assert_eq!(
+            world.players.get("hunter").unwrap().quests.get(&ds),
+            Some(&2)
+        );
         assert!(talk_at(&mut world, "hunter", 884));
         world.dialogue_choice("hunter", 0); // Captain Rovin's key
-        assert_eq!(world.players.get("hunter").unwrap().quests.get(&ds), Some(&3));
+        assert_eq!(
+            world.players.get("hunter").unwrap().quests.get(&ds),
+            Some(&3)
+        );
         assert!(talk_at(&mut world, "hunter", 883));
         world.dialogue_choice("hunter", 0); // Silverlight assembled
         {
@@ -5099,7 +5119,12 @@ mod tests {
             .unwrap()
             .add_item(ITEM_SILVERLIGHT, 1);
         {
-            let pos = world.npcs.iter().find(|n| n.index == delrith).unwrap().position;
+            let pos = world
+                .npcs
+                .iter()
+                .find(|n| n.index == delrith)
+                .unwrap()
+                .position;
             let p = world.players.get_mut("hunter").unwrap();
             p.position = pos;
             p.current_hp = p.max_hp();
@@ -5120,7 +5145,10 @@ mod tests {
                 break;
             }
         }
-        assert_eq!(world.players.get("hunter").unwrap().quests.get(&ds), Some(&5));
+        assert_eq!(
+            world.players.get("hunter").unwrap().quests.get(&ds),
+            Some(&5)
+        );
         assert!(talk_at(&mut world, "hunter", 882));
         world.dialogue_choice("hunter", 0); // The stars don't lie (Complete)
         let p = world.players.get("hunter").unwrap();
@@ -5154,7 +5182,14 @@ mod tests {
         assert_eq!(p.count_item(ITEM_ANTIQUE_LAMP), 1, "one lamp is spent");
         // the second lamp still works
         assert!(world.item_action("lampy", slot, packets::item_action::RUB));
-        assert_eq!(world.players.get("lampy").unwrap().count_item(ITEM_ANTIQUE_LAMP), 0);
+        assert_eq!(
+            world
+                .players
+                .get("lampy")
+                .unwrap()
+                .count_item(ITEM_ANTIQUE_LAMP),
+            0
+        );
     }
 
     #[test]

@@ -2,13 +2,18 @@
 // 762 frame, shop with 60) for visual verification against the Java look.
 use rs2009_client::game::GameState;
 use rs2009_client::render::{Font, Screen};
-use rs2009_client::sprites::{SpriteCache, TITLE_BG_GROUP, LOGO_NAME};
+use rs2009_client::sprites::{SpriteCache, LOGO_NAME, TITLE_BG_GROUP};
 use rs2009_client::Command;
 
 fn save_png(path: &str, screen: &Screen) {
     let img = image::RgbaImage::from_fn(screen.width as u32, screen.height as u32, |x, y| {
         let px = screen.buf[y as usize * screen.width + x as usize];
-        image::Rgba([((px >> 16) & 0xFF) as u8, ((px >> 8) & 0xFF) as u8, (px & 0xFF) as u8, 0xFF])
+        image::Rgba([
+            ((px >> 16) & 0xFF) as u8,
+            ((px >> 8) & 0xFF) as u8,
+            (px & 0xFF) as u8,
+            0xFF,
+        ])
     });
     img.save(path).expect("save png");
 }
@@ -39,7 +44,11 @@ fn main() {
             slot: i,
             item_id: if i % 2 == 0 { 995 } else { 1511 },
             amount: 100 + i as u32,
-            name: if i % 2 == 0 { "Coins".into() } else { "Logs".into() },
+            name: if i % 2 == 0 {
+                "Coins".into()
+            } else {
+                "Logs".into()
+            },
         });
     }
     game.npcs.insert(
@@ -74,5 +83,9 @@ fn main() {
     game2.draw(&mut screen2, &mut font);
     save_png(&format!("{out}/tabs_real.png"), &screen2);
     println!("tabs_real.png");
-    let _ = Command::Walk { x: 0, y: 0, run: false };
+    let _ = Command::Walk {
+        x: 0,
+        y: 0,
+        run: false,
+    };
 }

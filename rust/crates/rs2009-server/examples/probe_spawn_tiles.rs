@@ -2,8 +2,8 @@ use rs2009_server::movement::TileMap;
 
 fn main() {
     let dir = std::env::args().nth(1).expect("cache dir");
-    let mut map = rs2009_server::movement::TerrainMap::open(std::path::Path::new(&dir))
-        .expect("terrain map");
+    let mut map =
+        rs2009_server::movement::TerrainMap::open(std::path::Path::new(&dir)).expect("terrain map");
     let areas: &[(&str, u16, u16, u8, i32)] = &[
         ("thurgo-area", 2993, 3139, 0, 10),
         ("aris", 3204, 3423, 0, 2),

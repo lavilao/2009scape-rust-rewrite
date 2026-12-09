@@ -1131,7 +1131,11 @@ impl GameState {
                 Some(Command::AttackNpc(index))
             }
             MenuAction::Talk(index) => Some(Command::NpcTalk(index)),
-            MenuAction::Pickup(x, y, item) => Some(Command::Pickup { x, y, item_id: item }),
+            MenuAction::Pickup(x, y, item) => Some(Command::Pickup {
+                x,
+                y,
+                item_id: item,
+            }),
             MenuAction::Examine(text) => {
                 self.push_chat(&text);
                 None
@@ -1167,7 +1171,15 @@ impl GameState {
         screen.blend_rect(x, y, w, h, 0x00_00_00, 246);
         screen.rect_outline(x, y, w, h, 0x00_00_00);
         screen.rect_outline(x + 1, y + 1, w - 2, h - 2, 0x6B_6B_6B);
-        font.draw(screen, x + 6, y + 6, 13, 0xFF_FF_FF_FF, false, "Choose Option");
+        font.draw(
+            screen,
+            x + 6,
+            y + 6,
+            13,
+            0xFF_FF_FF_FF,
+            false,
+            "Choose Option",
+        );
         let mut ry = y + 28;
         for entry in &menu.entries {
             if entry.target.is_empty() {
@@ -1214,8 +1226,21 @@ impl GameState {
         let (x0, _x1, cell) = Self::tab_strip_rect(screen.width as i32);
         let y = screen.height as i32 - Self::TAB_STRIP_H - 4;
         // the classic tab strip backdrop
-        screen.blend_rect(x0 - 6, y - 4, cell * 14 + 12, Self::TAB_STRIP_H + 10, BLACK, 160);
-        screen.rect_outline(x0 - 6, y - 4, cell * 14 + 12, Self::TAB_STRIP_H + 10, 0x54_4A_38);
+        screen.blend_rect(
+            x0 - 6,
+            y - 4,
+            cell * 14 + 12,
+            Self::TAB_STRIP_H + 10,
+            BLACK,
+            160,
+        );
+        screen.rect_outline(
+            x0 - 6,
+            y - 4,
+            cell * 14 + 12,
+            Self::TAB_STRIP_H + 10,
+            0x54_4A_38,
+        );
         for (i, (_label, group, _, _)) in crate::sprites::TAB_ICONS.iter().enumerate() {
             let cx = x0 + i as i32 * cell + 2;
             let cy = y + 2;
@@ -2260,7 +2285,14 @@ impl GameState {
     /// Renders a real interface group's frame at `origin` — sprites, text
     /// and layout from the cache definitions (the bank's 762, the shop's
     /// 60). Rows are drawn on top by the caller.
-    fn draw_real_frame(&mut self, screen: &mut Screen, font: &mut Font, group: i32, ox: i32, oy: i32) {
+    fn draw_real_frame(
+        &mut self,
+        screen: &mut Screen,
+        font: &mut Font,
+        group: i32,
+        ox: i32,
+        oy: i32,
+    ) {
         let store = &self.ifaces;
         let sprites = &mut self.sprites;
         let mut ctx = crate::ifaces::WidgetDraw {
@@ -2610,7 +2642,6 @@ mod tests {
     }
 
     #[test]
-
     #[test]
     fn context_menu_builds_and_picks() {
         let mut s = state();
@@ -2645,7 +2676,11 @@ mod tests {
         let mut s = state();
         s.build_menu(640.0, 480.0, 320.0, 240.0); // empty area: Walk here + Cancel
         let menu = s.menu.as_ref().unwrap();
-        let cancel_row = menu.entries.iter().position(|e| e.action_label == "Cancel").unwrap();
+        let cancel_row = menu
+            .entries
+            .iter()
+            .position(|e| e.action_label == "Cancel")
+            .unwrap();
         let cmd = s.menu_pick(320.0, 240.0 + 28.0 + cancel_row as f32 * 18.0 + 2.0);
         assert!(cmd.is_none(), "cancel fires nothing");
         assert!(s.menu.is_none());

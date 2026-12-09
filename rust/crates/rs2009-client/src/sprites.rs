@@ -58,11 +58,10 @@ impl SpriteCache {
                 None => None,
             };
         }
-        let group = self.cache.as_ref().and_then(|c| {
-            c.ref_table(8)
-                .ok()
-                .and_then(|t| t.find_name(name))
-        });
+        let group = self
+            .cache
+            .as_ref()
+            .and_then(|c| c.ref_table(8).ok().and_then(|t| t.find_name(name)));
         self.named.insert(name, group);
         match group {
             Some(group) => self.pack(group),
@@ -109,7 +108,14 @@ impl SpriteCache {
 
     /// Draws child `child` of pack `group` at (`x`, `y`) — convenience
     /// for one-off sprites (the logo, the title buttons).
-    pub fn draw_pack(&mut self, screen: &mut Screen, group: u16, child: usize, x: i32, y: i32) -> bool {
+    pub fn draw_pack(
+        &mut self,
+        screen: &mut Screen,
+        group: u16,
+        child: usize,
+        x: i32,
+        y: i32,
+    ) -> bool {
         let Some(pack) = self.pack(group) else {
             return false;
         };
@@ -230,6 +236,9 @@ mod cache_tests {
             .zip(before.iter())
             .filter(|((x, y), b)| screen.buf[y * 765 + x] != **b)
             .count();
-        assert!(changed > 1000, "the logo paints over the background ({changed})");
+        assert!(
+            changed > 1000,
+            "the logo paints over the background ({changed})"
+        );
     }
 }

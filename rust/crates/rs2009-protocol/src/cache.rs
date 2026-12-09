@@ -1476,7 +1476,9 @@ pub fn decode_sprite_pack(data: &[u8]) -> Result<SpritePack, &'static str> {
         return Err("bad child count");
     }
     // pack header: max dims + palette size
-    let header = len.checked_sub(7 + child_count * 8).ok_or("header underflow")?;
+    let header = len
+        .checked_sub(7 + child_count * 8)
+        .ok_or("header underflow")?;
     let max_width = u16be(header)?;
     let max_height = u16be(header + 2)?;
     let palette_size = 1 + (data[header + 4] as usize);
@@ -1485,9 +1487,7 @@ pub fn decode_sprite_pack(data: &[u8]) -> Result<SpritePack, &'static str> {
     }
     // per-child dims follow the header
     let dims = header + 5;
-    let u16dims = |i: usize| -> Result<u16, &'static str> {
-        u16be(dims + i * 2)
-    };
+    let u16dims = |i: usize| -> Result<u16, &'static str> { u16be(dims + i * 2) };
     let mut offset_x = Vec::with_capacity(child_count);
     let mut offset_y = Vec::with_capacity(child_count);
     let mut widths = Vec::with_capacity(child_count);
@@ -1514,7 +1514,8 @@ pub fn decode_sprite_pack(data: &[u8]) -> Result<SpritePack, &'static str> {
     for (p, slot) in palette.iter_mut().enumerate().skip(1) {
         let pos = palette_start + (p - 1) * 3;
         let bytes = data.get(pos..pos + 3).ok_or("short palette")?;
-        let rgb = medium_rgb(((bytes[0] as u32) << 16) | ((bytes[1] as u32) << 8) | bytes[2] as u32);
+        let rgb =
+            medium_rgb(((bytes[0] as u32) << 16) | ((bytes[1] as u32) << 8) | bytes[2] as u32);
         *slot = if rgb == 0 { 1 } else { rgb };
     }
     // pixels run from the start of the buffer; one order byte per child

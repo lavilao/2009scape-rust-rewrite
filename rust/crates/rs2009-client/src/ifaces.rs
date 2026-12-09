@@ -122,7 +122,12 @@ pub struct WidgetDraw<'a> {
 }
 
 /// Draws one interface group into the screen at `origin`.
-pub fn draw_interface(screen: &mut Screen, font: &mut Font, ctx: &mut WidgetDraw, origin: (i32, i32)) {
+pub fn draw_interface(
+    screen: &mut Screen,
+    font: &mut Font,
+    ctx: &mut WidgetDraw,
+    origin: (i32, i32),
+) {
     let Some(group) = ctx.store.group(ctx.group) else {
         return;
     };
