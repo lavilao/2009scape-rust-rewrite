@@ -554,6 +554,8 @@ impl App {
                                 }
                                 self.session.as_ref().map(|s| s.send(cmd));
                             }
+                        } else if game.notes_open {
+                            game.notes_newline();
                         } else {
                             game.chat_open = true;
                         }
@@ -570,6 +572,14 @@ impl App {
                             game.bank_open = false;
                         } else if game.quest_open {
                             game.quest_open = false;
+                        } else if game.skills_open {
+                            game.skills_open = false;
+                        } else if game.equipment_open {
+                            game.equipment_open = false;
+                        } else if game.price_open {
+                            game.price_open = false;
+                        } else if game.notes_open {
+                            game.notes_open = false;
                         }
                     }
                     KeyCode::KeyI if !game.chat_open => {
@@ -598,6 +608,12 @@ impl App {
                             game.bank_open = false;
                             game.quest_open = false;
                         }
+                    }
+                    KeyCode::KeyP if !game.chat_open => {
+                        game.price_open = !game.price_open;
+                    }
+                    KeyCode::KeyN if !game.chat_open => {
+                        game.notes_open = !game.notes_open;
                     }
                     KeyCode::KeyM if !game.chat_open => {
                         self.muted = !self.muted;
@@ -636,7 +652,7 @@ impl App {
                         }
                     }
                     _ => {
-                        if game.chat_open {
+                        if game.chat_open || game.notes_open {
                             if let Some(text) = text {
                                 for ch in text.chars() {
                                     if !ch.is_control() {
@@ -714,6 +730,9 @@ impl ApplicationHandler for App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = (position.x as f32, position.y as f32);
+                if let Some(game) = &mut self.game {
+                    game.mouse = self.mouse;
+                }
                 // the cursor follows the hover target (issue #92):
                 // crosshair over an attackable NPC, hand over talk/pickup
                 if self.state == ClientState::Playing {
