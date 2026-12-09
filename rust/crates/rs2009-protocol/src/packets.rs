@@ -97,6 +97,8 @@ pub mod item_action {
     pub const DYE: u8 = 9;
     /// Rub an antique lamp (Myths of the White Lands' 500-XP lamp).
     pub const RUB: u8 = 10;
+    /// Locate an altar with a talisman (Runecrafting #59).
+    pub const LOCATE: u8 = 11;
 }
 
 /// Server → client: full bank snapshot. Same per-item layout as the

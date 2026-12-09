@@ -24,6 +24,7 @@ pub mod net;
 pub mod npcdata;
 pub mod player;
 pub mod quests;
+pub mod runecrafting;
 pub mod shops;
 pub mod skilling;
 pub mod skills;

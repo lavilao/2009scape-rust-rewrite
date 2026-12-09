@@ -795,6 +795,19 @@ impl WorldState {
                         respawn_at: None,
                     });
                 }
+                // runecrafting (#59): the six F2P altar ruins, their
+                // interior altars + exit portals, and the essence mine
+                // (all cache-verified ids and placements — see runecrafting.rs)
+                for (obj_id, x, y) in crate::runecrafting::altar_objects()
+                    .into_iter()
+                    .chain(crate::runecrafting::essence_mine_objects())
+                {
+                    objects.push(LiveObject {
+                        obj_id,
+                        position: Position { x, y, plane: 0 },
+                        respawn_at: None,
+                    });
+                }
                 objects
             },
             terrain: None,
@@ -1314,6 +1327,86 @@ impl WorldState {
                         self.send_item_panels(username);
                         self.add_player_xp(username, skill_id::COOKING, xp);
                     }
+                    return true;
+                }
+                id if crate::runecrafting::ruin_def(id).is_some() => {
+                    let def = crate::runecrafting::ruin_def(id).unwrap();
+                    // talisman gate: the ruins only yield to the attuned
+                    // talisman in the pack (Rune Mysteries' reward)
+                    let has_talisman = {
+                        let Some(player) = self.players.get(username) else {
+                            return false;
+                        };
+                        player.count_item(def.talisman) > 0
+                    };
+                    if !has_talisman {
+                        self.message(
+                            username,
+                            "You can't find a way in. Perhaps the talisman is the key...",
+                        );
+                        return true;
+                    }
+                    self.teleport_player(
+                        username,
+                        def.interior_pos.0,
+                        def.interior_pos.1,
+                        "You feel a powerful force take hold of you...",
+                    );
+                    return true;
+                }
+                id if crate::runecrafting::altar_def(id).is_some() => {
+                    let def = crate::runecrafting::altar_def(id).unwrap();
+                    self.craft_runes(username, def);
+                    return true;
+                }
+                id if crate::runecrafting::portal_def(id).is_some() => {
+                    let def = crate::runecrafting::portal_def(id).unwrap();
+                    self.teleport_player(
+                        username,
+                        def.exit_pos.0,
+                        def.exit_pos.1,
+                        "You step through the portal and find yourself outside the ruins.",
+                    );
+                    return true;
+                }
+                crate::runecrafting::OBJECT_RUNE_ESSENCE_ROCK => {
+                    // essence mining: a pickaxe, an instant chunk, no XP —
+                    // the real 2009 behaviour
+                    let has_pickaxe = {
+                        let Some(player) = self.players.get(username) else {
+                            return false;
+                        };
+                        player
+                            .inventory
+                            .iter()
+                            .chain(player.equipment.iter())
+                            .any(|s| s.id == crate::skilling::TOOL_PICKAXE)
+                    };
+                    if !has_pickaxe {
+                        self.message(username, "You need a pickaxe to mine the essence.");
+                        return true;
+                    }
+                    let gained = {
+                        let Some(player) = self.players.get_mut(username) else {
+                            return false;
+                        };
+                        player.add_item(crate::runecrafting::ITEM_RUNE_ESSENCE, 1)
+                    };
+                    if gained {
+                        self.message(username, "You mine some rune essence.");
+                        self.send_item_panels(username);
+                    } else {
+                        self.message(username, "Your pack is full.");
+                    }
+                    return true;
+                }
+                crate::runecrafting::OBJECT_RUNE_ESSENCE_PORTAL => {
+                    self.teleport_player(
+                        username,
+                        crate::runecrafting::SEDRIDOR_BASEMENT.0,
+                        crate::runecrafting::SEDRIDOR_BASEMENT.1,
+                        "You step through the portal and land back in the Wizards' Tower.",
+                    );
                     return true;
                 }
                 id if DOOR_IDS.contains(&id) => {
@@ -2242,6 +2335,10 @@ impl WorldState {
                 self.rub_item(username, slot);
                 true
             }
+            packets::item_action::LOCATE => {
+                self.locate_talisman(username, slot);
+                true
+            }
             packets::item_action::LIGHT => self.light_item(username, slot),
             packets::item_action::COOK => self.cook_from_pack(username, slot),
             packets::item_action::SMELT | packets::item_action::SMITH => {
@@ -2949,6 +3046,22 @@ impl WorldState {
                 }
                 self.message(username, "Use the shears on the sheep in the pen.");
             }
+            crate::quests::Target::EssenceMine => {
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = None;
+                }
+                // Sedridor's spell (upstream EssenceTeleport: one of the
+                // four rock clusters) — "Senventior Disthine Molenko!"
+                let landing = crate::runecrafting::ESSENCE_MINE_LANDINGS
+                    [self.tick_count as usize % crate::runecrafting::ESSENCE_MINE_LANDINGS.len()];
+                self.message(username, "Senventior Disthine Molenko!");
+                self.teleport_player(
+                    username,
+                    landing.0,
+                    landing.1,
+                    "You teleport to the Rune Essence mine.",
+                );
+            }
         }
     }
 
@@ -3253,6 +3366,96 @@ impl WorldState {
             },
         );
         true
+    }
+
+    /// Moves a player to a tile on the same wire flow as the quest
+    /// teleports (#58): drop the walk/combat targets, re-anchor the
+    /// client's position frame, then send the flavor message.
+    fn teleport_player(&mut self, username: &str, x: u16, y: u16, flavor: &str) {
+        let pos = Position { x, y, plane: 0 };
+        if let Some(player) = self.players.get_mut(username) {
+            player.walk_target = None;
+            player.combat_target = None;
+            player.skill_action = None;
+            player.skilling_cooldown = 0;
+            player.position = pos;
+        }
+        self.broadcast(&packets::encode_player_pos(pos.x, pos.y, pos.plane));
+        self.message(username, flavor);
+    }
+
+    /// Crafts runes at an interior altar (#59): consumes every rune essence
+    /// in the pack, pays the per-essence XP and the level multiple.
+    fn craft_runes(&mut self, username: &str, def: &crate::runecrafting::AltarDef) {
+        let (essence, level) = {
+            let Some(player) = self.players.get(username) else {
+                return;
+            };
+            (
+                player.count_item(crate::runecrafting::ITEM_RUNE_ESSENCE),
+                player.skills.levels()[skill_id::RUNECRAFTING],
+            )
+        };
+        if essence == 0 {
+            self.message(
+                username,
+                "You need rune essence to craft runes. Sedridor can send you to the mine.",
+            );
+            return;
+        }
+        if level < def.req_level {
+            self.message(
+                username,
+                &format!(
+                    "You need a Runecrafting level of {} to craft {} runes.",
+                    def.req_level, def.rune
+                ),
+            );
+            return;
+        }
+        let multiple = crate::runecrafting::craft_multiple(level, def);
+        let runes = essence.saturating_mul(multiple);
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return;
+            };
+            remove_items(player, crate::runecrafting::ITEM_RUNE_ESSENCE, essence);
+            if !player.add_item(def.rune_item, runes) {
+                // pack full and no rune slot: refund the essence
+                let _ = player.add_item(crate::runecrafting::ITEM_RUNE_ESSENCE, essence);
+                self.message(username, "Your pack is too full to hold the runes.");
+                return;
+            }
+        }
+        let xp = essence as f64 * def.xp;
+        self.message(
+            username,
+            &format!("You bind the power into {runes} {} runes.", def.rune),
+        );
+        self.send_item_panels(username);
+        self.add_player_xp(username, skill_id::RUNECRAFTING, xp);
+    }
+
+    /// Talisman Locate (#59): the compass pull toward its altar ruins.
+    fn locate_talisman(&mut self, username: &str, slot: u8) {
+        let (item, pos) = {
+            let Some(player) = self.players.get(username) else {
+                return;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return;
+            };
+            (stack.id, player.position)
+        };
+        let Some(def) = crate::runecrafting::talisman_def(item) else {
+            return;
+        };
+        let dir = crate::runecrafting::locate_direction((pos.x, pos.y), def.ruin_pos);
+        if dir.is_empty() {
+            self.message(username, "The talisman is pulling you around in circles.");
+        } else {
+            self.message(username, &format!("The talisman pulls towards the {dir}."));
+        }
     }
 
     /// Seeds every Door/Gate loc of the loaded chunks as an interactive
@@ -5212,6 +5415,132 @@ mod tests {
                 .unwrap()
                 .count_item(ITEM_ANTIQUE_LAMP),
             0
+        );
+    }
+
+    #[test]
+    fn runecrafting_ruin_altar_portal_flow() {
+        use crate::runecrafting::{self, ITEM_RUNE_ESSENCE};
+        let mut world = test_world();
+        world.login_player("runey", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("runey", tx);
+        {
+            let p = world.players.get_mut("runey").unwrap();
+            p.add_item(1438, 1); // air talisman
+            p.add_item(ITEM_RUNE_ESSENCE, 4);
+        }
+        // without a talisman the ruins refuse entry
+        {
+            let p = world.players.get_mut("runey").unwrap();
+            remove_items(p, 1438, 1);
+        }
+        assert!(world.object_action("runey", 2984, 3291));
+        assert_eq!(
+            world.players.get("runey").unwrap().position,
+            rs2009_db::saves::Position {
+                x: 3222,
+                y: 3218,
+                plane: 0
+            },
+            "no talisman: no teleport"
+        );
+        // with the talisman: through the ruins to the air rift
+        world.players.get_mut("runey").unwrap().add_item(1438, 1);
+        assert!(world.object_action("runey", 2984, 3291));
+        let pos = world.players.get("runey").unwrap().position;
+        assert_eq!((pos.x, pos.y), runecrafting::F2P_ALTARS[0].interior_pos);
+
+        // craft at the air altar: 4 essence -> 4 runes + XP at level 1
+        assert!(world.object_action("runey", 2843, 4833));
+        let p = world.players.get("runey").unwrap();
+        assert_eq!(p.count_item(556), 29, "25 starter air runes + 4 crafted");
+        assert_eq!(p.count_item(ITEM_RUNE_ESSENCE), 0, "essence spent");
+        assert!(
+            p.skills.xp[skill_id::RUNECRAFTING] > 0,
+            "runecrafting XP paid"
+        );
+
+        // the exit portal drops back at the surface ruins
+        let portal = runecrafting::F2P_ALTARS[0].portal_pos;
+        assert!(world.object_action("runey", portal.0, portal.1));
+        let pos = world.players.get("runey").unwrap().position;
+        assert_eq!((pos.x, pos.y), runecrafting::F2P_ALTARS[0].exit_pos);
+
+        // the talisman points at the ruins
+        let slot = world
+            .players
+            .get("runey")
+            .unwrap()
+            .inventory
+            .iter()
+            .position(|s| s.id == 1438)
+            .expect("talisman") as u8;
+        assert!(world.item_action("runey", slot, packets::item_action::LOCATE));
+    }
+
+    #[test]
+    fn runecrafting_essence_mine_flow() {
+        use crate::runecrafting::{self, ITEM_RUNE_ESSENCE};
+        let mut world = test_world();
+        world.login_player("miner", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("miner", tx);
+        // no pickaxe: no essence (the starter pack carries one — drop it first)
+        let pick_slot = world
+            .players
+            .get("miner")
+            .unwrap()
+            .inventory
+            .iter()
+            .position(|s| s.id == crate::skilling::TOOL_PICKAXE)
+            .expect("starter pickaxe") as u8;
+        let _ = world.item_action("miner", pick_slot, packets::item_action::DROP);
+        assert!(world.object_action("miner", 2891, 4847));
+        assert_eq!(
+            world
+                .players
+                .get("miner")
+                .unwrap()
+                .count_item(ITEM_RUNE_ESSENCE),
+            0
+        );
+        // with a pickaxe: essence chunks (and no mining XP, as in 2009)
+        world
+            .players
+            .get_mut("miner")
+            .unwrap()
+            .add_item(crate::skilling::TOOL_PICKAXE, 1);
+        assert!(world.object_action("miner", 2891, 4847));
+        assert_eq!(
+            world
+                .players
+                .get("miner")
+                .unwrap()
+                .count_item(ITEM_RUNE_ESSENCE),
+            1
+        );
+        assert_eq!(
+            world.players.get("miner").unwrap().skills.xp[skill_id::MINING],
+            0,
+            "essence mining pays no mining XP"
+        );
+        // the mine portal returns to Sedridor's camp
+        assert!(world.object_action("miner", 2885, 4850));
+        let pos = world.players.get("miner").unwrap().position;
+        assert_eq!((pos.x, pos.y), runecrafting::SEDRIDOR_BASEMENT);
+        // and Sedridor sends a completed Rune Mysteries player back in
+        {
+            let p = world.players.get_mut("miner").unwrap();
+            p.quests
+                .insert(crate::quests::quest_id::RUNE_MYSTERIES, 100);
+        }
+        assert!(talk_at(&mut world, "miner", 300));
+        world.dialogue_choice("miner", 0); // "Yes — send me to the Rune Essence mine."
+        let pos = world.players.get("miner").unwrap().position;
+        assert!(
+            runecrafting::ESSENCE_MINE_LANDINGS.contains(&(pos.x, pos.y)),
+            "landed in the essence mine, got {pos:?}"
         );
     }
 
