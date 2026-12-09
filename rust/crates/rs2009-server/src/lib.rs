@@ -21,6 +21,7 @@ pub mod js5_fileserver;
 pub mod login_service;
 pub mod movement;
 pub mod net;
+pub mod npcdata;
 pub mod player;
 pub mod quests;
 pub mod runecrafting;

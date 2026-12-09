@@ -2,9 +2,11 @@
 //! that draws the world + HUD into the screen buffer.
 
 use crate::camera3::Camera3;
+use crate::itemdata::WornBonuses;
 use crate::mesh;
 use crate::models::{push_model, Animation, ModelCache};
 use crate::render::{pack, Font, Screen, BLACK, CYAN, DARK, GOLD, GRAY, GREEN, RED, WHITE};
+use crate::skills::{SkillState, SKILLS};
 use crate::world::{Camera, WorldMap};
 use rs2009_protocol::packets::{
     bank_action, item_action, DialogueView, GroundItemView, InvItemView, NpcView, ObjectView,
@@ -733,6 +735,20 @@ pub struct GameState {
     pub player_anim: EntityAnim,
     pub map: WorldMap,
     pub player: LocalPlayer,
+    /// The 24-skill book, kept live from the server's skill packets.
+    pub skills: [SkillState; 24],
+    /// Open panels for the #90 tabs (skills, equipment stats, price, notes).
+    pub skills_open: bool,
+    pub equipment_open: bool,
+    pub price_open: bool,
+    pub notes_open: bool,
+    /// Client-side notepad text.
+    pub notes: String,
+    /// The level-up banner: (skill id, new level) and its remaining time.
+    pub level_up: Option<(u8, u8)>,
+    pub level_up_ms: f32,
+    /// Cursor position (for the skill tooltip).
+    pub mouse: (f32, f32),
     pub npcs: HashMap<u16, NpcView>,
     pub ground_items: Vec<GroundItemView>,
     /// Interactive objects (trees, rocks, fishing spots) by tile.
@@ -787,6 +803,15 @@ impl GameState {
             player_anim: EntityAnim::player(),
             map: WorldMap::open(cache_dir),
             player: LocalPlayer::default(),
+            skills: crate::skills::default_skills(),
+            skills_open: false,
+            equipment_open: false,
+            price_open: false,
+            notes_open: false,
+            notes: String::new(),
+            level_up: None,
+            level_up_ms: 0.0,
+            mouse: (0.0, 0.0),
             npcs: HashMap::new(),
             ground_items: Vec::new(),
             objects: Vec::new(),
@@ -819,7 +844,16 @@ impl GameState {
             }
             SessionEvent::Message(text) => self.push_chat(&text),
             SessionEvent::RunEnergy(e) => self.run_energy = e,
-            SessionEvent::Skill { skill, level, .. } => {
+            SessionEvent::Skill { skill, level, xp } => {
+                if let Some(state) = self.skills.get_mut(skill as usize) {
+                    let previous = state.level;
+                    state.level = level;
+                    state.xp = xp;
+                    if previous > 0 && level > previous {
+                        self.level_up = Some((skill, level));
+                        self.level_up_ms = 3500.0;
+                    }
+                }
                 if skill == 0 {
                     self.player.attack_level = level;
                 } else if skill == 3 {
@@ -907,12 +941,22 @@ impl GameState {
     pub fn type_char(&mut self, ch: char) {
         if self.chat_open && self.chat_input.len() < 80 {
             self.chat_input.push(ch);
+        } else if self.notes_open && !self.chat_open && self.notes.len() < 4000 {
+            self.notes.push(ch);
+        }
+    }
+
+    pub fn notes_newline(&mut self) {
+        if self.notes_open && !self.chat_open && self.notes.len() < 4000 {
+            self.notes.push('\n');
         }
     }
 
     pub fn backspace(&mut self) {
         if self.chat_open {
             self.chat_input.pop();
+        } else if self.notes_open {
+            self.notes.pop();
         }
     }
 
@@ -1161,6 +1205,19 @@ impl GameState {
             let (qx, qy, qw, qh) = Self::quest_rect(screen_w as i32);
             let (sx, sy) = (sx as i32, sy as i32);
             if (qx..qx + qw).contains(&sx) && (qy..qy + qh).contains(&sy) {
+                return None;
+            }
+        }
+        // 4b) the #90 panels: clicks stay in the panel, not the world
+        let panels = [
+            (self.skills_open, Self::skills_rect(screen_w as i32)),
+            (self.equipment_open, Self::equipment_rect(screen_w as i32)),
+            (self.price_open, Self::price_rect(screen_w as i32)),
+            (self.notes_open, Self::notes_rect(screen_w as i32)),
+        ];
+        let (sx, sy) = (sx as i32, sy as i32);
+        for (open, (x, y, w, h)) in panels {
+            if open && (x..x + w).contains(&sx) && (y..y + h).contains(&sy) {
                 return None;
             }
         }
@@ -1421,6 +1478,8 @@ impl GameState {
             "Inventory" => self.inv_open = !self.inv_open,
             "Quests" => self.quest_open = !self.quest_open,
             "Music" => self.music_open = !self.music_open,
+            "Skills" => self.skills_open = !self.skills_open,
+            "Equipment" => self.equipment_open = !self.equipment_open,
             other => self.push_chat(&format!("The {other} tab opens with a future batch.")),
         }
     }
@@ -1713,6 +1772,331 @@ impl GameState {
         }
     }
 
+    // ---- #90: skills, equipment stats, price checker and notes ------------
+
+    /// The skills tab panel (centre of the screen).
+    pub fn skills_rect(screen_w: i32) -> (i32, i32, i32, i32) {
+        let (w, h) = (390, 330);
+        ((screen_w - w) / 2, 84, w, h)
+    }
+
+    /// The equipment-stats panel.
+    pub fn equipment_rect(screen_w: i32) -> (i32, i32, i32, i32) {
+        let (w, h) = (360, 330);
+        ((screen_w - w) / 2, 84, w, h)
+    }
+
+    /// The price-checker panel.
+    pub fn price_rect(screen_w: i32) -> (i32, i32, i32, i32) {
+        let (w, h) = (360, 330);
+        ((screen_w - w) / 2, 84, w, h)
+    }
+
+    /// The notes panel.
+    pub fn notes_rect(screen_w: i32) -> (i32, i32, i32, i32) {
+        let (w, h) = (420, 300);
+        ((screen_w - w) / 2, 100, w, h)
+    }
+
+    pub fn skill(&self, id: usize) -> SkillState {
+        self.skills.get(id).copied().unwrap_or_default()
+    }
+
+    /// Sum of every skill level (the stats-tab total).
+    pub fn total_level(&self) -> u32 {
+        self.skills.iter().map(|s| s.level as u32).sum()
+    }
+
+    pub fn total_xp(&self) -> u64 {
+        self.skills.iter().map(|s| s.xp.max(0) as u64).sum()
+    }
+
+    /// The worn equipment's summed attack/defence bonuses.
+    pub fn worn_bonuses(&self) -> WornBonuses {
+        WornBonuses::sum(self.equipment.iter().map(|i| i.item_id))
+    }
+
+    fn draw_skill_icon(&mut self, screen: &mut Screen, font: &mut Font, icon: u16, x: i32, y: i32) {
+        let pack = self.sprites.pack(icon);
+        if let Some(pack) = pack {
+            crate::sprites::SpriteCache::draw(screen, &pack, 0, x, y);
+        } else {
+            screen.fill_rect(x, y, 16, 16, DARK);
+            screen.rect_outline(x, y, 16, 16, GRAY);
+            font.draw(screen, x + 4, y + 3, 10, GOLD, false, "?");
+        }
+    }
+
+    fn draw_skills_panel(&mut self, screen: &mut Screen, font: &mut Font) {
+        let (x, y, w, h) = Self::skills_rect(screen.width as i32);
+        screen.blend_rect(x, y, w, h, BLACK, 235);
+        screen.rect_outline(x, y, w, h, GOLD);
+        font.draw(screen, x + 10, y + 6, 15, GOLD, true, "Skills");
+        let cell_w = 126;
+        let cell_h = 34;
+        let grid_y = y + 28;
+        for (row, skill) in SKILLS.iter().enumerate() {
+            let col = row % 3;
+            let line = row / 3;
+            let cx = x + 8 + col as i32 * cell_w;
+            let cy = grid_y + line as i32 * cell_h;
+            let state = self.skills[skill.id];
+            self.draw_skill_icon(screen, font, skill.icon, cx, cy + 4);
+            font.draw(screen, cx + 22, cy + 2, 11, WHITE, false, skill.name);
+            let level_color = if state.level >= 99 { GOLD } else { CYAN };
+            font.draw(
+                screen,
+                cx + 22,
+                cy + 16,
+                11,
+                level_color,
+                false,
+                &format!("Level {}", state.level),
+            );
+        }
+        let footer = format!(
+            "Total level: {}   Total XP: {}",
+            self.total_level(),
+            self.total_xp()
+        );
+        font.draw(screen, x + 10, y + h - 20, 12, GOLD, false, &footer);
+        // hover tooltip: exact XP and XP to the next level
+        let (mx, my) = (self.mouse.0 as i32, self.mouse.1 as i32);
+        if (x..x + w).contains(&mx) && (grid_y..grid_y + 8 * cell_h).contains(&my) {
+            let col = (mx - x - 8) / cell_w;
+            let line = (my - grid_y) / cell_h;
+            if (0..3).contains(&col) && (0..8).contains(&line) {
+                let idx = (line * 3 + col) as usize;
+                if let Some(skill) = SKILLS.get(idx) {
+                    let state = self.skills[skill.id];
+                    let needed = crate::skills::xp_to_next(state.level, state.xp);
+                    let (tx, ty) = ((mx + 12).min(x + w - 190), (my + 12).min(y + h - 78));
+                    screen.blend_rect(tx, ty, 180, 66, BLACK, 245);
+                    screen.rect_outline(tx, ty, 180, 66, GOLD);
+                    font.draw(screen, tx + 6, ty + 5, 12, GOLD, false, skill.name);
+                    font.draw(
+                        screen,
+                        tx + 6,
+                        ty + 21,
+                        11,
+                        WHITE,
+                        false,
+                        &format!("Level {}", state.level),
+                    );
+                    font.draw(
+                        screen,
+                        tx + 6,
+                        ty + 36,
+                        11,
+                        WHITE,
+                        false,
+                        &format!("XP: {}", state.xp.max(0)),
+                    );
+                    let next = if state.level >= 99 {
+                        "Next level: maximum".to_string()
+                    } else {
+                        format!("Next level: {needed} XP")
+                    };
+                    font.draw(screen, tx + 6, ty + 51, 11, GRAY, false, &next);
+                }
+            }
+        }
+    }
+
+    fn draw_equipment_panel(&mut self, screen: &mut Screen, font: &mut Font) {
+        let (x, y, w, h) = Self::equipment_rect(screen.width as i32);
+        screen.blend_rect(x, y, w, h, BLACK, 235);
+        screen.rect_outline(x, y, w, h, GOLD);
+        font.draw(screen, x + 10, y + 6, 15, GOLD, true, "Equipment Stats");
+        let worn = self.worn_bonuses();
+        font.draw(
+            screen,
+            x + 10,
+            y + 26,
+            11,
+            GRAY,
+            false,
+            &format!("{} item(s) worn", self.equipment.len()),
+        );
+        let labels = ["Stab", "Slash", "Crush", "Magic", "Range"];
+        let mut row = 0;
+        font.draw(screen, x + 10, y + 44, 12, GOLD, false, "Attack");
+        for (i, label) in labels.iter().enumerate() {
+            let text = format!("{label}: {}", worn.attack[i]);
+            font.draw(screen, x + 20, y + 60 + row * 15, 11, WHITE, false, &text);
+            row += 1;
+        }
+        row = 0;
+        font.draw(screen, x + 190, y + 44, 12, GOLD, false, "Defence");
+        for (i, label) in labels.iter().enumerate() {
+            let text = format!("{label}: {}", worn.defence[i]);
+            font.draw(screen, x + 200, y + 60 + row * 15, 11, WHITE, false, &text);
+            row += 1;
+        }
+        font.draw(
+            screen,
+            x + 10,
+            y + 148,
+            11,
+            WHITE,
+            false,
+            &format!("Strength: {}", worn.strength),
+        );
+        font.draw(
+            screen,
+            x + 190,
+            y + 148,
+            11,
+            WHITE,
+            false,
+            &format!("Prayer: {}", worn.prayer),
+        );
+        font.draw(
+            screen,
+            x + 10,
+            y + 164,
+            11,
+            WHITE,
+            false,
+            &format!("Ranged strength: {}", worn.ranged_strength),
+        );
+        let mut ry = y + 188;
+        font.draw(screen, x + 10, ry, 12, GOLD, false, "Worn");
+        ry += 16;
+        for item in self.equipment.iter().take(6) {
+            font.draw(
+                screen,
+                x + 20,
+                ry,
+                11,
+                WHITE,
+                false,
+                &format!("Slot {}: {}", item.slot, first_word(&item.name)),
+            );
+            ry += 14;
+        }
+        font.draw(
+            screen,
+            x + 10,
+            y + h - 18,
+            10,
+            GRAY,
+            false,
+            "Equip items in the Inventory tab to change these numbers",
+        );
+    }
+
+    fn draw_price_panel(&mut self, screen: &mut Screen, font: &mut Font) {
+        let (x, y, w, h) = Self::price_rect(screen.width as i32);
+        screen.blend_rect(x, y, w, h, BLACK, 235);
+        screen.rect_outline(x, y, w, h, GOLD);
+        font.draw(screen, x + 10, y + 6, 15, GOLD, true, "Price Checker");
+        let table = crate::itemdata::ItemStats::global();
+        let mut total = 0i64;
+        let mut ry = y + 28;
+        for item in self.inventory.iter().take(14) {
+            let unit = table.price(item.item_id);
+            total += unit as i64 * item.amount as i64;
+            font.draw(
+                screen,
+                x + 10,
+                ry,
+                11,
+                WHITE,
+                false,
+                &format!(
+                    "{} x{} — {} gp each",
+                    first_word(&item.name),
+                    item.amount,
+                    unit
+                ),
+            );
+            ry += 16;
+        }
+        if self.inventory.is_empty() {
+            font.draw(screen, x + 10, ry, 11, GRAY, false, "The pack is empty.");
+        }
+        font.draw(
+            screen,
+            x + 10,
+            y + h - 20,
+            12,
+            GOLD,
+            false,
+            &format!("Total: {total} gp"),
+        );
+    }
+
+    fn draw_notes_panel(&mut self, screen: &mut Screen, font: &mut Font) {
+        let (x, y, w, h) = Self::notes_rect(screen.width as i32);
+        screen.blend_rect(x, y, w, h, BLACK, 235);
+        screen.rect_outline(x, y, w, h, GOLD);
+        font.draw(screen, x + 10, y + 6, 15, GOLD, true, "Notes");
+        font.draw(screen, x + w - 92, y + 6, 11, GRAY, false, "N: close");
+        let mut ry = y + 28;
+        if self.notes.is_empty() {
+            font.draw(
+                screen,
+                x + 10,
+                ry,
+                11,
+                GRAY,
+                false,
+                "Type to add a note. Enter starts a new line.",
+            );
+        }
+        for line in self.notes.lines() {
+            font.draw(screen, x + 10, ry, 11, WHITE, false, line);
+            ry += 14;
+            if ry > y + h - 18 {
+                break;
+            }
+        }
+    }
+
+    fn draw_level_up(&mut self, screen: &mut Screen, font: &mut Font) {
+        let Some((skill, level)) = self.level_up else {
+            return;
+        };
+        let name = SKILLS
+            .iter()
+            .find(|r| r.id == skill as usize)
+            .map(|r| r.name)
+            .unwrap_or("Skill");
+        let (w, h) = (420, 92);
+        let x = (screen.width as i32 - w) / 2;
+        let y = 110;
+        screen.blend_rect(x, y, w, h, BLACK, 240);
+        screen.rect_outline(x, y, w, h, GOLD);
+        font.draw(
+            screen,
+            x + 14,
+            y + 12,
+            16,
+            GOLD,
+            true,
+            "Congratulations, you just advanced a level!",
+        );
+        font.draw(
+            screen,
+            x + 14,
+            y + 40,
+            14,
+            WHITE,
+            false,
+            &format!("Your {name} level is now {level}."),
+        );
+        font.draw(
+            screen,
+            x + 14,
+            y + 66,
+            11,
+            GRAY,
+            false,
+            "Click the Skills tab to see your new level.",
+        );
+    }
+
     // ---- rendering --------------------------------------------------------
 
     /// Terrain mesh around the player, anchored to the 16-tile region block
@@ -1962,6 +2346,12 @@ impl GameState {
 
     /// Draws the full playing screen.
     pub fn draw(&mut self, screen: &mut Screen, font: &mut Font) {
+        if self.level_up_ms > 0.0 {
+            self.level_up_ms -= self.frame_delta_ms.max(0.0);
+            if self.level_up_ms <= 0.0 {
+                self.level_up = None;
+            }
+        }
         if self.mode3d {
             self.draw_3d(screen, font);
             return;
@@ -2428,6 +2818,19 @@ impl GameState {
                 ry += 16;
             }
         }
+        if self.skills_open {
+            self.draw_skills_panel(screen, font);
+        }
+        if self.equipment_open {
+            self.draw_equipment_panel(screen, font);
+        }
+        if self.price_open {
+            self.draw_price_panel(screen, font);
+        }
+        if self.notes_open {
+            self.draw_notes_panel(screen, font);
+        }
+        self.draw_level_up(screen, font);
     }
 
     /// The minimap: terrain colours around the player + entity dots.
@@ -3154,6 +3557,87 @@ mod tests {
         assert!(s.music_open);
         // between strips / above it misses
         assert!(s.tab_hit(1024, 768, 4.0, 4.0).is_none());
+    }
+
+    #[test]
+    fn skills_tab_tracks_live_levels_and_total() {
+        let mut s = state();
+        assert_eq!(s.total_level(), 33, "level 1 x 23 + hitpoints 10");
+        s.handle_event(SessionEvent::Skill {
+            skill: 0,
+            level: 5,
+            xp: 388,
+        });
+        assert_eq!(s.skill(0).level, 5);
+        assert_eq!(s.skill(0).xp, 388);
+        assert_eq!(s.total_level(), 37);
+        s.toggle_tab("Skills");
+        assert!(s.skills_open);
+        let mut screen = Screen::new(1024, 768);
+        let mut font = Font::embedded();
+        s.draw(&mut screen, &mut font);
+        assert!(screen.buf.iter().any(|p| *p != 0), "skills panel draws");
+    }
+
+    #[test]
+    fn level_up_sets_the_banner() {
+        let mut s = state();
+        assert!(s.level_up.is_none());
+        s.handle_event(SessionEvent::Skill {
+            skill: 0,
+            level: 2,
+            xp: 83,
+        });
+        assert_eq!(s.level_up, Some((0, 2)));
+        assert!(s.level_up_ms > 0.0);
+    }
+
+    #[test]
+    fn equipment_stats_follow_the_worn_items() {
+        let mut s = state();
+        s.equipment = vec![InvItemView {
+            slot: 3,
+            item_id: 1277,
+            amount: 1,
+            name: "Bronze sword".into(),
+        }];
+        assert_eq!(s.worn_bonuses().attack[0], 4, "bronze sword stab");
+        assert_eq!(s.worn_bonuses().strength, 5);
+        s.equipment.push(InvItemView {
+            slot: 5,
+            item_id: 1171,
+            amount: 1,
+            name: "Wooden shield".into(),
+        });
+        assert_eq!(s.worn_bonuses().defence[0], 4, "shield stab defence");
+        s.toggle_tab("Equipment");
+        assert!(s.equipment_open);
+        let mut screen = Screen::new(1024, 768);
+        let mut font = Font::embedded();
+        s.draw(&mut screen, &mut font);
+        assert!(screen.buf.iter().any(|p| *p != 0), "stats panel draws");
+    }
+
+    #[test]
+    fn price_checker_and_notes_draw() {
+        let mut s = state();
+        s.inventory = vec![InvItemView {
+            slot: 0,
+            item_id: 1277,
+            amount: 1,
+            name: "Bronze sword".into(),
+        }];
+        s.price_open = true;
+        s.notes_open = true;
+        s.type_char('h');
+        s.type_char('i');
+        s.notes_newline();
+        s.type_char('!');
+        assert_eq!(s.notes, "hi\n!");
+        let mut screen = Screen::new(1024, 768);
+        let mut font = Font::embedded();
+        s.draw(&mut screen, &mut font);
+        assert!(screen.buf.iter().any(|p| *p != 0));
     }
 
     #[test]

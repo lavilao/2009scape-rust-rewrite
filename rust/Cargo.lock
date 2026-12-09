@@ -2134,6 +2134,7 @@ dependencies = [
  "rs2009-protocol",
  "rs2009-server",
  "rustysynth",
+ "serde_json",
  "softbuffer",
  "thiserror 2.0.21",
  "tokio",

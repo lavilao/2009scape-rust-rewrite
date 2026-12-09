@@ -43,6 +43,8 @@ pub struct ItemDef {
     pub equipable: bool,
     pub equipment_slot: u8,
     pub melee_strength: i32,
+    /// Base shop value in coins (0 when the config has no price).
+    pub shop_price: u32,
     pub two_handed: bool,
     /// (skill id, level) pairs required to equip.
     pub requirements: Vec<(u8, u8)>,
@@ -58,6 +60,7 @@ impl ItemDef {
             equipable: false,
             equipment_slot: SLOT_NONE,
             melee_strength: 0,
+            shop_price: 0,
             two_handed: false,
             requirements: Vec::new(),
         }
@@ -209,6 +212,9 @@ fn parse_entry(entry: &Value) -> Option<ItemDef> {
     let requirements = str_field(entry, "requirements")
         .map(parse_requirements)
         .unwrap_or_default();
+    let shop_price = str_field(entry, "shop_price")
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
     Some(ItemDef {
         id,
         name,
@@ -216,6 +222,7 @@ fn parse_entry(entry: &Value) -> Option<ItemDef> {
         equipable,
         equipment_slot,
         melee_strength,
+        shop_price,
         two_handed,
         requirements,
     })
@@ -294,7 +301,7 @@ mod tests {
         let json = r#"[
             {"id":"1277","name":"Bronze sword","examine":"A razor sharp sword.",
              "equipment_slot":"3","bonuses":"4,3,-2,0,0,0,2,1,0,0,0,5,0,0,0",
-             "two_handed":"false","requirements":null},
+             "shop_price":"33","two_handed":"false","requirements":null},
             {"id":"1359","name":"Rune axe","equipment_slot":"3",
              "bonuses":"-2,26,24,0,0,0,1,0,0,0,0,29,0,0,0",
              "requirements":"{14,41}"},
@@ -309,6 +316,7 @@ mod tests {
         assert_eq!(defs.len(), 3, "the malformed entry is skipped");
         let sword = defs.get(1277).unwrap();
         assert_eq!(sword.melee_strength, 5);
+        assert_eq!(sword.shop_price, 33);
         assert!(!sword.two_handed);
         assert!(sword.requirements.is_empty());
         let axe = defs.get(1359).unwrap();

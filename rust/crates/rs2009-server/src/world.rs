@@ -324,12 +324,21 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
             xp: 110.0,
             retaliates: true,
         },
-        _ => NpcDef {
-            name: "NPC",
-            max_hp: 5,
-            max_hit: 1,
-            xp: 20.0,
-            retaliates: true,
+        _ => match crate::npcdata::stats(npc_id) {
+            Some(stats) => NpcDef {
+                name: stats.name,
+                max_hp: stats.max_hp,
+                max_hit: stats.max_hit,
+                xp: stats.xp,
+                retaliates: stats.max_hit > 0,
+            },
+            None => NpcDef {
+                name: "NPC",
+                max_hp: 5,
+                max_hit: 1,
+                xp: 20.0,
+                retaliates: true,
+            },
         },
     }
 }
@@ -399,106 +408,64 @@ pub fn is_talkable(npc_id: u16) -> bool {
 /// Seed NPC spawns around Lumbridge (home area) — an approximation of the
 /// upstream spawn list until full spawn definitions land. NPC ids follow the
 /// classic 317-era ids that the singleplayer edition reuses.
-pub fn lumbridge_npc_spawns() -> Vec<NpcSpawn> {
-    vec![
-        NpcSpawn {
-            npc_id: 0,
-            position: p(3225, 3244),
-            wander_radius: 3,
-        }, // Hans
-        NpcSpawn {
-            npc_id: 1,
-            position: p(3218, 3242),
-            wander_radius: 4,
-        }, // Man
-        NpcSpawn {
-            npc_id: 2,
-            position: p(3235, 3237),
-            wander_radius: 4,
-        }, // Man
-        NpcSpawn {
-            npc_id: 3,
-            position: p(3222, 3225),
-            wander_radius: 5,
-        }, // Man
-        NpcSpawn {
-            npc_id: 4,
-            position: p(3223, 3229),
-            wander_radius: 4,
-        }, // Woman
-        NpcSpawn {
-            npc_id: 6,
-            position: p(3224, 3227),
-            wander_radius: 4,
-        }, // Woman
-        NpcSpawn {
-            npc_id: 42,
-            position: p(3231, 3206),
-            wander_radius: 5,
-        }, // Sheep
-        NpcSpawn {
-            npc_id: 43,
-            position: p(3238, 3209),
-            wander_radius: 6,
-        }, // Sheep
-        NpcSpawn {
-            npc_id: 7,
-            position: p(3204, 3232),
-            wander_radius: 4,
-        }, // Farmer
-        // (the Cook 278 moved to the quest spawn in the castle kitchen)
-        NpcSpawn {
-            npc_id: 9,
-            position: p(3221, 3232),
-            wander_radius: 3,
-        }, // Guard
-        NpcSpawn {
-            npc_id: 100,
-            position: p(3246, 3212),
-            wander_radius: 5,
-        }, // Goblin
-        NpcSpawn {
-            npc_id: 101,
-            position: p(3250, 3216),
-            wander_radius: 5,
-        }, // Goblin
-        // batch-2 quest mobs: rats by the castle, imps on the church road,
-        // pirates drinking by the river
-        NpcSpawn {
-            npc_id: 47,
-            position: p(3220, 3216),
-            wander_radius: 4,
-        }, // Rat
-        NpcSpawn {
-            npc_id: 47,
-            position: p(3216, 3214),
-            wander_radius: 4,
-        }, // Rat
-        NpcSpawn {
-            npc_id: 708,
-            position: p(3236, 3216),
-            wander_radius: 5,
-        }, // Imp
-        NpcSpawn {
-            npc_id: 708,
-            position: p(3233, 3210),
-            wander_radius: 5,
-        }, // Imp
-        NpcSpawn {
-            npc_id: 182,
-            position: p(3256, 3229),
-            wander_radius: 4,
-        }, // Pirate
-        NpcSpawn {
-            npc_id: 183,
-            position: p(3254, 3231),
-            wander_radius: 4,
-        }, // Pirate
-    ]
-}
-
-const fn p(x: u16, y: u16) -> Position {
-    Position { x, y, plane: 0 }
+/// The full NPC spawn list: the real upstream 2,698-entry list, with the
+/// quest and shop actors kept authoritative (their curated tiles win over
+/// nearby upstream duplicates).
+pub fn world_npc_spawns() -> Vec<NpcSpawn> {
+    use std::collections::HashSet;
+    let curated: Vec<(u16, Position)> = crate::quests::quest_npc_spawns()
+        .into_iter()
+        .chain(crate::shops::shop_npc_spawns())
+        .chain(farm_npc_spawns())
+        .collect();
+    // curated actors (quest/shop/farm) are authoritative: drop every
+    // upstream spawn that shares one of their ids, so tests and players
+    // never resolve to a far-away duplicate.
+    let curated_ids: std::collections::HashSet<u16> = curated.iter().map(|(id, _)| *id).collect();
+    let mut out: Vec<NpcSpawn> = Vec::new();
+    let mut seen: HashSet<(u16, u16, u16, u8)> = HashSet::new();
+    // upstream real spawns first
+    for sp in crate::npcdata::spawns() {
+        // curated actors (quest/shop/farm) are authoritative by id: drop
+        // every upstream spawn that shares one of their ids
+        if curated_ids.contains(&sp.npc_id) {
+            continue;
+        }
+        // quest/shop actors are authoritative: drop upstream spawns of the
+        // same id that land within 8 tiles of a curated tile
+        let displaced = curated.iter().any(|(id, pos)| {
+            *id == sp.npc_id && pos.plane == sp.position.plane && chebyshev(pos, &sp.position) <= 8
+        });
+        if displaced {
+            continue;
+        }
+        let key = (sp.npc_id, sp.position.x, sp.position.y, sp.position.plane);
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push(NpcSpawn {
+            npc_id: sp.npc_id,
+            position: sp.position,
+            wander_radius: sp.wander_radius,
+        });
+    }
+    // authoritative curated actors (quest + shop keepers)
+    for (npc_id, position) in curated {
+        let key = (npc_id, position.x, position.y, position.plane);
+        if !seen.insert(key) {
+            continue;
+        }
+        out.push(NpcSpawn {
+            npc_id,
+            position,
+            wander_radius: if matches!(npc_id, 757 | 879 | 742 | 753) {
+                2
+            } else {
+                3
+            },
+        });
+    }
+    out
 }
 
 /// An item lying on a tile (NPC drop or player drop).
@@ -717,6 +684,8 @@ pub struct WorldState {
     pub objects: Vec<LiveObject>,
     /// Shop depletion: (shop index, item) -> units sold below default stock.
     pub shop_sold: HashMap<(usize, u16), u32>,
+    /// Player stock sold to each shop: (shop index, item) -> units.
+    pub shop_player_stock: HashMap<(usize, u16), u32>,
     /// Doors toggled open: (x, y, plane) -> open obj id (for re-close and
     /// collision restore).
     pub doors: HashMap<(u16, u16, u8), DoorState>,
@@ -725,6 +694,9 @@ pub struct WorldState {
     /// Terrain collision when a real 530 cache is available; otherwise the
     /// pass-all map keeps the game playable.
     pub terrain: Option<crate::movement::TerrainMap>,
+    /// NPC indices the client of each player already knows about, so we
+    /// only stream updates for newly-visible NPCs.
+    pub npc_seen: HashMap<String, std::collections::HashSet<u16>>,
 }
 
 impl WorldState {
@@ -733,7 +705,7 @@ impl WorldState {
         let enable_bots = props.enable_bots;
         let mut npcs = Vec::new();
         if enable_bots {
-            for (i, spawn) in lumbridge_npc_spawns().into_iter().enumerate() {
+            for (i, spawn) in world_npc_spawns().into_iter().enumerate() {
                 npcs.push(LiveNpc {
                     index: i as u16 + 1,
                     npc_id: spawn.npc_id,
@@ -741,31 +713,6 @@ impl WorldState {
                     position: spawn.position,
                     wander_radius: spawn.wander_radius,
                     hp: npc_def(spawn.npc_id).max_hp,
-                    respawn_at: None,
-                    wander_cooldown: rand::thread_rng().gen_range(3..10),
-                    target: None,
-                });
-            }
-            // quest NPCs (Cook, Fred, Romeo, Juliet, Father Lawrence, Father
-            // Aereck, the ghost, Doric, + the batch-3 actors at the real
-            // world locations) + shopkeepers + chickens/cows/sheep
-            for (npc_id, pos) in crate::quests::quest_npc_spawns()
-                .into_iter()
-                .chain(crate::shops::shop_npc_spawns())
-                .chain(farm_npc_spawns())
-            {
-                npcs.push(LiveNpc {
-                    index: npcs.len() as u16 + 1,
-                    npc_id,
-                    spawn: pos,
-                    position: pos,
-                    // quest guards stay close to their ground; talkers wander
-                    wander_radius: if matches!(npc_id, 757 | 879 | 742 | 753) {
-                        2
-                    } else {
-                        3
-                    },
-                    hp: npc_def(npc_id).max_hp,
                     respawn_at: None,
                     wander_cooldown: rand::thread_rng().gen_range(3..10),
                     target: None,
@@ -782,6 +729,7 @@ impl WorldState {
             sessions: HashMap::new(),
             item_defs: ItemDefs::fallback(),
             shop_sold: HashMap::new(),
+            shop_player_stock: HashMap::new(),
             doors: HashMap::new(),
             fires_started: Vec::new(),
             ground_items: {
@@ -866,6 +814,7 @@ impl WorldState {
                 objects
             },
             terrain: None,
+            npc_seen: HashMap::new(),
         };
         // Tests (and a cache-less install) can opt into terrain collisions via
         // RS2009_CACHE_DIR; the server wires the real cache dir in
@@ -920,15 +869,73 @@ impl WorldState {
         self.send_to(username, &packets::encode_message(text));
     }
 
-    /// Snapshot of every live NPC on the wire format.
-    pub fn npc_list_frame(&self) -> Vec<u8> {
+    /// Snapshot of the live NPCs within view radius of `center` on the wire
+    /// format. Streaming keeps the client's NPC table small even though the
+    /// world holds the full spawn population.
+    pub fn npc_list_frame_for(&self, center: Position) -> Vec<u8> {
+        const VIEW: i32 = 32;
         let views: Vec<NpcView> = self
             .npcs
             .iter()
-            .filter(|n| n.alive())
+            .filter(|n| n.alive() && chebyshev(&n.position, &center) <= VIEW)
             .map(|n| n.view())
             .collect();
         packets::encode_npc_list(&views)
+    }
+
+    /// Sends NPC updates for every NPC that has entered a player's view
+    /// since the last call, and removes ones that left it.
+    pub fn stream_npcs(&mut self) {
+        const VIEW: i32 = 32;
+        const FAR: i32 = 40;
+        let players: Vec<(String, Position)> = self
+            .players
+            .iter()
+            .map(|(n, p)| (n.clone(), p.position))
+            .collect();
+        // Collect outbound frames first to avoid borrow conflicts with the
+        // per-player seen-sets.
+        let mut frames: Vec<(String, Vec<u8>)> = Vec::new();
+        for (name, center) in players {
+            let visible: Vec<u16> = self
+                .npcs
+                .iter()
+                .filter(|n| n.alive() && chebyshev(&n.position, &center) <= VIEW)
+                .map(|n| n.index)
+                .collect();
+            let seen = self.npc_seen.entry(name.clone()).or_default();
+            let mut to_send: Vec<u16> = Vec::new();
+            for idx in &visible {
+                if seen.insert(*idx) {
+                    to_send.push(*idx);
+                }
+            }
+            for idx in to_send {
+                if let Some(npc) = self.npcs.iter().find(|n| n.index == idx) {
+                    frames.push((name.clone(), packets::encode_npc_update(&npc.view())));
+                }
+            }
+            let visible_set: std::collections::HashSet<u16> = visible.into_iter().collect();
+            let stale: Vec<u16> = seen
+                .iter()
+                .copied()
+                .filter(|idx| {
+                    !visible_set.contains(idx)
+                        || !self.npcs.iter().any(|n| {
+                            n.index == *idx && n.alive() && chebyshev(&n.position, &center) <= FAR
+                        })
+                })
+                .collect();
+            for idx in stale {
+                seen.remove(&idx);
+                frames.push((name.clone(), packets::encode_npc_remove(idx)));
+            }
+        }
+        let online: std::collections::HashSet<String> = self.players.keys().cloned().collect();
+        self.npc_seen.retain(|name, _| online.contains(name));
+        for (name, frame) in frames {
+            self.send_to(&name, &frame);
+        }
     }
 
     /// Snapshot of every ground item on the wire format.
@@ -968,6 +975,9 @@ impl WorldState {
         self.tick_count = self.tick_count.wrapping_add(1);
         self.tick_players();
         self.tick_npcs();
+        if self.tick_count % 5 == 0 {
+            self.stream_npcs();
+        }
         self.tick_combat();
         self.tick_ground_items();
         self.tick_objects();
@@ -1545,6 +1555,7 @@ impl WorldState {
 
     fn tick_npcs(&mut self) {
         let tick = self.tick_count;
+        let player_positions: Vec<Position> = self.players.values().map(|p| p.position).collect();
         let mut updates: Vec<(NpcView,)> = Vec::new();
         let mut removals: Vec<u16> = Vec::new();
         for npc in self.npcs.iter_mut() {
@@ -1556,6 +1567,15 @@ impl WorldState {
                     npc.target = None;
                     updates.push((npc.view(),));
                 }
+                continue;
+            }
+            // Only tick NPCs near a player; the full population still
+            // respawns above, but wander + broadcasts stay cheap.
+            if player_positions.is_empty()
+                || !player_positions
+                    .iter()
+                    .any(|p| chebyshev(p, &npc.position) <= 48)
+            {
                 continue;
             }
             // wander only when not in a fight
@@ -2690,10 +2710,17 @@ impl WorldState {
             self.message(username, "You need to get closer to do that.");
             return true;
         }
+        // Quest dialogue wins while the quest is still active: several
+        // shopkeepers (Aubury, Oziach, Sedridor) also hand out quest steps.
+        let quest_pending = crate::quests::quest_of_npc(npc_id)
+            .map(|q| *player.quests.get(&q).unwrap_or(&0) < 100)
+            .unwrap_or(false);
         // shops: any of the shopkeeper ids opens the store
-        if let Some(shop) = crate::shops::shop_of_npc(npc_id) {
-            self.open_shop(username, shop, index);
-            return true;
+        if !quest_pending {
+            if let Some(shop) = crate::shops::shop_of_npc(npc_id) {
+                self.open_shop(username, shop, index);
+                return true;
+            }
         }
         // sheep shearing (Sheep Shearer active and shears carried)
         if matches!(npc_id, 42 | 43 | 5148..=5165) {
@@ -3121,16 +3148,7 @@ impl WorldState {
             player.shop_open = Some(shop);
             player.dialogue = None;
         }
-        let entries: Vec<packets::ShopEntryView> = crate::shops::SHOPS[shop]
-            .items
-            .iter()
-            .map(|item| packets::ShopEntryView {
-                item_id: item.item_id,
-                amount: self.shop_stock(shop, item.item_id),
-                price: item.price,
-                name: self.item_defs.name(item.item_id).to_string(),
-            })
-            .collect();
+        let entries = self.shop_entries(shop);
         self.send_to(username, &packets::encode_shop(npc_index, &entries));
         self.message(
             username,
@@ -3138,16 +3156,68 @@ impl WorldState {
         );
     }
 
-    /// Current stock of one shop item (restocks over time).
+    /// Main stock left (default minus units bought).
+    fn shop_main_stock(&self, shop: usize, item_id: u16) -> u32 {
+        let Some(item) = crate::shops::shops()[shop].item(item_id) else {
+            return 0;
+        };
+        let sold = self.shop_sold.get(&(shop, item_id)).copied().unwrap_or(0);
+        item.default_amount.saturating_sub(sold)
+    }
+
+    /// Total stock: main plus the player stock sold to the shop.
     fn shop_stock(&self, shop: usize, item_id: u16) -> u32 {
-        let def = &crate::shops::SHOPS[shop];
-        match def.items.iter().find(|i| i.item_id == item_id) {
-            Some(item) => {
-                let sold = self.shop_sold.get(&(shop, item_id)).copied().unwrap_or(0);
-                item.default_amount.saturating_sub(sold)
-            }
-            None => 0,
+        self.shop_main_stock(shop, item_id).saturating_add(
+            self.shop_player_stock
+                .get(&(shop, item_id))
+                .copied()
+                .unwrap_or(0),
+        )
+    }
+
+    fn shop_base_price(&self, item_id: u16) -> u32 {
+        self.item_defs
+            .get(item_id)
+            .map(|d| d.shop_price)
+            .unwrap_or(0)
+            .max(1)
+    }
+
+    /// Builds the wire view: main stock first, then player-stock-only items.
+    fn shop_entries(&self, shop: usize) -> Vec<packets::ShopEntryView> {
+        let def = &crate::shops::shops()[shop];
+        let mut entries: Vec<packets::ShopEntryView> = def
+            .items
+            .iter()
+            .map(|item| packets::ShopEntryView {
+                item_id: item.item_id,
+                amount: self.shop_stock(shop, item.item_id),
+                price: crate::shops::buy_price(
+                    self.shop_base_price(item.item_id),
+                    item.default_amount,
+                    self.shop_main_stock(shop, item.item_id),
+                ),
+                name: self.item_defs.name(item.item_id).to_string(),
+            })
+            .collect();
+        let mut extra: Vec<(u16, u32)> = self
+            .shop_player_stock
+            .iter()
+            .filter_map(|(key, amount)| {
+                let (s, id) = *key;
+                (s == shop && *amount > 0 && def.item(id).is_none()).then_some((id, *amount))
+            })
+            .collect();
+        extra.sort_unstable_by_key(|(id, _)| *id);
+        for (id, amount) in extra {
+            entries.push(packets::ShopEntryView {
+                item_id: id,
+                amount,
+                price: self.shop_base_price(id),
+                name: self.item_defs.name(id).to_string(),
+            });
         }
+        entries
     }
 
     /// Buys or sells from the open shop. `npc_index` is informational.
@@ -3170,58 +3240,91 @@ impl WorldState {
             self.message(username, "You are not talking to a shopkeeper.");
             return false;
         };
+        let def = &crate::shops::shops()[shop];
+        let currency = def.currency;
+        let currency_name = self.item_defs.name(currency).to_string();
         if buy {
-            let Some(item_def) = crate::shops::SHOPS[shop]
-                .items
-                .iter()
-                .find(|i| i.item_id == item)
-            else {
-                return false;
-            };
+            let default_amount = def
+                .item(item)
+                .map(|i| i.default_amount)
+                .unwrap_or_else(|| self.shop_main_stock(shop, item));
+            let base = self.shop_base_price(item);
+            let main = self.shop_main_stock(shop, item);
+            let price = crate::shops::buy_price(base, default_amount, main);
             let amount = amount.max(1).min(10);
             let stock = self.shop_stock(shop, item);
+            if stock == 0 {
+                self.message(username, "The shop has run out of those.");
+                return false;
+            }
             let affordable = {
                 let Some(player) = self.players.get(username) else {
                     return false;
                 };
-                player.count_item(ITEM_COINS) / item_def.price.max(1)
+                player.count_item(currency) / price.max(1)
             };
             let n = amount.min(stock).min(affordable);
             if n == 0 {
-                if stock == 0 {
-                    self.message(username, "The shop has run out of those.");
-                } else {
-                    self.message(username, "You can't afford that.");
-                }
+                self.message(username, "You can't afford that.");
                 return false;
             }
-            let cost = n * item_def.price;
-            {
+            let cost = n * price;
+            let full = {
                 let Some(player) = self.players.get_mut(username) else {
                     return false;
                 };
-                remove_items(player, ITEM_COINS, cost);
-                let ok = player.add_item(item, n);
-                if !ok {
-                    // refund the coins when the pack is full
-                    let _ = player.add_item(ITEM_COINS, cost);
-                    self.message(username, "You don't have enough pack space.");
-                    return false;
+                remove_items(player, currency, cost);
+                if player.add_item(item, n) {
+                    false
+                } else {
+                    // refund the currency when the pack is full
+                    let _ = player.add_item(currency, cost);
+                    true
+                }
+            };
+            if full {
+                self.message(username, "You don't have enough pack space.");
+                return false;
+            }
+            let player_avail = self
+                .shop_player_stock
+                .get(&(shop, item))
+                .copied()
+                .unwrap_or(0);
+            let from_player = n.min(player_avail);
+            if from_player > 0 {
+                let left = player_avail - from_player;
+                if left == 0 {
+                    self.shop_player_stock.remove(&(shop, item));
+                } else {
+                    self.shop_player_stock.insert((shop, item), left);
                 }
             }
-            *self.shop_sold.entry((shop, item)).or_insert(0) += n;
+            let from_main = n - from_player;
+            if from_main > 0 {
+                *self.shop_sold.entry((shop, item)).or_insert(0) += from_main;
+            }
             let name = self.item_defs.name(item).to_string();
-            self.message(username, &format!("You buy {n} x {name} for {cost} coins."));
+            self.message(
+                username,
+                &format!("You buy {n} x {name} for {cost} {currency_name}."),
+            );
             self.send_item_panels(username);
             self.reopen_shop_panel(username, shop);
             true
         } else {
-            // selling: any inventory item except coins
-            if item == ITEM_COINS {
-                self.message(username, "The shopkeeper doesn't buy coins.");
+            // selling: any item the shop takes, never its own currency
+            if item == currency {
+                self.message(username, "The shopkeeper doesn't buy that currency.");
                 return false;
             }
-            let price = crate::shops::sell_price(shop, item);
+            let stocked = def.item(item).is_some();
+            if !def.general_store && !stocked {
+                self.message(username, "The shopkeeper doesn't want that item.");
+                return false;
+            }
+            let base = self.shop_base_price(item);
+            let price = crate::shops::sell_price(base);
             let owned = {
                 let Some(player) = self.players.get(username) else {
                     return false;
@@ -3233,19 +3336,29 @@ impl WorldState {
             }
             let n = amount.max(1).min(10).min(owned);
             let gain = n * price;
-            {
+            let full = {
                 let Some(player) = self.players.get_mut(username) else {
                     return false;
                 };
                 remove_items(player, item, n);
-                let _ = player.add_item(ITEM_COINS, gain);
+                if player.add_item(currency, gain) {
+                    false
+                } else {
+                    // give the item back when the currency cannot fit
+                    let _ = player.add_item(item, n);
+                    true
+                }
+            };
+            if full {
+                self.message(username, "You don't have enough pack space.");
+                return false;
             }
-            *self.shop_sold.entry((shop, item)).or_insert(0) =
-                self.shop_sold.get(&(shop, item)).copied().unwrap_or(0);
+            let slot = self.shop_player_stock.entry((shop, item)).or_insert(0);
+            *slot = slot.saturating_add(n).min(100_000);
             let name = self.item_defs.name(item).to_string();
             self.message(
                 username,
-                &format!("You sell {n} x {name} for {gain} coins."),
+                &format!("You sell {n} x {name} for {gain} {currency_name}."),
             );
             self.send_item_panels(username);
             self.reopen_shop_panel(username, shop);
@@ -3261,30 +3374,34 @@ impl WorldState {
             .find(|n| crate::shops::shop_of_npc(n.npc_id) == Some(shop))
             .map(|n| n.index)
             .unwrap_or(0);
-        let entries: Vec<packets::ShopEntryView> = crate::shops::SHOPS[shop]
-            .items
-            .iter()
-            .map(|item| packets::ShopEntryView {
-                item_id: item.item_id,
-                amount: self.shop_stock(shop, item.item_id),
-                price: item.price,
-                name: self.item_defs.name(item.item_id).to_string(),
-            })
-            .collect();
+        let entries = self.shop_entries(shop);
         self.send_to(username, &packets::encode_shop(npc_index, &entries));
     }
 
-    /// Restocks shops 1 unit per item every [`crate::shops::RESTOCK_TICKS`].
+    /// Restocks each sold item on its upstream timer.
     fn tick_shops(&mut self) {
-        if self.tick_count % crate::shops::RESTOCK_TICKS != 0 {
-            return;
+        let keys: Vec<(usize, u16)> = self.shop_sold.keys().copied().collect();
+        for key in keys {
+            let restock = crate::shops::shops()[key.0]
+                .item(key.1)
+                .map(|i| i.restock_ticks)
+                .unwrap_or(crate::shops::RESTOCK_TICKS);
+            if self.tick_count % restock != 0 {
+                continue;
+            }
+            let sold = self.shop_sold.get(&key).copied();
+            let empty = match sold {
+                Some(sold) if sold > 1 => {
+                    *self.shop_sold.get_mut(&key).expect("sold entry") -= 1;
+                    false
+                }
+                Some(_) => true,
+                None => false,
+            };
+            if empty {
+                self.shop_sold.remove(&key);
+            }
         }
-        let mut changed = self.shop_sold.clone();
-        changed.retain(|_, sold| *sold > 0);
-        for (key, sold) in changed.iter_mut() {
-            *sold -= 1;
-        }
-        self.shop_sold = changed;
     }
 
     // ---- doors (#45) -------------------------------------------------------------
@@ -3809,6 +3926,12 @@ impl WorldState {
     pub fn heartbeat_world_row(&self) -> Result<(), rs2009_db::DbError> {
         rs2009_db::worlds::update_player_count(&self.db, self.props.world_id, self.player_count())
     }
+}
+
+/// Convenience constructor for a plane-0 tile, used by tests and seeds.
+#[allow(dead_code)]
+pub const fn p(x: u16, y: u16) -> Position {
+    Position { x, y, plane: 0 }
 }
 
 /// Chebyshev (chessboard) distance between two tiles.
@@ -4408,6 +4531,62 @@ mod tests {
     }
 
     #[test]
+    fn shop_buy_raises_price_and_restocks() {
+        let mut world = test_world();
+        world.login_player("buyer", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("buyer", tx);
+        let shop = crate::shops::shop_of_npc(520).expect("Lumbridge general store");
+        {
+            let player = world.players.get_mut("buyer").unwrap();
+            player.inventory.clear();
+            player.add_item(ITEM_COINS, 1_000);
+        }
+        world.open_shop("buyer", shop, 520);
+        // 10 pots from the 30-strong main stock
+        assert!(world.shop_action("buyer", 520, 1931, 10, true));
+        assert_eq!(world.shop_main_stock(shop, 1931), 20);
+        let entry = world
+            .shop_entries(shop)
+            .into_iter()
+            .find(|e| e.item_id == 1931)
+            .unwrap();
+        assert_eq!(entry.amount, 20);
+        assert!(entry.price >= 2, "price rises as stock falls");
+        // one unit restocks on the item's timer
+        world.tick_count = crate::shops::RESTOCK_TICKS;
+        world.tick_shops();
+        assert_eq!(world.shop_main_stock(shop, 1931), 21);
+    }
+
+    #[test]
+    fn shop_sell_adds_player_stock() {
+        let mut world = test_world();
+        world.login_player("seller", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("seller", tx);
+        let shop = crate::shops::shop_of_npc(520).expect("Lumbridge general store");
+        {
+            let player = world.players.get_mut("seller").unwrap();
+            player.inventory.clear();
+            player.add_item(1931, 5);
+        }
+        world.open_shop("seller", shop, 520);
+        assert!(world.shop_action("seller", 520, 1931, 5, false));
+        assert_eq!(world.shop_player_stock.get(&(shop, 1931)).copied(), Some(5));
+        let entry = world
+            .shop_entries(shop)
+            .into_iter()
+            .find(|e| e.item_id == 1931)
+            .unwrap();
+        assert_eq!(entry.amount, 35, "main 30 + player 5");
+        // specialty shops refuse items they do not stock
+        let bob = crate::shops::shop_of_npc(519).expect("Bob's axes");
+        world.open_shop("seller", bob, 519);
+        assert!(!world.shop_action("seller", 519, 526, 1, false));
+    }
+
+    #[test]
     fn equip_moves_item_and_boosts_strength() {
         let mut world = test_world();
         world.login_player("knight", "pw").unwrap();
@@ -4482,6 +4661,7 @@ mod tests {
             equipable: true,
             equipment_slot: crate::items::slot::WEAPON,
             melee_strength: 29,
+            shop_price: 0,
             two_handed: false,
             requirements: vec![(rs2009_protocol::packets::skill_id::MINING as u8, 41)],
         });
