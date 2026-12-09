@@ -53,7 +53,8 @@ jobs:
         run: |
           names=$(grep -E '^    [A-Za-z0-9_]+::' /tmp/test.log | tr '\n' ' ')
           echo "::error title=Failed tests::$names"
-          grep -E 'panicked|assertion|left:|right:' /tmp/test.log | tail -20
+          tail=$(grep -E 'panicked|assertion|left:|right:|error\[|FAILED|test result: FAILED' /tmp/test.log | tail -30 | tr '\n' '|' | cut -c1-3000)
+          echo "::error title=Test log tail::$tail"
 
       - name: cargo build --release
         run: cargo build --release --workspace
