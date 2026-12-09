@@ -6,6 +6,7 @@ use rs2009_config::WorldProps;
 use rs2009_db::Db;
 use rs2009_server::net::Listeners;
 use rs2009_server::run_with_listeners;
+use std::collections::BTreeMap;
 use tokio::sync::watch;
 
 struct ServerGuard {
@@ -40,6 +41,530 @@ async fn boot_server() -> ServerGuard {
         handle,
         ports,
     }
+}
+
+// ---- player trade over two real connections (#101) -------------------------
+
+use rs2009_protocol::packets::{trade_action, InvItemView, TradeView};
+
+/// One connected client used by the trade tests.
+struct Peer {
+    session: SessionHandle,
+    inventory: Vec<InvItemView>,
+    trade: Option<TradeView>,
+    request: Option<String>,
+    messages: Vec<String>,
+}
+
+impl Peer {
+    fn login(port: u16, name: &str) -> Self {
+        let session =
+            SessionHandle::spawn("127.0.0.1".into(), port, name.into(), "hunter2pass".into());
+        let mut peer = Self {
+            session,
+            inventory: Vec::new(),
+            trade: None,
+            request: None,
+            messages: Vec::new(),
+        };
+        peer.wait(|event| matches!(event, SessionEvent::Inventory(_)), 30)
+            .expect("login inventory");
+        peer
+    }
+
+    fn apply(&mut self, event: &SessionEvent) {
+        match event {
+            SessionEvent::Inventory(items) => self.inventory = items.clone(),
+            SessionEvent::Trade(view) => self.trade = Some(view.clone()),
+            SessionEvent::TradeClose => self.trade = None,
+            SessionEvent::TradeRequest(from) => self.request = Some(from.clone()),
+            SessionEvent::Message(text) => self.messages.push(text.clone()),
+            _ => {}
+        }
+    }
+
+    fn wait<F>(&mut self, predicate: F, secs: u64) -> Option<SessionEvent>
+    where
+        F: Fn(&SessionEvent) -> bool,
+    {
+        let deadline = Instant::now() + Duration::from_secs(secs);
+        while Instant::now() < deadline {
+            if let Some(event) = self.session.recv_timeout(Duration::from_millis(100)) {
+                let hit = predicate(&event);
+                self.apply(&event);
+                if hit {
+                    return Some(event);
+                }
+            }
+        }
+        None
+    }
+
+    fn send(&self, command: Command) {
+        self.session.send(command);
+    }
+
+    fn count(&self, item_id: u16) -> u32 {
+        self.inventory
+            .iter()
+            .filter(|item| item.item_id == item_id)
+            .map(|item| item.amount)
+            .sum()
+    }
+
+    fn counts(&self) -> BTreeMap<u16, u32> {
+        let mut map = BTreeMap::new();
+        for item in &self.inventory {
+            *map.entry(item.item_id).or_insert(0) += item.amount;
+        }
+        map
+    }
+
+    fn slot_of(&self, item_id: u16) -> u8 {
+        self.inventory
+            .iter()
+            .find(|item| item.item_id == item_id)
+            .unwrap_or_else(|| panic!("item {item_id} in the pack"))
+            .slot
+    }
+
+    fn request_trade(&self, target: &str) {
+        self.send(Command::TradeRequest(target.to_string()));
+    }
+
+    fn offer(&mut self, item_id: u16, amount: u32) {
+        self.send(Command::TradeAction {
+            action: trade_action::OFFER,
+            index: self.slot_of(item_id),
+            amount,
+        });
+        // The server sends the new pack before the trade update. Read it so
+        // the next slot lookup uses the shifted inventory.
+        self.wait(|event| matches!(event, SessionEvent::Inventory(_)), 10)
+            .expect("offer inventory refresh");
+    }
+
+    fn remove_offer(&mut self, row: u8) {
+        self.send(Command::TradeAction {
+            action: trade_action::REMOVE,
+            index: row,
+            amount: 0,
+        });
+        self.wait(|event| matches!(event, SessionEvent::Inventory(_)), 10)
+            .expect("remove inventory refresh");
+    }
+
+    fn accept(&self) {
+        self.send(Command::TradeAction {
+            action: trade_action::ACCEPT,
+            index: 0,
+            amount: 0,
+        });
+    }
+
+    fn confirm(&self) {
+        self.send(Command::TradeAction {
+            action: trade_action::CONFIRM,
+            index: 0,
+            amount: 0,
+        });
+    }
+
+    fn decline(&self) {
+        self.send(Command::TradeAction {
+            action: trade_action::DECLINE,
+            index: 0,
+            amount: 0,
+        });
+    }
+
+    fn accept_request(&self) {
+        self.send(Command::TradeAction {
+            action: trade_action::ACCEPT_REQUEST,
+            index: 0,
+            amount: 0,
+        });
+    }
+
+    fn decline_request(&self) {
+        self.send(Command::TradeAction {
+            action: trade_action::DECLINE_REQUEST,
+            index: 0,
+            amount: 0,
+        });
+    }
+
+    fn trade_view(&self) -> TradeView {
+        self.trade.clone().expect("open trade screen")
+    }
+}
+
+fn starter_counts() -> BTreeMap<u16, u32> {
+    BTreeMap::from([
+        (303, 1),
+        (556, 25),
+        (558, 15),
+        (562, 15),
+        (590, 1),
+        (841, 1),
+        (882, 25),
+        (995, 25),
+        (1171, 1),
+        (1205, 1),
+        (1265, 1),
+        (1277, 1),
+        (1351, 1),
+    ])
+}
+
+fn changed_counts(remove: &[(u16, u32)], add: &[(u16, u32)]) -> BTreeMap<u16, u32> {
+    let mut map = starter_counts();
+    for (id, amount) in remove {
+        let left = map.get_mut(id).expect("starter item");
+        *left -= *amount;
+        if *left == 0 {
+            map.remove(id);
+        }
+    }
+    for (id, amount) in add {
+        *map.entry(*id).or_insert(0) += amount;
+    }
+    map
+}
+
+fn trade_pair(port: u16, alice: &str, bob: &str) -> (Peer, Peer) {
+    let alice_peer = Peer::login(port, alice);
+    let bob_peer = Peer::login(port, bob);
+    assert_eq!(alice_peer.counts(), starter_counts());
+    assert_eq!(bob_peer.counts(), starter_counts());
+    (alice_peer, bob_peer)
+}
+
+fn open_trade(alice: &mut Peer, bob: &mut Peer, alice_name: &str, bob_name: &str) {
+    alice.request_trade(bob_name);
+    bob.wait(|event| matches!(event, SessionEvent::TradeRequest(_)), 10)
+        .expect("trade request arrives");
+    assert_eq!(bob.request.as_deref(), Some(alice_name));
+    bob.accept_request();
+    alice
+        .wait(
+            |event| matches!(event, SessionEvent::Trade(view) if view.stage == 0),
+            10,
+        )
+        .expect("alice trade screen");
+    bob.wait(
+        |event| matches!(event, SessionEvent::Trade(view) if view.stage == 0),
+        10,
+    )
+    .expect("bob trade screen");
+    assert_eq!(alice.trade_view().partner, bob_name);
+    assert_eq!(bob.trade_view().partner, alice_name);
+}
+
+fn wait_done(peer: &mut Peer) {
+    peer.wait(|event| matches!(event, SessionEvent::TradeClose), 10)
+        .expect("trade close frame");
+    peer.wait(|event| matches!(event, SessionEvent::Inventory(_)), 10)
+        .expect("final inventory");
+}
+
+#[test]
+fn trade_completed_over_two_live_connections() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let guard = rt.block_on(boot_server());
+    let (game_port, _, _) = guard.ports;
+    let (mut alice, mut bob) = trade_pair(game_port, "trader_alice", "trader_bob");
+    open_trade(&mut alice, &mut bob, "trader_alice", "trader_bob");
+
+    // Alice adds coins, both sides see them, then she takes them back.
+    alice.offer(995, 10);
+    alice
+        .wait(
+            |event| {
+                matches!(event, SessionEvent::Trade(view)
+                if view.my_offers.iter().any(|i| i.item_id == 995 && i.amount == 10))
+            },
+            10,
+        )
+        .expect("alice sees her coins");
+    bob.wait(
+        |event| {
+            matches!(event, SessionEvent::Trade(view)
+            if view.their_offers.iter().any(|i| i.item_id == 995 && i.amount == 10))
+        },
+        10,
+    )
+    .expect("bob sees alice's coins");
+    alice.remove_offer(0);
+    alice
+        .wait(
+            |event| matches!(event, SessionEvent::Trade(view) if view.my_offers.is_empty()),
+            10,
+        )
+        .expect("alice coins removed");
+    bob.wait(
+        |event| matches!(event, SessionEvent::Trade(view) if view.their_offers.is_empty()),
+        10,
+    )
+    .expect("bob sees the removal");
+    assert_eq!(alice.count(995), 25, "coins return to Alice");
+
+    // Real offer: Alice gives 25 coins, Bob gives the sword and 25 arrows.
+    alice.offer(995, 25);
+    bob.wait(
+        |event| {
+            matches!(event, SessionEvent::Trade(view)
+            if view.their_offers.iter().any(|i| i.item_id == 995 && i.amount == 25))
+        },
+        10,
+    )
+    .expect("bob sees 25 coins");
+    bob.offer(1277, 1);
+    alice
+        .wait(
+            |event| {
+                matches!(event, SessionEvent::Trade(view)
+                if view.their_offers.iter().any(|i| i.item_id == 1277 && i.amount == 1))
+            },
+            10,
+        )
+        .expect("alice sees the sword");
+    bob.offer(882, 25);
+    alice
+        .wait(
+            |event| {
+                matches!(event, SessionEvent::Trade(view)
+                if view.their_offers.iter().any(|i| i.item_id == 882 && i.amount == 25))
+            },
+            10,
+        )
+        .expect("alice sees the arrows");
+    assert_eq!(alice.count(995), 0, "coins are in escrow");
+    assert_eq!(bob.count(882), 0, "arrows are in escrow");
+
+    alice.accept();
+    bob.accept();
+    alice
+        .wait(
+            |event| matches!(event, SessionEvent::Trade(view) if view.stage == 1),
+            10,
+        )
+        .expect("alice confirm screen");
+    bob.wait(
+        |event| matches!(event, SessionEvent::Trade(view) if view.stage == 1),
+        10,
+    )
+    .expect("bob confirm screen");
+    assert_eq!(alice.count(995), 0, "nothing moved on the first screen");
+    assert_eq!(bob.count(995), 25, "nothing moved on the first screen");
+
+    alice.confirm();
+    bob.confirm();
+    wait_done(&mut alice);
+    wait_done(&mut bob);
+    // Alice gives coins and receives Bob's sword + arrows.
+    assert_eq!(
+        alice.counts(),
+        changed_counts(&[(995, 25)], &[(882, 25), (1277, 1)])
+    );
+    // Bob gives the sword + arrows and receives the coins.
+    assert_eq!(
+        bob.counts(),
+        changed_counts(&[(882, 25), (1277, 1)], &[(995, 25)])
+    );
+    assert!(alice
+        .messages
+        .iter()
+        .any(|m| m.contains("Accepted trade with trader_bob")));
+    assert!(bob
+        .messages
+        .iter()
+        .any(|m| m.contains("Accepted trade with trader_alice")));
+}
+
+#[test]
+fn trade_declined_over_two_live_connections() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let guard = rt.block_on(boot_server());
+    let (game_port, _, _) = guard.ports;
+    let (mut alice, mut bob) = trade_pair(game_port, "decline_alice", "decline_bob");
+
+    // Decline the request itself.
+    alice.request_trade("decline_bob");
+    bob.wait(|event| matches!(event, SessionEvent::TradeRequest(_)), 10)
+        .expect("trade request");
+    bob.decline_request();
+    bob.wait(
+        |event| matches!(event, SessionEvent::Message(text) if text.contains("declined")),
+        10,
+    )
+    .expect("bob declined the request");
+    alice
+        .wait(
+            |event| matches!(event, SessionEvent::Message(text) if text.contains("declined")),
+            10,
+        )
+        .expect("alice sees the request decline");
+    assert_eq!(alice.counts(), starter_counts());
+    assert_eq!(bob.counts(), starter_counts());
+
+    // Decline a live trade after both offers are on screen.
+    open_trade(&mut alice, &mut bob, "decline_alice", "decline_bob");
+    alice.offer(995, 25);
+    bob.wait(
+        |event| {
+            matches!(event, SessionEvent::Trade(view)
+            if view.their_offers.iter().any(|i| i.item_id == 995))
+        },
+        10,
+    )
+    .expect("bob sees the coins");
+    bob.offer(882, 25);
+    alice
+        .wait(
+            |event| {
+                matches!(event, SessionEvent::Trade(view)
+                if view.their_offers.iter().any(|i| i.item_id == 882))
+            },
+            10,
+        )
+        .expect("alice sees the arrows");
+    bob.decline();
+    wait_done(&mut alice);
+    wait_done(&mut bob);
+    assert_eq!(
+        alice.counts(),
+        starter_counts(),
+        "bob's decline returns all items"
+    );
+    assert_eq!(
+        bob.counts(),
+        starter_counts(),
+        "bob's decline returns all items"
+    );
+
+    // Decline from the other side too.
+    open_trade(&mut alice, &mut bob, "decline_alice", "decline_bob");
+    alice.offer(995, 25);
+    bob.offer(882, 25);
+    alice.decline();
+    wait_done(&mut alice);
+    wait_done(&mut bob);
+    assert_eq!(
+        alice.counts(),
+        starter_counts(),
+        "alice's decline returns all items"
+    );
+    assert_eq!(
+        bob.counts(),
+        starter_counts(),
+        "alice's decline returns all items"
+    );
+}
+
+#[test]
+fn trade_offer_change_after_accept_returns_to_first_screen() {
+    let rt = tokio::runtime::Runtime::new().expect("runtime");
+    let guard = rt.block_on(boot_server());
+    let (game_port, _, _) = guard.ports;
+    let (mut alice, mut bob) = trade_pair(game_port, "change_alice", "change_bob");
+    open_trade(&mut alice, &mut bob, "change_alice", "change_bob");
+    alice.offer(995, 25);
+    bob.wait(
+        |event| {
+            matches!(event, SessionEvent::Trade(view)
+            if view.their_offers.iter().any(|i| i.item_id == 995))
+        },
+        10,
+    )
+    .expect("bob sees coins");
+    bob.offer(882, 25);
+    alice
+        .wait(
+            |event| {
+                matches!(event, SessionEvent::Trade(view)
+                if view.their_offers.iter().any(|i| i.item_id == 882))
+            },
+            10,
+        )
+        .expect("alice sees arrows");
+    alice.accept();
+    bob.accept();
+    alice
+        .wait(
+            |event| matches!(event, SessionEvent::Trade(view) if view.stage == 1),
+            10,
+        )
+        .expect("confirm screen");
+    bob.wait(
+        |event| matches!(event, SessionEvent::Trade(view) if view.stage == 1),
+        10,
+    )
+    .expect("confirm screen");
+
+    // Change after the first accept: both must return to the offer screen.
+    alice.offer(1205, 1);
+    alice
+        .wait(
+            |event| {
+                matches!(event, SessionEvent::Trade(view)
+                if view.stage == 0 && view.my_offers.len() == 2)
+            },
+            10,
+        )
+        .expect("alice back on the offer screen");
+    bob.wait(
+        |event| {
+            matches!(event, SessionEvent::Trade(view)
+            if view.stage == 0 && view.their_offers.len() == 2)
+        },
+        10,
+    )
+    .expect("bob back on the offer screen");
+    let view = alice.trade_view();
+    assert!(!view.my_accepted && !view.their_accepted, "accepts reset");
+    assert_eq!(bob.trade_view().stage, 0);
+
+    // Take the extra dagger back out again.
+    alice.remove_offer(1);
+    alice
+        .wait(
+            |event| {
+                matches!(event, SessionEvent::Trade(view)
+                if view.stage == 0 && view.my_offers.len() == 1)
+            },
+            10,
+        )
+        .expect("dagger returned");
+    bob.wait(
+        |event| {
+            matches!(event, SessionEvent::Trade(view)
+            if view.stage == 0 && view.their_offers.len() == 1)
+        },
+        10,
+    )
+    .expect("bob sees the dagger returned");
+    assert_eq!(alice.count(1205), 1);
+
+    alice.accept();
+    bob.accept();
+    alice
+        .wait(
+            |event| matches!(event, SessionEvent::Trade(view) if view.stage == 1),
+            10,
+        )
+        .expect("confirm screen again");
+    bob.wait(
+        |event| matches!(event, SessionEvent::Trade(view) if view.stage == 1),
+        10,
+    )
+    .expect("confirm screen again");
+    alice.confirm();
+    bob.confirm();
+    wait_done(&mut alice);
+    wait_done(&mut bob);
+    assert_eq!(alice.counts(), changed_counts(&[(995, 25)], &[(882, 25)]));
+    assert_eq!(bob.counts(), changed_counts(&[(882, 25)], &[(995, 25)]));
 }
 
 #[tokio::test]
