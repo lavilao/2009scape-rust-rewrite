@@ -16,6 +16,7 @@
 
 pub mod combat;
 pub mod ge;
+pub mod herblore;
 pub mod items;
 pub mod js5_fileserver;
 pub mod login_service;

@@ -62,6 +62,9 @@ pub const OPCODE_EQUIPMENT: u8 = 81;
 /// Client → server: act on an inventory/equipment slot. Payload
 /// `[slot u8][action u8]`.
 pub const OPCODE_ITEM_ACTION: u8 = 82;
+/// Client → server: use one inventory item on another (Herblore, #67).
+/// Payload `[used_slot u8][target_slot u8]`.
+pub const OPCODE_USE_ITEM_ON_ITEM: u8 = 58;
 
 /// Server → client: full interactive-object snapshot. Payload `[count u16]`
 /// then per object `[x u16][y u16][plane u8][obj_id u16][depleted u8]`.
@@ -99,6 +102,8 @@ pub mod item_action {
     pub const RUB: u8 = 10;
     /// Locate an altar with a talisman (Runecrafting #59).
     pub const LOCATE: u8 = 11;
+    /// Clean a grimy herb (Herblore #67).
+    pub const CLEAN: u8 = 12;
 }
 
 /// Server → client: full bank snapshot. Same per-item layout as the
@@ -565,6 +570,23 @@ pub fn encode_item_action(slot: u8, action: u8) -> Vec<u8> {
 pub fn decode_item_action(payload: &[u8]) -> Result<(u8, u8), &'static str> {
     if payload.len() != 2 {
         return Err("item action payload must be 2 bytes");
+    }
+    Ok((payload[0], payload[1]))
+}
+
+/// Builds an item-on-item frame: `[opcode][used u8][target u8]`.
+pub fn encode_use_item_on_item(used: u8, target: u8) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_USE_ITEM_ON_ITEM);
+    w.write_u8(used);
+    w.write_u8(target);
+    w.into_bytes()
+}
+
+/// Decodes an item-on-item payload: `(used, target)`.
+pub fn decode_use_item_on_item(payload: &[u8]) -> Result<(u8, u8), &'static str> {
+    if payload.len() != 2 {
+        return Err("item-on-item payload must be 2 bytes");
     }
     Ok((payload[0], payload[1]))
 }
@@ -1239,6 +1261,12 @@ mod tests {
             (5, item_action::EQUIP)
         );
         assert!(decode_item_action(&[0]).is_err());
+
+        let use_on = encode_use_item_on_item(3, 7);
+        assert_eq!(use_on[0], OPCODE_USE_ITEM_ON_ITEM);
+        assert_eq!(decode_use_item_on_item(&use_on[1..]).unwrap(), (3, 7));
+        assert!(decode_use_item_on_item(&[1]).is_err());
+        assert_eq!(item_action::CLEAN, 12);
     }
 
     #[test]

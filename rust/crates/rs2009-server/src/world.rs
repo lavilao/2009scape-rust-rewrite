@@ -2407,6 +2407,7 @@ impl WorldState {
                 self.locate_talisman(username, slot);
                 true
             }
+            packets::item_action::CLEAN => self.clean_herb(username, slot),
             packets::item_action::LIGHT => self.light_item(username, slot),
             packets::item_action::COOK => self.cook_from_pack(username, slot),
             packets::item_action::SMELT | packets::item_action::SMITH => {
@@ -2501,6 +2502,165 @@ impl WorldState {
         self.message(username, "You dig a hole in the ground and bury the bones.");
         self.send_item_panels(username);
         self.add_player_xp(username, skill_id::PRAYER, xp);
+        true
+    }
+
+    /// Grants XP and pushes the skill frame (with the level-up message).
+    fn award_xp(&mut self, username: &str, skill: usize, base_xp: f64) {
+        let Some(gain) = self.add_player_xp(username, skill, base_xp) else {
+            return;
+        };
+        let xp_after = self
+            .players
+            .get(username)
+            .map(|p| p.skills.xp[skill])
+            .unwrap_or(0);
+        self.send_to(
+            username,
+            &packets::encode_skill_update(skill, gain.new_level, xp_after as i32),
+        );
+        if gain.level_up {
+            let label = crate::SKILL_NAMES.get(skill).copied().unwrap_or("skill");
+            self.message(
+                username,
+                &format!("Congratulations, you just advanced a {label} level."),
+            );
+        }
+    }
+
+    /// Cleans a grimy herb in place (Herblore #67).
+    fn clean_herb(&mut self, username: &str, slot: u8) -> bool {
+        let (herb, level) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return false;
+            };
+            let Some(herb) = crate::herblore::herb_by_grimy(stack.id) else {
+                return false;
+            };
+            (*herb, player.skills.levels()[skill_id::HERBLORE])
+        };
+        if level < herb.level {
+            self.message(
+                username,
+                &format!(
+                    "You cannot clean this herb. You need a Herblore level of {} to attempt this.",
+                    herb.level
+                ),
+            );
+            return true;
+        }
+        let Some(player) = self.players.get_mut(username) else {
+            return false;
+        };
+        let Some(stack) = player.inventory.get_mut(slot as usize) else {
+            return false;
+        };
+        if stack.id != herb.grimy {
+            return false;
+        }
+        stack.id = herb.clean;
+        self.message(
+            username,
+            &format!("You clean the dirt from the {}.", herb.name),
+        );
+        self.send_item_panels(username);
+        self.award_xp(username, skill_id::HERBLORE, herb.xp);
+        true
+    }
+
+    /// Uses one inventory item on another (Herblore #67).
+    ///
+    /// Covers the vial-of-water -> unfinished potion step and the
+    /// unfinished potion + secondary -> 3-dose potion step. Any other pair
+    /// is a no-op with the classic message.
+    pub fn use_item_on_item(&mut self, username: &str, used: u8, target: u8) -> bool {
+        if used == target {
+            return false;
+        }
+        let (a, b, level) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(first) = player.inventory.get(used as usize) else {
+                return false;
+            };
+            let Some(second) = player.inventory.get(target as usize) else {
+                return false;
+            };
+            (
+                first.id,
+                second.id,
+                player.skills.levels()[skill_id::HERBLORE],
+            )
+        };
+        // clean herb + vial of water -> unfinished potion
+        if let Some(row) = crate::herblore::unfinished_pair(a, b) {
+            if level < row.level {
+                self.message(
+                    username,
+                    &format!(
+                        "You need a Herblore level of {} to make this potion.",
+                        row.level
+                    ),
+                );
+                return true;
+            }
+            let herb = crate::herblore::herb_by_clean(if a == crate::herblore::VIAL_OF_WATER {
+                b
+            } else {
+                a
+            })
+            .map(|herb| herb.name)
+            .unwrap_or("herb");
+            let product = row.unf;
+            let added = {
+                let Some(player) = self.players.get_mut(username) else {
+                    return false;
+                };
+                consume_two(player, used, target);
+                player.add_item(product, 1)
+            };
+            if added {
+                self.message(
+                    username,
+                    &format!("You put the {herb} in the vial of water."),
+                );
+                self.send_item_panels(username);
+            }
+            return added;
+        }
+        // unfinished potion + secondary -> 3-dose potion
+        if let Some(row) = crate::herblore::finished_pair(a, b) {
+            if level < row.level {
+                self.message(
+                    username,
+                    &format!(
+                        "You need a Herblore level of {} to make this potion.",
+                        row.level
+                    ),
+                );
+                return true;
+            }
+            let potion_name = self.item_defs.name(row.potion).to_string();
+            let (product, xp) = (row.potion, row.xp);
+            let added = {
+                let Some(player) = self.players.get_mut(username) else {
+                    return false;
+                };
+                consume_two(player, used, target);
+                player.add_item(product, 1)
+            };
+            if added {
+                self.message(username, &format!("You mix the {potion_name}."));
+                self.send_item_panels(username);
+                self.award_xp(username, skill_id::HERBLORE, xp);
+            }
+            return added;
+        }
+        self.message(username, "Nothing interesting happens.");
         true
     }
 
@@ -4492,6 +4652,18 @@ fn has_free_slot(player: &Player) -> bool {
     player.inventory.len() < Player::INVENTORY_CAPACITY
 }
 
+/// Decrements/removes the two slots an item-on-item use consumes. The higher
+/// slot goes first so removing it cannot shift the lower slot's index.
+fn consume_two(player: &mut Player, first: u8, second: u8) {
+    let (high, low) = if first > second {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    stack_decrement(player, high);
+    stack_decrement(player, low);
+}
+
 /// Decrements/removes one inventory stack at `slot`.
 fn stack_decrement(player: &mut Player, slot: u8) {
     if let Some(stack) = player.inventory.get_mut(slot as usize) {
@@ -5097,6 +5269,59 @@ mod tests {
             player.position = SPAWN;
         }
         world
+    }
+
+    #[test]
+    fn herblore_cleans_herbs_and_mixes_potions() {
+        let mut world = test_world();
+        world.login_player("herbalist", "pw").unwrap();
+        {
+            let player = world.players.get_mut("herbalist").unwrap();
+            player.inventory.clear();
+            player.add_item(199, 1); // grimy guam
+            player.add_item(227, 2); // two vials of water
+            player.add_item(221, 1); // eye of newt
+        }
+        // level 1: cleaning guam (level 3) is refused and does not consume it
+        assert!(world.item_action("herbalist", 0, packets::item_action::CLEAN));
+        assert_eq!(world.players.get("herbalist").unwrap().count_item(199), 1);
+        assert_eq!(
+            world.players.get("herbalist").unwrap().skills.xp[skill_id::HERBLORE],
+            0
+        );
+        // level 99: clean, then mix guam (unf) + eye of newt
+        world.add_player_xp("herbalist", skill_id::HERBLORE, 13_034_431.0);
+        let before = world.players.get("herbalist").unwrap().skills.xp[skill_id::HERBLORE];
+        assert!(world.item_action("herbalist", 0, packets::item_action::CLEAN));
+        {
+            let player = world.players.get("herbalist").unwrap();
+            assert_eq!(player.count_item(199), 0);
+            assert_eq!(player.count_item(249), 1);
+            assert_eq!(player.skills.xp[skill_id::HERBLORE], before + 3);
+        }
+        // clean guam (slot 0) + vial of water (slot 1) -> guam potion (unf)
+        assert!(world.use_item_on_item("herbalist", 0, 1));
+        let (unf_slot, eye_slot) = {
+            let player = world.players.get("herbalist").unwrap();
+            assert_eq!(player.count_item(249), 0);
+            assert_eq!(player.count_item(227), 1);
+            assert_eq!(player.count_item(91), 1);
+            let slot = |id: u16| player.inventory.iter().position(|s| s.id == id).unwrap() as u8;
+            (slot(91), slot(221))
+        };
+        // unfinished potion + eye of newt -> attack potion (3)
+        assert!(world.use_item_on_item("herbalist", unf_slot, eye_slot));
+        {
+            let player = world.players.get("herbalist").unwrap();
+            assert_eq!(player.count_item(91), 0);
+            assert_eq!(player.count_item(221), 0);
+            assert_eq!(player.count_item(121), 1);
+            assert_eq!(player.count_item(227), 1, "the spare vial stays");
+            assert_eq!(player.skills.xp[skill_id::HERBLORE], before + 3 + 25);
+        }
+        // a pair with no recipe does nothing
+        assert!(world.use_item_on_item("herbalist", 0, 1));
+        assert_eq!(world.players.get("herbalist").unwrap().count_item(227), 1);
     }
 
     #[test]

@@ -470,6 +470,15 @@ async fn session_loop(
                 }
                 Err(err) => warn!(username, err, "bad item action payload"),
             },
+            packets::OPCODE_USE_ITEM_ON_ITEM => match packets::decode_use_item_on_item(&payload) {
+                Ok((used, target)) => {
+                    let mut w = world.write().await;
+                    if !w.use_item_on_item(username, used, target) {
+                        tracing::debug!(username, used, target, "item-on-item refused");
+                    }
+                }
+                Err(err) => warn!(username, err, "bad item-on-item payload"),
+            },
             packets::OPCODE_BANK_ACTION => match packets::decode_bank_action(&payload) {
                 Ok((slot, action)) => {
                     let mut w = world.write().await;
