@@ -5274,6 +5274,8 @@ mod tests {
     #[test]
     fn herblore_cleans_herbs_and_mixes_potions() {
         let mut world = test_world();
+        // pin the XP rate so the test can assert the exact tuned values
+        world.props.default_xp_rate = 1.0;
         world.login_player("herbalist", "pw").unwrap();
         {
             let player = world.players.get_mut("herbalist").unwrap();
