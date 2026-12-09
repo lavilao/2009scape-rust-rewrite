@@ -116,10 +116,13 @@ pub struct WidgetDraw<'a> {
     pub overrides: &'a dyn Fn(i32, &InterfaceDef) -> Option<String>,
     /// child id → colour override (status colours).
     pub colors: &'a dyn Fn(i32, &InterfaceDef) -> Option<u32>,
+    /// The real sprite packs (issue #57): kind-5 components draw their
+    /// authentic graphics instead of placeholder outlines.
+    pub sprites: Option<&'a mut crate::sprites::SpriteCache>,
 }
 
 /// Draws one interface group into the screen at `origin`.
-pub fn draw_interface(screen: &mut Screen, font: &mut Font, ctx: &WidgetDraw, origin: (i32, i32)) {
+pub fn draw_interface(screen: &mut Screen, font: &mut Font, ctx: &mut WidgetDraw, origin: (i32, i32)) {
     let Some(group) = ctx.store.group(ctx.group) else {
         return;
     };
@@ -143,7 +146,7 @@ pub fn draw_interface(screen: &mut Screen, font: &mut Font, ctx: &WidgetDraw, or
 fn draw_component(
     screen: &mut Screen,
     font: &mut Font,
-    ctx: &WidgetDraw,
+    ctx: &mut WidgetDraw,
     d: &InterfaceDef,
     parent: WidgetRect,
     depth: usize,
@@ -206,10 +209,21 @@ fn draw_component(
                 font.draw(screen, tx, rect.y, 12, rgb, d.text_shadowed, &text);
             }
         }
-        // sprite placeholder (the sprite decoder lands with #57)
+        // sprite: the real index-8 graphics (#57), placeholder otherwise
         5 => {
             if d.sprite_id != -1 {
-                screen.rect_outline(rect.x, rect.y, rect.w.max(1), rect.h.max(1), GOLD);
+                let pack = ctx
+                    .sprites
+                    .as_deref_mut()
+                    .and_then(|sprites| sprites.pack(d.sprite_id as u16));
+                match pack {
+                    Some(pack) => {
+                        crate::sprites::SpriteCache::draw(screen, &pack, 0, rect.x, rect.y);
+                    }
+                    None => {
+                        screen.rect_outline(rect.x, rect.y, rect.w.max(1), rect.h.max(1), GOLD);
+                    }
+                }
             }
         }
         // item grid: draw the cell lattice
@@ -239,7 +253,7 @@ fn draw_component(
 fn draw_children(
     screen: &mut Screen,
     font: &mut Font,
-    ctx: &WidgetDraw,
+    ctx: &mut WidgetDraw,
     parent_def: &InterfaceDef,
     parent: WidgetRect,
     depth: usize,
@@ -297,13 +311,14 @@ pub fn draw_quest_journal(
             _ => 0x00_FF_FF,   // in progress: cyan
         })
     };
-    let ctx = WidgetDraw {
+    let mut ctx = WidgetDraw {
         store,
         group: 275,
         overrides: &overrides,
         colors: &colors,
+        sprites: None,
     };
-    draw_interface(screen, font, &ctx, (panel.x + 10, panel.y + 26));
+    draw_interface(screen, font, &mut ctx, (panel.x + 10, panel.y + 26));
 }
 
 #[cfg(test)]

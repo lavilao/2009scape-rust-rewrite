@@ -488,6 +488,43 @@ impl EntityAnim {
     }
 }
 
+// ---- the right-click context menu (Java-client styling, #57) --------------
+
+/// What picking a menu entry does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuAction {
+    Walk(u16, u16),
+    Attack(u16),
+    Talk(u16),
+    Pickup(u16, u16, u16),
+    Examine(String),
+    Tab(&'static str),
+    Cancel,
+}
+
+/// One "Action Target" line of the menu.
+#[derive(Debug, Clone)]
+pub struct MenuEntry {
+    pub action_label: &'static str,
+    pub target: String,
+    pub action: MenuAction,
+}
+
+/// An open context menu at the cursor.
+#[derive(Debug, Clone)]
+pub struct ContextMenu {
+    pub x: i32,
+    pub y: i32,
+    pub entries: Vec<MenuEntry>,
+}
+
+impl ContextMenu {
+    /// The drawn height (header + rows + padding).
+    fn height(&self) -> i32 {
+        28 + self.entries.len() as i32 * 18 + 6
+    }
+}
+
 /// Everything the playing screen needs.
 pub struct GameState {
     pub camera: Camera,
@@ -503,6 +540,11 @@ pub struct GameState {
     pub models: ModelCache,
     /// The real 530 interface layouts (issue #56).
     pub ifaces: crate::ifaces::InterfaceStore,
+    /// The real 530 sprite packs — title art, bank/shop frames, tab icons
+    /// (issue #57).
+    pub sprites: crate::sprites::SpriteCache,
+    /// The right-click context menu (Java-client styling, issue #57).
+    pub menu: Option<ContextMenu>,
     /// Client-frame delta (ms), fed to the animation players each redraw.
     pub frame_delta_ms: f32,
     /// Per-entity animation state (npc index -> player).
@@ -558,6 +600,8 @@ impl GameState {
             objects_anchor: None,
             models: ModelCache::new(cache_dir),
             ifaces: crate::ifaces::InterfaceStore::open(cache_dir),
+            sprites: crate::sprites::SpriteCache::new(cache_dir),
+            menu: None,
             frame_delta_ms: 16.0,
             npc_anims: HashMap::new(),
             player_anim: EntityAnim::player(),
@@ -1004,6 +1048,179 @@ impl GameState {
                 item_action_for(item.item_id)
             },
         })
+    }
+
+    /// Builds the right-click menu for what's under the cursor (issue #57):
+    /// the classic "Attack / Talk-to / Take / Walk here / Cancel" list.
+    pub fn build_menu(&mut self, screen_w: f32, screen_h: f32, sx: f32, sy: f32) {
+        let mut entries = Vec::new();
+        // an NPC under the cursor
+        if let Some(index) = self.npc_at(screen_w, screen_h, sx, sy) {
+            let view = self.npcs.get(&index).copied();
+            if let Some(view) = view {
+                let name = npc_name(view.npc_id).to_string();
+                if view.talkable != 0 {
+                    entries.push(MenuEntry {
+                        action_label: "Talk-to",
+                        target: name.clone(),
+                        action: MenuAction::Talk(index),
+                    });
+                }
+                entries.push(MenuEntry {
+                    action_label: "Attack",
+                    target: name.clone(),
+                    action: MenuAction::Attack(index),
+                });
+                entries.push(MenuEntry {
+                    action_label: "Examine",
+                    target: name.clone(),
+                    action: MenuAction::Examine(format!("A {}.", name)),
+                });
+            }
+        }
+        // a ground item
+        if let Some(item) = self.ground_item_at(screen_w, screen_h, sx, sy) {
+            entries.push(MenuEntry {
+                action_label: "Take",
+                target: item_name(item.item_id).to_string(),
+                action: MenuAction::Pickup(item.x, item.y, item.item_id),
+            });
+        }
+        // a tile (always offered, like the Java client)
+        if let Some((x, y)) = self.unproject_tile(screen_w, screen_h, sx, sy) {
+            entries.push(MenuEntry {
+                action_label: "Walk here",
+                target: format!("{x}, {y}"),
+                action: MenuAction::Walk(x, y),
+            });
+        }
+        entries.push(MenuEntry {
+            action_label: "Cancel",
+            target: String::new(),
+            action: MenuAction::Cancel,
+        });
+        self.menu = Some(ContextMenu {
+            x: sx as i32,
+            y: sy as i32,
+            entries,
+        });
+    }
+
+    /// Picks a menu entry at the click position; closes the menu either
+    /// way (like the Java client). Returns the resulting command.
+    pub fn menu_pick(&mut self, sx: f32, sy: f32) -> Option<Command> {
+        let Some(menu) = self.menu.take() else {
+            return None;
+        };
+        let (mx, my, mh) = (menu.x, menu.y, menu.height());
+        let (sx, sy) = (sx as i32, sy as i32);
+        if !(mx..mx + 130).contains(&sx) || !(my..my + mh).contains(&sy) {
+            return None; // clicked outside: just close
+        }
+        let row = ((sy - my - 28) / 18) as usize;
+        let Some(entry) = menu.entries.get(row) else {
+            return None;
+        };
+        match entry.action.clone() {
+            MenuAction::Walk(x, y) => {
+                self.click_marker = Some((x, y));
+                Some(Command::Walk { x, y, run: false })
+            }
+            MenuAction::Attack(index) => {
+                self.player_anim.play_attack();
+                Some(Command::AttackNpc(index))
+            }
+            MenuAction::Talk(index) => Some(Command::NpcTalk(index)),
+            MenuAction::Pickup(x, y, item) => Some(Command::Pickup { x, y, item_id: item }),
+            MenuAction::Examine(text) => {
+                self.push_chat(&text);
+                None
+            }
+            MenuAction::Tab(name) => {
+                self.toggle_tab(name);
+                None
+            }
+            MenuAction::Cancel => None,
+        }
+    }
+
+    /// Toggles the panel behind a tab label.
+    pub fn toggle_tab(&mut self, tab: &str) {
+        match tab {
+            "Inventory" => self.inv_open = !self.inv_open,
+            "Quests" => self.quest_open = !self.quest_open,
+            "Music" => self.music_open = !self.music_open,
+            other => self.push_chat(&format!("The {other} tab opens with a future batch.")),
+        }
+    }
+
+    /// Draws the open context menu: black box, gold header "Choose Option",
+    /// white actions with gold targets — the Java client's look.
+    pub fn draw_menu(&self, screen: &mut Screen, font: &mut Font) {
+        let Some(menu) = &self.menu else {
+            return;
+        };
+        let w = 130;
+        let h = menu.height();
+        let x = menu.x.min(screen.width as i32 - w - 2).max(0);
+        let y = menu.y.min(screen.height as i32 - h - 2).max(0);
+        screen.blend_rect(x, y, w, h, 0x00_00_00, 246);
+        screen.rect_outline(x, y, w, h, 0x00_00_00);
+        screen.rect_outline(x + 1, y + 1, w - 2, h - 2, 0x6B_6B_6B);
+        font.draw(screen, x + 6, y + 6, 13, 0xFF_FF_FF_FF, false, "Choose Option");
+        let mut ry = y + 28;
+        for entry in &menu.entries {
+            if entry.target.is_empty() {
+                font.draw(screen, x + 6, ry, 13, WHITE, false, entry.action_label);
+            } else {
+                let aw = font.width(13, entry.action_label) as i32;
+                font.draw(screen, x + 6, ry, 13, WHITE, false, entry.action_label);
+                font.draw(screen, x + 6 + aw + 5, ry, 13, GOLD, false, &entry.target);
+            }
+            ry += 18;
+        }
+    }
+
+    /// The real tab strip at the bottom of the screen (#57): the 14
+    /// interface-548 sideicons (combat, skills, quest, inventory, equipment,
+    /// prayer, magic, friends, ignore, clan, settings, emotes, music, run)
+    /// drawn from the real index-8 sprite packs.
+    pub const TAB_STRIP_H: i32 = 40;
+
+    fn tab_strip_rect(screen_w: i32) -> (i32, i32, i32) {
+        let n = crate::sprites::TAB_ICONS.len() as i32;
+        let cell = 36;
+        let w = n * cell;
+        let x = (screen_w - w) / 2;
+        (x, x + w, cell)
+    }
+
+    /// Which tab label sits at (`sx`, `sy`), if any.
+    pub fn tab_hit(&self, screen_w: i32, screen_h: i32, sx: f32, sy: f32) -> Option<&'static str> {
+        let (x0, x1, cell) = Self::tab_strip_rect(screen_w);
+        let (sx, sy) = (sx as i32, sy as i32);
+        let y = screen_h - Self::TAB_STRIP_H - 4;
+        if sy < y || sy > y + Self::TAB_STRIP_H {
+            return None;
+        }
+        if sx < x0 || sx >= x1 {
+            return None;
+        }
+        let idx = ((sx - x0) / cell) as usize;
+        crate::sprites::TAB_ICONS.get(idx).map(|(label, ..)| *label)
+    }
+
+    fn draw_tabs(&mut self, screen: &mut Screen, _font: &mut Font) {
+        let (x0, _x1, cell) = Self::tab_strip_rect(screen.width as i32);
+        let y = screen.height as i32 - Self::TAB_STRIP_H - 4;
+        // the classic tab strip backdrop
+        screen.blend_rect(x0 - 6, y - 4, cell * 14 + 12, Self::TAB_STRIP_H + 10, BLACK, 160);
+        screen.rect_outline(x0 - 6, y - 4, cell * 14 + 12, Self::TAB_STRIP_H + 10, 0x54_4A_38);
+        for (i, (_label, group, _, _)) in crate::sprites::TAB_ICONS.iter().enumerate() {
+            let cx = x0 + i as i32 * cell + 2;
+            let cy = y + 2;
+            self.sprites.draw_pack(screen, *group, 0, cx, cy);
+        }
     }
 
     /// The bank panel rectangle (left of the item panel).
@@ -1799,12 +2016,18 @@ impl GameState {
                 );
             }
         }
-        // shop panel
-        if let Some((_, entries)) = &self.shop {
+        // shop panel — the real interface 60 frame behind the rows (#57)
+        if let Some((_, entries)) = self.shop.clone() {
             let (x, y, bw, _bh) = Self::bank_rect(w);
-            screen.blend_rect(x, y, bw, 300, BLACK, 220);
-            screen.rect_outline(x, y, bw, 300, GOLD);
-            font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Shop");
+            let real_frame = self.sprites.has_cache() && self.ifaces.is_loaded();
+            if real_frame {
+                self.draw_real_frame(screen, font, 60, x - 14, y - 25);
+            } else {
+                screen.blend_rect(x, y, bw, 300, BLACK, 220);
+                screen.rect_outline(x, y, bw, 300, GOLD);
+            }
+            let title_y = if real_frame { y + 6 } else { y + 6 };
+            font.draw(screen, x + 10, title_y, 14, GOLD, true, "Shop");
             font.draw(
                 screen,
                 x + 10,
@@ -1831,12 +2054,19 @@ impl GameState {
                 ry += 22;
             }
         }
-        // bank panel
+        // bank panel — the real interface 762 frame behind the rows (#57)
         if self.bank_open {
             let (x, y, bw, _bh) = Self::bank_rect(w);
-            screen.blend_rect(x, y, bw, 300, BLACK, 220);
-            screen.rect_outline(x, y, bw, 300, GOLD);
-            font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Bank");
+            let real_frame = self.sprites.has_cache() && self.ifaces.is_loaded();
+            if real_frame {
+                // "The Bank of RuneScape" header and the stone interior are
+                // part of the real group (child 24 / sprite 297)
+                self.draw_real_frame(screen, font, 762, x - 14, y - 25);
+            } else {
+                screen.blend_rect(x, y, bw, 300, BLACK, 220);
+                screen.rect_outline(x, y, bw, 300, GOLD);
+                font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Bank");
+            }
             font.draw(
                 screen,
                 x + 10,
@@ -2022,6 +2252,25 @@ impl GameState {
             false,
             &prompt,
         );
+        // the real tab strip + the open context menu (#57)
+        self.draw_tabs(screen, font);
+        self.draw_menu(screen, font);
+    }
+
+    /// Renders a real interface group's frame at `origin` — sprites, text
+    /// and layout from the cache definitions (the bank's 762, the shop's
+    /// 60). Rows are drawn on top by the caller.
+    fn draw_real_frame(&mut self, screen: &mut Screen, font: &mut Font, group: i32, ox: i32, oy: i32) {
+        let store = &self.ifaces;
+        let sprites = &mut self.sprites;
+        let mut ctx = crate::ifaces::WidgetDraw {
+            store,
+            group,
+            overrides: &|_, _| None,
+            colors: &|_, _| None,
+            sprites: Some(sprites),
+        };
+        crate::ifaces::draw_interface(screen, font, &mut ctx, (ox, oy));
     }
 }
 
@@ -2361,6 +2610,93 @@ mod tests {
     }
 
     #[test]
+
+    #[test]
+    fn context_menu_builds_and_picks() {
+        let mut s = state();
+        // an NPC under the cursor (talkable Cook) + a tile + cancel
+        s.npcs.insert(
+            4,
+            NpcView {
+                index: 4,
+                npc_id: 278,
+                x: 3222,
+                y: 3218,
+                plane: 0,
+                hp_pct: 100,
+                talkable: 1,
+            },
+        );
+        let (nx, ny) = s.camera.world_to_screen(640.0, 480.0, 3222, 3218);
+        s.build_menu(640.0, 480.0, nx, ny);
+        let menu = s.menu.as_ref().expect("menu built");
+        assert!(menu.entries.iter().any(|e| e.action_label == "Talk-to"));
+        assert!(menu.entries.iter().any(|e| e.action_label == "Attack"));
+        assert!(menu.entries.iter().any(|e| e.action_label == "Walk here"));
+        assert_eq!(menu.entries.last().unwrap().action_label, "Cancel");
+        // pick "Talk-to" (row 0): the talk command fires and the menu closes
+        let cmd = s.menu_pick(nx, ny + 30.0);
+        assert!(matches!(cmd, Some(Command::NpcTalk(4))));
+        assert!(s.menu.is_none(), "picking closes the menu");
+    }
+
+    #[test]
+    fn context_menu_cancel_and_outside_click() {
+        let mut s = state();
+        s.build_menu(640.0, 480.0, 320.0, 240.0); // empty area: Walk here + Cancel
+        let menu = s.menu.as_ref().unwrap();
+        let cancel_row = menu.entries.iter().position(|e| e.action_label == "Cancel").unwrap();
+        let cmd = s.menu_pick(320.0, 240.0 + 28.0 + cancel_row as f32 * 18.0 + 2.0);
+        assert!(cmd.is_none(), "cancel fires nothing");
+        assert!(s.menu.is_none());
+        // a second menu click outside the box just closes
+        s.build_menu(640.0, 480.0, 320.0, 240.0);
+        let cmd = s.menu_pick(10.0, 10.0);
+        assert!(cmd.is_none());
+        assert!(s.menu.is_none());
+    }
+
+    #[test]
+    fn tab_strip_hits_and_toggles() {
+        let mut s = state();
+        let (x0, _x1, cell) = GameState::tab_strip_rect(1024);
+        let y = 768 - GameState::TAB_STRIP_H - 4 + 5;
+        // the 4th tab (Inventory) opens/closes the item panel
+        let inv_x = x0 as f32 + 3.0 * cell as f32 + 4.0;
+        assert_eq!(s.tab_hit(1024, 768, inv_x, y as f32), Some("Inventory"));
+        assert!(s.inv_open);
+        s.toggle_tab("Inventory");
+        assert!(!s.inv_open);
+        // quests + music toggles
+        s.toggle_tab("Quests");
+        assert!(s.quest_open);
+        s.toggle_tab("Music");
+        assert!(s.music_open);
+        // between strips / above it misses
+        assert!(s.tab_hit(1024, 768, 4.0, 4.0).is_none());
+    }
+
+    #[test]
+    fn bank_and_shop_draw_with_real_or_fallback_frames() {
+        // without the cache the custom panels still draw (no panic, pixels)
+        let mut s = state();
+        s.bank_open = true;
+        s.bank.push(InvItemView {
+            slot: 0,
+            item_id: 995,
+            amount: 250,
+            name: "Coins".into(),
+        });
+        let mut screen = Screen::new(1024, 768);
+        let mut font = Font::embedded();
+        s.draw(&mut screen, &mut font);
+        assert!(screen.buf.iter().any(|p| *p != 0));
+        // the bank rows are clickable in the same places as before (#43 e2e)
+        let (bx, by, bw, _) = GameState::bank_rect(1024);
+        let cmd = s.click_bank(1024.0, (bx + bw / 2) as f32, (by + 30) as f32, false);
+        assert!(matches!(cmd, Some(Command::BankAction { slot: 0, .. })));
+    }
+
     fn draw_produces_varied_pixels() {
         let mut s = state();
         s.npcs.insert(

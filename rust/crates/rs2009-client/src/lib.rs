@@ -24,6 +24,7 @@ pub mod render;
 pub mod render_gpu;
 pub mod session;
 pub mod smoke;
+pub mod sprites;
 pub mod world;
 
 pub use app::{App, ClientState, LoginState};

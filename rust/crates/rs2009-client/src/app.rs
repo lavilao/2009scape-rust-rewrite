@@ -118,12 +118,50 @@ pub struct App {
     pub world_name: String,
     /// The music engine (#54): starts with the login theme, area track in game.
     pub music: crate::audio::MusicEngine,
+    /// The real 530 sprite packs: the title background and logo (#57).
+    pub sprites: crate::sprites::SpriteCache,
     /// The area track currently playing (change detection).
     music_area: u16,
     /// Last seen skill levels (level-up jingle detection).
     skill_levels: std::collections::HashMap<u8, u8>,
     /// Master volume before M toggles mute.
     muted: bool,
+}
+
+
+/// Nearest-neighbour sprite draw with a float scale (the title background
+/// covers windows of any size; 1.0 draws 1:1).
+fn draw_sprite_scaled(
+    s: &mut Screen,
+    pack: &rs2009_protocol::cache::SpritePack,
+    child: usize,
+    x: i32,
+    y: i32,
+    scale: f64,
+) {
+    let Some(c) = pack.children.get(child) else { return };
+    let (w, h) = (c.width as usize, c.height as usize);
+    let (dw, dh) = ((w as f64 * scale) as usize, (h as f64 * scale) as usize);
+    for dy in 0..dh {
+        let py = y + dy as i32;
+        if py < 0 || py >= s.height as i32 {
+            continue;
+        }
+        let sy = ((dy as f64 / scale) as usize).min(h - 1);
+        for dx in 0..dw {
+            let px = x + dx as i32;
+            if px < 0 || px >= s.width as i32 {
+                continue;
+            }
+            let sx = ((dx as f64 / scale) as usize).min(w - 1);
+            let idx = c.pixels[sy * w + sx] as usize;
+            if idx == 0 {
+                continue;
+            }
+            let Some(rgb) = pack.palette.get(idx) else { continue };
+            s.buf[py as usize * s.width + px as usize] = 0xFF_00_00_00 | (rgb & 0xFF_FF_FF);
+        }
+    }
 }
 
 impl App {
@@ -152,6 +190,7 @@ impl App {
         mute: bool,
     ) -> Self {
         let music = crate::audio::MusicEngine::start(cache_dir.as_deref(), mute);
+        let sprites = crate::sprites::SpriteCache::new(cache_dir.as_deref());
         Self {
             state: ClientState::Login,
             login: LoginState {
@@ -178,6 +217,7 @@ impl App {
             cache_dir,
             world_name,
             music,
+            sprites,
             music_area: u16::MAX,
             skill_levels: Default::default(),
             muted: false,
@@ -385,11 +425,24 @@ impl App {
         let f = &mut self.font;
         s.clear(DARK);
 
+        // the real 530 title screen (#57): the 956x503 login artwork
+        // stretched to cover the window, with the real logo above the form
+        let (bg_w, bg_h) = (956usize, 503usize);
+        let scale = (s.width as f64 / bg_w as f64).max(s.height as f64 / bg_h as f64);
+        if let Some(pack) = self.sprites.pack(crate::sprites::TITLE_BG_GROUP) {
+            draw_sprite_scaled(s, &pack, 0, 0, 0, scale);
+            // dim the artwork so the form reads (the real client does this)
+            s.blend_rect(0, 0, s.width as i32, s.height as i32, 0x00_00_00, 120);
+        }
         let cx = s.width as i32 / 2;
         let mut y = s.height as i32 / 5;
-
-        f.draw(s, cx - 150, y, 42, GOLD, true, "2009Scape");
-        y += 56;
+        if let Some(logo) = self.sprites.pack_named(crate::sprites::LOGO_NAME) {
+            crate::sprites::SpriteCache::draw(s, &logo, 0, cx - 180, y - 14);
+            y += 44;
+        } else {
+            f.draw(s, cx - 150, y, 42, GOLD, true, "2009Scape");
+            y += 56;
+        }
         f.draw(
             s,
             cx - 172,
@@ -694,6 +747,31 @@ impl ApplicationHandler for App {
                     let right = button == MouseButton::Right;
                     if let (Some(game), Some(session)) = (&mut self.game, &self.session) {
                         let (w, h) = (self.screen.width as f32, self.screen.height as f32);
+                        // an open context menu swallows the next click (#57)
+                        if game.menu.is_some() {
+                            let cmd = if right {
+                                game.menu = None; // right-click again: rebuild below
+                                None
+                            } else {
+                                game.menu_pick(self.mouse.0, self.mouse.1)
+                            };
+                            if let Some(cmd) = cmd {
+                                session.send(cmd);
+                            }
+                            return;
+                        }
+                        // the real tab strip (issue #57)
+                        if !right {
+                            if let Some(tab) = game.tab_hit(
+                                self.screen.width as i32,
+                                self.screen.height as i32,
+                                self.mouse.0,
+                                self.mouse.1,
+                            ) {
+                                game.toggle_tab(tab);
+                                return;
+                            }
+                        }
                         // the minimap walks on click (before other routing)
                         let mut cmd = None;
                         if !right {
@@ -719,6 +797,12 @@ impl ApplicationHandler for App {
                             None if !right => game.click(w, h, self.mouse.0, self.mouse.1, false),
                             None => None,
                         };
+                        // right-click with no action: open the Java-style
+                        // context menu at the cursor (#57)
+                        if cmd.is_none() && right {
+                            game.build_menu(w, h, self.mouse.0, self.mouse.1);
+                            return;
+                        }
                         if let Some(cmd) = cmd {
                             // the jukebox stays client-side
                             if let Command::PlayMusic(track) = cmd {

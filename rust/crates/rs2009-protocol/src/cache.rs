@@ -1392,3 +1392,168 @@ mod tests {
         assert!((300..=900).contains(&blocked), "blocked={blocked}");
     }
 }
+
+// ---- index 8 sprite packs (the media archive) -------------------------------
+//
+// Byte format from the deobfuscated 435-series client
+// (runejs refactored-client-435, MovedStatics.decodeImageData); the same
+// pack format lives in the rev-530 index 8. One group = one pack of
+// `child_count` sub-sprites sharing a palette, laid out tail-first:
+//
+//   [pixels...][palette (3 bytes per entry)][per-child dims][pack header]
+//   header (read from the tail): u16 childCount, u16 maxWidth, u16 maxHeight,
+//   u8 paletteSize-1, then childCount x u16 offsetX/offsetY/width/height.
+
+/// One sub-sprite of a pack: palette indices (0 = transparent).
+#[derive(Debug, Clone)]
+pub struct SpriteChild {
+    pub offset_x: u16,
+    pub offset_y: u16,
+    pub width: u16,
+    pub height: u16,
+    /// `width * height` palette indices; index 0 is transparent.
+    pub pixels: Vec<u8>,
+}
+
+/// A decoded sprite pack (index 8 group).
+#[derive(Debug, Clone)]
+pub struct SpritePack {
+    pub max_width: u16,
+    pub max_height: u16,
+    /// 24-bit RGB entries (converted from the cache's 3-byte mediums).
+    pub palette: Vec<u32>,
+    pub children: Vec<SpriteChild>,
+}
+
+/// Palette entry 0 is transparent; entries store 24-bit RGB.
+fn medium_rgb(v: u32) -> u32 {
+    v & 0x00FF_FFFF
+}
+
+impl DiskCache {
+    /// Decodes sprite pack `group` from index 8 (the media archive).
+    /// `Ok(None)` when the group is absent.
+    pub fn sprite_pack(&self, group: u16) -> Result<Option<SpritePack>, CacheError> {
+        let Ok(data) = self.read_data(8, group) else {
+            return Ok(None);
+        };
+        if data.len() < 10 {
+            return Ok(None);
+        }
+        decode_sprite_pack(&data)
+            .map(Some)
+            .map_err(|msg| CacheError::CorruptRefTable(format!("sprite pack {group}: {msg}")))
+    }
+
+    /// Decodes the sprite pack named `name` (reference-table name hash).
+    pub fn sprite_pack_named(&self, name: &str) -> Result<Option<SpritePack>, CacheError> {
+        let table = self.ref_table(8)?;
+        let Some(group) = table.find_name(name) else {
+            return Ok(None);
+        };
+        self.sprite_pack(group)
+    }
+
+    /// Every sprite pack group id in index 8.
+    pub fn sprite_pack_ids(&self) -> Result<Vec<u16>, CacheError> {
+        Ok(self.ref_table(8)?.ids.clone())
+    }
+}
+
+/// Decodes one pack buffer (the 435 tail-first layout above).
+pub fn decode_sprite_pack(data: &[u8]) -> Result<SpritePack, &'static str> {
+    let len = data.len();
+    if len < 10 {
+        return Err("too short");
+    }
+    let u16be = |pos: usize| -> Result<u16, &'static str> {
+        data.get(pos..pos + 2)
+            .map(|b| u16::from_be_bytes([b[0], b[1]]))
+            .ok_or("short u16")
+    };
+    let child_count = u16be(len - 2)? as usize;
+    if child_count == 0 || child_count > 512 {
+        return Err("bad child count");
+    }
+    // pack header: max dims + palette size
+    let header = len.checked_sub(7 + child_count * 8).ok_or("header underflow")?;
+    let max_width = u16be(header)?;
+    let max_height = u16be(header + 2)?;
+    let palette_size = 1 + (data[header + 4] as usize);
+    if palette_size > 256 {
+        return Err("bad palette size");
+    }
+    // per-child dims follow the header
+    let dims = header + 5;
+    let u16dims = |i: usize| -> Result<u16, &'static str> {
+        u16be(dims + i * 2)
+    };
+    let mut offset_x = Vec::with_capacity(child_count);
+    let mut offset_y = Vec::with_capacity(child_count);
+    let mut widths = Vec::with_capacity(child_count);
+    let mut heights = Vec::with_capacity(child_count);
+    for c in 0..child_count {
+        offset_x.push(u16dims(c)?);
+    }
+    for c in 0..child_count {
+        offset_y.push(u16dims(child_count + c)?);
+    }
+    for c in 0..child_count {
+        widths.push(u16dims(child_count * 2 + c)?);
+    }
+    for c in 0..child_count {
+        heights.push(u16dims(child_count * 3 + c)?);
+    }
+    // palette (3 bytes per entry, entry 0 transparent) sits before the
+    // per-child dims block: len - 7 - count*8 + 3 - paletteSize*3
+    let palette_start = header
+        .checked_add(3)
+        .and_then(|p| p.checked_sub(palette_size * 3))
+        .ok_or("palette underflow")?;
+    let mut palette = vec![0u32; palette_size];
+    for (p, slot) in palette.iter_mut().enumerate().skip(1) {
+        let pos = palette_start + (p - 1) * 3;
+        let bytes = data.get(pos..pos + 3).ok_or("short palette")?;
+        let rgb = medium_rgb(((bytes[0] as u32) << 16) | ((bytes[1] as u32) << 8) | bytes[2] as u32);
+        *slot = if rgb == 0 { 1 } else { rgb };
+    }
+    // pixels run from the start of the buffer; one order byte per child
+    let mut pos = 0usize;
+    let mut children = Vec::with_capacity(child_count);
+    for c in 0..child_count {
+        let (w, h) = (widths[c] as usize, heights[c] as usize);
+        let area = w.checked_mul(h).ok_or("area overflow")?;
+        if w > 4096 || h > 4096 || area > 4 * 1024 * 1024 {
+            return Err("child too large");
+        }
+        let order = *data.get(pos).ok_or("short order byte")?;
+        pos += 1;
+        let mut pixels = vec![0u8; area];
+        let src = data.get(pos..pos + area).ok_or("short pixel block")?;
+        pos += area;
+        if order == 0 {
+            // row-major
+            pixels.copy_from_slice(src);
+        } else {
+            // column-major: for each x, walk the column
+            for x in 0..w {
+                for (yi, b) in src[x * h..x * h + h].iter().enumerate() {
+                    pixels[w * yi + x] = *b;
+                }
+            }
+        }
+        children.push(SpriteChild {
+            offset_x: offset_x[c],
+            offset_y: offset_y[c],
+            width: widths[c],
+            height: heights[c],
+            pixels,
+        });
+    }
+    Ok(SpritePack {
+        max_width,
+        max_height,
+        palette,
+        children,
+    })
+}

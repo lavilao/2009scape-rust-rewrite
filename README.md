@@ -72,7 +72,7 @@ The client renders in 3D (real terrain from the cache) whenever a GPU is
 available; `--renderer sw` forces the software top-down view (what CI and
 headless machines use).
 
-## What works (289 tests green)
+## What works (295 tests green)
 
 | Piece | State | Issue |
 | --- | --- | --- |
@@ -91,7 +91,7 @@ headless machines use).
 | 3D renderer (GPU) | wgpu backend (ADR 001): real 3D terrain mesh from the cache (heights + palette, per-face RS lighting), RS-style orbit camera (arrows/wheel), ray picking so click-to-walk/attack/pickup works on the 3D world, HUD alpha-composited on top; automatic software fallback (`--renderer sw`) | [#38](https://github.com/lavilao/2009scape-rust-rewrite/issues/38)–[#40](https://github.com/lavilao/2009scape-rust-rewrite/issues/40) |
 | World objects in 3D | the region's `l`-file locs render as **real cache models** (castle walls, fences, scenery) — 45,460 of the cache's 45,469 model files decode byte-exactly; trees/rocks/fishing spots draw their true models, depleted trees become the real tree stump | [#41](https://github.com/lavilao/2009scape-rust-rewrite/issues/41) |
 | Real models + animations | NPCs and the player are real composite models with recolours, animated with real cache sequences (skeletons + framemaps, upstream label transforms): idle/walk per NPC type, player attack animation and facing | [#42](https://github.com/lavilao/2009scape-rust-rewrite/issues/42) |
-| Real 530 interfaces (engine) | The widget engine decodes the real IF definitions from cache index 3 — 834 groups / 31,622 components parse (both IF1 and the 2008-HD IF3 format, ported from the deobfuscated 530 client) — and renders the widget tree (layers, rectangles, text, item grids, RS layout modes). The quest journal (Q) now draws through the real interface 275 layouts; custom panels remain as the no-cache fallback | [#56](https://github.com/lavilao/2009scape-rust-rewrite/issues/56) |
+| Real 530 interfaces everywhere | The widget engine decodes the real IF definitions from cache index 3 — 834 groups / 31,622 components parse (IF1 + the 2008-HD IF3 format) — **and the real sprites from index 8** (the 435-series tail-first pack layout; all 1,709 packs decode). The quest journal draws through interface 275; **the bank renders behind the real interface 762 frame** ("Bank of RuneScape" header and stone interior sprites) and **the shop behind interface 60**; **the login screen shows the real 956x503 title artwork and the logo**; **the bottom tab strip shows the 14 real interface-548 sideicons** (combat, skills, quest, inventory, equipment, prayer, magic, friends, ignore, clan, settings, emotes, music, run — the inventory/quest/music tabs toggle their panels); **right-click opens the Java-style context menu** ("Choose Option" header, Attack/Talk-to/Take/Walk here/Cancel with yellow targets). Custom panels remain as the no-cache fallback | [#56](https://github.com/lavilao/2009scape-rust-rewrite/issues/56), [#57](https://github.com/lavilao/2009scape-rust-rewrite/issues/57) |
 | Native client | winit window, wgpu GPU renderer with software fallback, login screen, world render from cache with procedural fallback, HUD (chat, position, energy, FPS), NPC/ground-item/object overlays + labels, inventory panel | [#24](https://github.com/lavilao/2009scape-rust-rewrite/issues/24)–[#28](https://github.com/lavilao/2009scape-rust-rewrite/issues/28) |
 | Launcher | `run / init-db / reset-db / grant-admin / validate-config / sync-cache / fetch-cache`; boots the native client (Java client stays opt-in via `client.jar`) | [#35](https://github.com/lavilao/2009scape-rust-rewrite/issues/35) |
 | Database | SQLite port of the MariaDB `global.sql`: bcrypt accounts, saves, 24-skill highscores, GE offers, world rows — no mysqld | [#3](https://github.com/lavilao/2009scape-rust-rewrite/issues/3) |
@@ -104,9 +104,10 @@ headless machines use).
 - **Ambient SFX** — door creaks, chops and mining ticks use the client's
   oscillator-synth definitions (not cache files); a future batch ports
   that engine for full audio parity.
-- **Real 530 interfaces everywhere** — the engine + quest journal landed
-  (#56); the bank/shop/inventory/tabs screens switch from custom panels to
-  the real layouts (with sprite decoding from index 8) in #57.
+- **Real 530 interfaces, deeper** — the engine, sprites, title screen,
+  bank/shop frames, tab strip and context menu landed (#56 #57); next:
+  render item inventory models into the grid cells, and the chatbox/HP
+  orbs from interface 548.
 - **More quests** — 19 of the ~130 quests ship today (5 + 6 in the first
   two batches, 8 more in batch 3 #58 including Dragon Slayer); the
   framework (dialogue trees, stages, hand-ins, QP/skill gates, kill
@@ -130,7 +131,7 @@ JS5 **43593** (the real singleplayer defaults).
 
 ```bash
 cd rust
-cargo test --workspace        # 289 tests incl. live client↔server e2e:
+cargo test --workspace        # 295 tests incl. live client↔server e2e:
                               # login → walk → ::pos → kill a Man → loot →
                               # equip → chop a tree for logs + XP → logout,
                               # plus: a full Romeo & Juliet quest run,

@@ -24,3 +24,4 @@ cpal = "0.18"
 rs2009-config.workspace = true
 rs2009-db.workspace = true
 rs2009-server.workspace = true
+image = { version = "0.25", default-features = false, features = ["png"] }
