@@ -270,7 +270,7 @@ pub async fn handle_game_connection(
             .expect("player just logged in");
         (
             player.position,
-            w.npc_list_frame(),
+            w.npc_list_frame_for(player.position),
             w.ground_item_list_frame(),
             w.object_list_frame(),
         )

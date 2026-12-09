@@ -278,8 +278,16 @@ impl TerrainMap {
                 self.ensure_chunk(cx + dx, cy + dy);
             }
         }
+        // Only warm the chunks around the spawn plus the NPCs that sit
+        // within a few chunks of it; the full spawn population spans the
+        // whole map and loading every chunk up front exhausts memory.
+        let spawn_cx = (spawn.x / 64) as i32;
+        let spawn_cy = (spawn.y / 64) as i32;
         for npc in npcs {
-            self.ensure_chunk((npc.position.x / 64) as i32, (npc.position.y / 64) as i32);
+            let (cx, cy) = ((npc.position.x / 64) as i32, (npc.position.y / 64) as i32);
+            if (cx - spawn_cx).abs() <= 4 && (cy - spawn_cy).abs() <= 4 {
+                self.ensure_chunk(cx, cy);
+            }
         }
     }
 
