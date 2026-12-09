@@ -561,6 +561,42 @@ pub fn item_action_label(item_id: u16) -> &'static str {
     }
 }
 
+/// True for the enchanted jewellery pieces of upstream
+/// `EnchantedJewellery.kt` (#107): they keep "Wear" as the left-click and
+/// gain a "Rub" teleport option in the right-click menu.
+pub fn is_enchanted_jewellery(item_id: u16) -> bool {
+    matches!(
+        item_id,
+        // ring of dueling (8)..(1)
+        2552 | 2554 | 2556 | 2558 | 2560 | 2562 | 2564 | 2566
+        // amulet of glory (4)..(0) and glory (t) (4)..(0)
+        | 1712 | 1710 | 1708 | 1706 | 1704
+        | 10354 | 10356 | 10358 | 10360 | 10362
+        // games necklace (8)..(1)
+        | 3853 | 3855 | 3857 | 3859 | 3861 | 3863 | 3865 | 3867
+        // digsite pendant (5)..(1)
+        | 11194 | 11193 | 11192 | 11191 | 11190
+        // combat bracelet (4)..(0)
+        | 11118 | 11120 | 11122 | 11124 | 11126
+        // skills necklace (4)..(0)
+        | 11105 | 11107 | 11109 | 11111 | 11113
+        // ring of slaying (8)..(1)
+        | 13281 | 13282 | 13283 | 13284 | 13285 | 13286 | 13287 | 13288
+        // ring of life
+        | 2570
+    )
+}
+
+/// A secondary right-click action for an inventory item (#107).
+/// Today only enchanted jewellery adds "Rub" (teleport).
+pub fn item_secondary_action(item_id: u16) -> Option<(u8, &'static str)> {
+    if is_enchanted_jewellery(item_id) && item_action_for(item_id) != item_action::RUB {
+        Some((item_action::RUB, "Rub"))
+    } else {
+        None
+    }
+}
+
 /// One entity's animation state: which sequence is playing and where in
 /// it. The caller advances with a frame delta and the model cache
 /// resolves the sequence data.
@@ -1362,6 +1398,14 @@ impl GameState {
                 action: MenuAction::InvItem(item.slot, item_action_for(item.item_id)),
             }];
             if !self.bank_open && self.shop.is_none() && self.trade.is_none() {
+                // enchanted jewellery adds a "Rub" teleport option (#107)
+                if let Some((action, verb)) = item_secondary_action(item.item_id) {
+                    entries.push(MenuEntry {
+                        action_label: verb,
+                        target: label.clone(),
+                        action: MenuAction::InvItem(item.slot, action),
+                    });
+                }
                 entries.push(MenuEntry {
                     action_label: "Use",
                     target: label.clone(),
@@ -4135,6 +4179,33 @@ mod tests {
             assert_eq!(item_action_for(lamp), item_action::RUB, "lamp {lamp}");
             assert_eq!(item_action_label(lamp), "Rub", "lamp {lamp}");
         }
+    }
+
+    #[test]
+    fn enchanted_jewellery_keeps_wear_and_adds_rub() {
+        // every upstream jewellery id (#107) keeps the Wear left-click and
+        // gains a Rub option in the right-click menu
+        for j in [
+            2552, 2554, 2556, 2558, 2560, 2562, 2564, 2566, 1712, 1710, 1708, 1706, 1704, 10354,
+            10356, 10358, 10360, 10362, 3853, 3855, 3857, 3859, 3861, 3863, 3865, 3867, 11194,
+            11193, 11192, 11191, 11190, 11118, 11120, 11122, 11124, 11126, 11105, 11107, 11109,
+            11111, 11113, 13281, 13282, 13283, 13284, 13285, 13286, 13287, 13288, 2570,
+        ] {
+            assert!(is_enchanted_jewellery(j), "jewellery {j}");
+            assert_eq!(
+                item_action_for(j),
+                item_action::EQUIP,
+                "jewellery {j} wears"
+            );
+            assert_eq!(
+                item_secondary_action(j),
+                Some((item_action::RUB, "Rub")),
+                "jewellery {j} rubs"
+            );
+        }
+        // a plain sword has no secondary action
+        assert_eq!(item_secondary_action(1277), None);
+        assert!(!is_enchanted_jewellery(1277));
     }
 
     #[test]

@@ -2314,26 +2314,136 @@ impl WorldState {
                 None => return,
             }
         };
-        if crate::lamps::lamp_for(item_id).is_none() {
-            return; // not a lamp: nothing to rub
+        if crate::lamps::lamp_for(item_id).is_some() {
+            if let Some(player) = self.players.get_mut(username) {
+                player.pending_lamp = Some((slot, None));
+                player.pending_fletch = None; // one menu at a time
+                player.pending_jewellery = None;
+            }
+            let options = crate::lamps::SKILL_GROUPS
+                .iter()
+                .map(|(name, _)| (*name).to_string())
+                .collect();
+            self.send_to(
+                username,
+                &packets::encode_dialogue(&packets::DialogueView {
+                    npc_index: 0,
+                    name: "Lamp".into(),
+                    line: "Which skill would you like the lamp's experience in?".into(),
+                    options,
+                }),
+            );
+            return;
+        }
+        // enchanted jewellery (#107): rub opens the destination menu, or
+        // teleports at once for the single-destination pieces
+        if let Some(family_index) = crate::jewellery::family_index(item_id) {
+            self.start_jewellery(username, slot, family_index);
+        }
+    }
+
+    // ---- enchanted jewellery (#107) -----------------------------------------
+
+    /// Opens the destination menu of an enchanted jewellery piece. Pieces
+    /// with no options (digsite pendant, ring of life) teleport on the spot.
+    fn start_jewellery(&mut self, username: &str, slot: u8, family_index: usize) {
+        let Some(family) = crate::jewellery::JEWELLERY.get(family_index) else {
+            return;
+        };
+        if family.options.is_empty() {
+            self.teleport_with_jewellery(username, slot, family_index, 0);
+            return;
         }
         if let Some(player) = self.players.get_mut(username) {
-            player.pending_lamp = Some((slot, None));
+            player.pending_jewellery = Some((slot, family_index as u8));
             player.pending_fletch = None; // one menu at a time
+            player.pending_lamp = None;
         }
-        let options = crate::lamps::SKILL_GROUPS
-            .iter()
-            .map(|(name, _)| (*name).to_string())
-            .collect();
+        let options = family.options.iter().map(|s| (*s).to_string()).collect();
         self.send_to(
             username,
             &packets::encode_dialogue(&packets::DialogueView {
                 npc_index: 0,
-                name: "Lamp".into(),
-                line: "Which skill would you like the lamp's experience in?".into(),
+                name: family.name.into(),
+                line: "Where would you like to teleport to?".into(),
                 options,
             }),
         );
+    }
+
+    /// Teleports to one jewellery destination and drains a charge: the item
+    /// swaps to its next lower-charge id, or is consumed/left as its depleted
+    /// base item on the last charge. "Nowhere" options do nothing.
+    fn teleport_with_jewellery(
+        &mut self,
+        username: &str,
+        slot: u8,
+        family_index: usize,
+        option: u8,
+    ) {
+        let Some(family) = crate::jewellery::JEWELLERY.get(family_index) else {
+            return;
+        };
+        // "Nowhere" and out-of-range options do not teleport
+        let Some((x, y, plane)) = family.location(option as usize) else {
+            return;
+        };
+        let index = {
+            let Some(player) = self.players.get(username) else {
+                return;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return;
+            };
+            match family.index_of(stack.id) {
+                Some(index) => index,
+                None => return,
+            }
+        };
+        let mut depleted_msg: Option<String> = None;
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return;
+            };
+            if family.is_last(index) {
+                if family.crumble {
+                    if family.depleted != 0 {
+                        player.inventory[slot as usize].id = family.depleted;
+                        if family.name == "Ring of slaying" {
+                            depleted_msg = Some(
+                                "Your Ring of Slaying reverts back into a regular enchanted gem."
+                                    .to_string(),
+                            );
+                        }
+                    } else {
+                        stack_decrement(player, slot);
+                        depleted_msg = Some(format!(
+                            "Your {} crumbles to dust.",
+                            family.name.to_lowercase()
+                        ));
+                    }
+                }
+            } else {
+                player.inventory[slot as usize].id = family.next_id(index);
+            }
+        }
+        let label = family
+            .options
+            .get(option as usize)
+            .copied()
+            .unwrap_or("")
+            .trim_end_matches('.')
+            .to_string();
+        let flavor = if label.is_empty() {
+            "You teleport.".to_string()
+        } else {
+            format!("You teleport to {label}.")
+        };
+        self.teleport_player_plane(username, x, y, plane, &flavor);
+        self.send_item_panels(username);
+        if let Some(msg) = depleted_msg {
+            self.message(username, &msg);
+        }
     }
 
     /// Second lamp menu: the skills of the chosen group.
@@ -2777,6 +2887,7 @@ impl WorldState {
             }
             player.pending_fletch = Some(log);
             player.pending_lamp = None; // one menu at a time
+            player.pending_jewellery = None;
         }
         self.send_to(
             username,
@@ -3261,10 +3372,12 @@ impl WorldState {
             };
             (npc.npc_id, npc.position)
         };
-        // a new conversation abandons an open skill menu (fletching/lamp)
+        // a new conversation abandons an open skill menu (fletching/lamp/
+        // jewellery)
         if let Some(player) = self.players.get_mut(username) {
             player.pending_fletch = None;
             player.pending_lamp = None;
+            player.pending_jewellery = None;
         }
         let Some(player) = self.players.get(username) else {
             return false;
@@ -3482,6 +3595,15 @@ impl WorldState {
                 }
                 Some(chosen) => self.award_lamp(username, slot, chosen, option),
             }
+            return;
+        }
+        // enchanted jewellery destination menu (#107)
+        let pending_jewellery = self
+            .players
+            .get_mut(username)
+            .and_then(|player| player.pending_jewellery.take());
+        if let Some((slot, family)) = pending_jewellery {
+            self.teleport_with_jewellery(username, slot, family as usize, option);
             return;
         }
         let state = {
@@ -4495,7 +4617,13 @@ impl WorldState {
     /// teleports (#58): drop the walk/combat targets, re-anchor the
     /// client's position frame, then send the flavor message.
     fn teleport_player(&mut self, username: &str, x: u16, y: u16, flavor: &str) {
-        let pos = Position { x, y, plane: 0 };
+        self.teleport_player_plane(username, x, y, 0, flavor);
+    }
+
+    /// Same as [`teleport_player`] but on an explicit plane (some jewellery
+    /// destinations, e.g. the Corporeal Beast lair, sit on plane 2).
+    fn teleport_player_plane(&mut self, username: &str, x: u16, y: u16, plane: u8, flavor: &str) {
+        let pos = Position { x, y, plane };
         if let Some(player) = self.players.get_mut(username) {
             player.walk_target = None;
             player.combat_target = None;
@@ -6986,6 +7114,123 @@ mod tests {
         let p = world.players.get("lampy").unwrap();
         assert_eq!(p.skills.xp[packets::skill_id::HITPOINTS], 1154 + 100);
         assert_eq!(p.count_item(crate::lamps::GENIE_LAMP), 0);
+    }
+
+    /// Slots a jewellery piece and rubs it, returning its inventory slot.
+    fn rub_jewellery(world: &mut WorldState, username: &str, item: u16) -> u8 {
+        world.players.get_mut(username).unwrap().add_item(item, 1);
+        let slot = world
+            .players
+            .get(username)
+            .unwrap()
+            .inventory
+            .iter()
+            .position(|s| s.id == item)
+            .expect("jewellery in the pack") as u8;
+        assert!(world.item_action(username, slot, packets::item_action::RUB));
+        slot
+    }
+
+    #[test]
+    fn games_necklace_menu_teleports_and_drains_a_charge() {
+        let mut world = test_world();
+        world.login_player("ruby", "pw").unwrap();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        world.attach_session("ruby", tx);
+        // 3853 = games necklace(8); the menu is family index 4
+        let slot = rub_jewellery(&mut world, "ruby", 3853);
+        assert_eq!(
+            world.players.get("ruby").unwrap().pending_jewellery,
+            Some((slot, 4))
+        );
+        world.dialogue_choice("ruby", 0); // Burthorpe Games Room
+        let p = world.players.get("ruby").unwrap();
+        assert_eq!(
+            (p.position.x, p.position.y, p.position.plane),
+            (2899, 3563, 0)
+        );
+        assert!(p.pending_jewellery.is_none());
+        assert_eq!(p.inventory[slot as usize].id, 3855, "one charge drained");
+        // the remaining charges walk the id down; the 8th rub removes it
+        for _ in 0..7 {
+            assert!(world.item_action("ruby", slot, packets::item_action::RUB));
+            world.dialogue_choice("ruby", 0);
+        }
+        let p = world.players.get("ruby").unwrap();
+        assert!(
+            p.inventory.iter().all(|s| !(3853..=3867).contains(&s.id)),
+            "the last charge crumbles to dust"
+        );
+    }
+
+    #[test]
+    fn games_necklace_corporeal_beast_sits_on_plane_two() {
+        let mut world = test_world();
+        world.login_player("ruby", "pw").unwrap();
+        rub_jewellery(&mut world, "ruby", 3853);
+        world.dialogue_choice("ruby", 4); // Corporeal Beast
+        let p = world.players.get("ruby").unwrap();
+        assert_eq!(
+            (p.position.x, p.position.y, p.position.plane),
+            (2885, 4372, 2)
+        );
+    }
+
+    #[test]
+    fn jewellery_nowhere_option_keeps_the_item() {
+        let mut world = test_world();
+        world.login_player("ruby", "pw").unwrap();
+        // 2552 = ring of dueling(8); option 3 is "Nowhere."
+        let slot = rub_jewellery(&mut world, "ruby", 2552);
+        let before = world.players.get("ruby").unwrap().position;
+        world.dialogue_choice("ruby", 3);
+        let p = world.players.get("ruby").unwrap();
+        assert_eq!(p.position, before, "Nowhere does not teleport");
+        assert_eq!(p.inventory[slot as usize].id, 2552, "and drains no charge");
+    }
+
+    #[test]
+    fn digsite_pendant_rubs_straight_to_the_digsite() {
+        let mut world = test_world();
+        world.login_player("ruby", "pw").unwrap();
+        // 11194 = digsite pendant(5): no menu, teleports off the rub
+        let slot = rub_jewellery(&mut world, "ruby", 11194);
+        let p = world.players.get("ruby").unwrap();
+        assert!(p.pending_jewellery.is_none(), "no menu is opened");
+        assert_eq!(
+            (p.position.x, p.position.y, p.position.plane),
+            (3342, 3445, 0)
+        );
+        assert_eq!(p.inventory[slot as usize].id, 11193, "one charge drained");
+    }
+
+    #[test]
+    fn amulet_of_glory_last_charge_does_not_crumble() {
+        let mut world = test_world();
+        world.login_player("ruby", "pw").unwrap();
+        // 1704 = the uncharged amulet of glory: unlike the crumbling pieces
+        // it teleports and stays in the pack (upstream is not crumble)
+        let slot = rub_jewellery(&mut world, "ruby", 1704);
+        world.dialogue_choice("ruby", 0); // Edgeville
+        let p = world.players.get("ruby").unwrap();
+        assert_eq!((p.position.x, p.position.y), (3087, 3495));
+        assert_eq!(p.inventory[slot as usize].id, 1704, "the glory is kept");
+    }
+
+    #[test]
+    fn ring_of_slaying_last_charge_leaves_the_enchanted_gem() {
+        let mut world = test_world();
+        world.login_player("ruby", "pw").unwrap();
+        // 13288 = ring of slaying(1), the last charge
+        let slot = rub_jewellery(&mut world, "ruby", 13288);
+        world.dialogue_choice("ruby", 0); // Sumona in Pollnivneach
+        let p = world.players.get("ruby").unwrap();
+        assert_eq!((p.position.x, p.position.y), (3361, 2994));
+        assert_eq!(
+            p.inventory[slot as usize].id,
+            crate::jewellery::ENCHANTED_GEM,
+            "the ring reverts to its enchanted gem"
+        );
     }
 
     #[test]
