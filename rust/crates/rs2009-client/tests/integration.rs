@@ -157,8 +157,11 @@ fn play_flow_walk_chat_attack_pickup_e2e() {
                 });
             }
             SessionEvent::NpcList(npcs) => {
+                // pick a real combat target: skip Hans (id 0, talkable and
+                // too strong for a level-1 starter) and every talkable NPC
                 let nearest = npcs
                     .iter()
+                    .filter(|n| n.npc_id != 0 && n.talkable == 0)
                     .min_by_key(|n| (n.x as i32 - 3222).abs() + (n.y as i32 - 3218).abs())
                     .expect("spawn npcs");
                 target = Some(nearest.index);
