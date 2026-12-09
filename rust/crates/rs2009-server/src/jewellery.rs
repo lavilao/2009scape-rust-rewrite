@@ -258,7 +258,7 @@ mod tests {
         assert!(!necklace.is_last(0));
         // plane-2 destination (Corporeal Beast) is preserved
         assert_eq!(necklace.location(4), Some((2885, 4372, 2)));
-        assert_eq!(necklace.location(5), None, "Nowhere does not teleport");
+        assert_eq!(necklace.location(5), None, "no target past the last option");
     }
 
     #[test]

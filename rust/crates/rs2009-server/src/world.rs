@@ -7205,6 +7205,19 @@ mod tests {
     }
 
     #[test]
+    fn amulet_of_glory_last_charge_does_not_crumble() {
+        let mut world = test_world();
+        world.login_player("ruby", "pw").unwrap();
+        // 1704 = the uncharged amulet of glory: unlike the crumbling pieces
+        // it teleports and stays in the pack (upstream is not crumble)
+        let slot = rub_jewellery(&mut world, "ruby", 1704);
+        world.dialogue_choice("ruby", 0); // Edgeville
+        let p = world.players.get("ruby").unwrap();
+        assert_eq!((p.position.x, p.position.y), (3087, 3495));
+        assert_eq!(p.inventory[slot as usize].id, 1704, "the glory is kept");
+    }
+
+    #[test]
     fn ring_of_slaying_last_charge_leaves_the_enchanted_gem() {
         let mut world = test_world();
         world.login_player("ruby", "pw").unwrap();
