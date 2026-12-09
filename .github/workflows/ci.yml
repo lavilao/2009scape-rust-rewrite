@@ -44,7 +44,16 @@ jobs:
         run: cargo clippy --workspace --all-targets
 
       - name: cargo test --workspace
-        run: cargo test --workspace
+        run: |
+          set -o pipefail
+          cargo test --workspace --no-fail-fast 2>&1 | tee /tmp/test.log
+
+      - name: Show failed tests
+        if: failure()
+        run: |
+          names=$(grep -E '^    [A-Za-z0-9_]+::' /tmp/test.log | tr '\n' ' ')
+          echo "::error title=Failed tests::$names"
+          grep -E 'panicked|assertion|left:|right:' /tmp/test.log | tail -20
 
       - name: cargo build --release
         run: cargo build --release --workspace
