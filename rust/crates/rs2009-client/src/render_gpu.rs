@@ -18,6 +18,24 @@ use wgpu::util::DeviceExt;
 pub const SUN: [f32; 3] = [0.35, 1.0, 0.25];
 /// Clear color: light sky blue, like the period client's horizon.
 pub const SKY: [f32; 4] = [0.52, 0.71, 0.93, 1.0];
+/// Depth format of the frame's depth texture. Every pipeline drawn in that
+/// render pass must declare this same format: wgpu rejects a pipeline whose
+/// depth state does not match the pass (a `None` state is only valid when
+/// the pass has no depth attachment).
+pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+
+/// Depth state for the HUD pipeline: it shares the frame's depth pass, so it
+/// declares [`DEPTH_FORMAT`], but it draws last and never writes or tests
+/// depth.
+fn hud_depth_state() -> wgpu::DepthStencilState {
+    wgpu::DepthStencilState {
+        format: DEPTH_FORMAT,
+        depth_write_enabled: Some(false),
+        depth_compare: Some(wgpu::CompareFunction::Always),
+        stencil: Default::default(),
+        bias: Default::default(),
+    }
+}
 
 /// Vertex format shared by terrain and marker meshes.
 #[repr(C)]
@@ -268,7 +286,7 @@ impl GpuRenderer {
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
-                format: wgpu::TextureFormat::Depth32Float,
+                format: DEPTH_FORMAT,
                 depth_write_enabled: Some(true),
                 depth_compare: Some(wgpu::CompareFunction::Less),
                 stencil: Default::default(),
@@ -330,7 +348,7 @@ impl GpuRenderer {
                 compilation_options: Default::default(),
             }),
             primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: None,
+            depth_stencil: Some(hud_depth_state()),
             multisample: wgpu::MultisampleState::default(),
             multiview_mask: None,
             cache: None,
@@ -387,7 +405,7 @@ impl GpuRenderer {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Depth32Float,
+                format: DEPTH_FORMAT,
                 usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
@@ -634,6 +652,18 @@ mod tests {
             .unwrap_or_else(|err| panic!("{name} shader validation: {err}"));
             let _ = info;
         }
+    }
+
+    #[test]
+    fn hud_pipeline_declares_the_frame_depth_format() {
+        // regression: the HUD pipeline had `depth_stencil: None` while the
+        // frame pass carries a depth attachment, which panics wgpu at the
+        // first frame ('Render pipeline targets are incompatible with
+        // render pass')
+        let hud = hud_depth_state();
+        assert_eq!(hud.format, DEPTH_FORMAT);
+        assert_eq!(hud.depth_write_enabled, Some(false));
+        assert_eq!(hud.depth_compare, Some(wgpu::CompareFunction::Always));
     }
 
     #[test]

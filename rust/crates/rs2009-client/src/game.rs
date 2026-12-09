@@ -527,8 +527,10 @@ pub fn item_action_for(item_id: u16) -> u8 {
         317 | 327 | 331 | 335 | 341 | 345 | 349 | 359 | 371 | 377 | 2132 => item_action::COOK,
         // dyes (Goblin Diplomacy): rub on a goblin mail
         1763 | 1765 | 1767 | 1769 => item_action::DYE,
-        // antique lamp (Myths of the White Lands): rub for XP
-        4447 => item_action::RUB,
+        // experience lamps (upstream Lamps.java, #112): rub to pick a skill
+        2528 | 4447 | 12627 | 12628 | 13227 | 11137 | 11139 | 11141 | 11753 | 11754 | 11755
+        | 11185 | 11186 | 11187 | 14574 | 14575 | 14576 | 14580 | 14581 | 14582 | 14633 | 14634
+        | 14635 => item_action::RUB,
         // talismans (Runecrafting #59): locate the altar ruins
         1438 | 1448 | 1444 | 1440 | 1442 | 1446 => item_action::LOCATE,
         // grimy herbs (Herblore #67): left-click cleans them
@@ -1701,10 +1703,17 @@ impl GameState {
         Some(Command::PlayMusic(id))
     }
 
-    /// The dialogue box rectangle (bottom centre).
+    /// The dialogue box rectangle (bottom centre) for two option rows.
     pub fn dialogue_rect(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32) {
+        Self::dialogue_rect_rows(screen_w, screen_h, 2)
+    }
+
+    /// The dialogue box rectangle sized for `rows` option lines: it grows
+    /// 16 px per row above two, so six-row menus (the lamp skill picker)
+    /// fit inside the box.
+    pub fn dialogue_rect_rows(screen_w: i32, screen_h: i32, rows: usize) -> (i32, i32, i32, i32) {
         let w = 420;
-        let h = 130;
+        let h = 130 + (rows.saturating_sub(2) as i32) * 16;
         (screen_w / 2 - w / 2, screen_h - h - 130, w, h)
     }
 
@@ -1716,15 +1725,16 @@ impl GameState {
         sy: f32,
         right_click: bool,
     ) -> Option<Command> {
-        let (_dx, dy, _dw, _dh) = Self::dialogue_rect(screen_w as i32, screen_h as i32);
-        let dy = dy as i32;
-        let (sy,) = (sy as i32,);
-        let _ = right_click;
         let options = self
             .dialogue
             .as_ref()
             .map(|d| d.options.clone())
             .unwrap_or_default();
+        let rows = options.len().max(2);
+        let (_dx, dy, _dw, _dh) = Self::dialogue_rect_rows(screen_w as i32, screen_h as i32, rows);
+        let dy = dy as i32;
+        let (sy,) = (sy as i32,);
+        let _ = right_click;
         if options.is_empty() {
             // "click here to continue" — close locally, tell the server
             self.dialogue = None;
@@ -2837,7 +2847,8 @@ impl GameState {
         let h = screen.height as i32;
         // dialogue box (bottom centre)
         if let Some(view) = &self.dialogue {
-            let (dx, dy, dw, dh) = Self::dialogue_rect(w, h);
+            let rows = view.options.len().max(2);
+            let (dx, dy, dw, dh) = Self::dialogue_rect_rows(w, h, rows);
             screen.blend_rect(dx, dy, dw, dh, BLACK, 220);
             screen.rect_outline(dx, dy, dw, dh, GOLD);
             font.draw(screen, dx + 10, dy + 8, 15, GOLD, true, &view.name);
@@ -4116,6 +4127,14 @@ mod tests {
         assert_eq!(item_action_for(1511), item_action::LIGHT); // logs
         assert_eq!(item_action_for(317), item_action::COOK); // raw shrimp
         assert_eq!(item_action_for(1277), item_action::EQUIP); // sword
+                                                               // every upstream lamp (#112) rubs instead of equipping
+        for lamp in [
+            2528, 4447, 12627, 12628, 13227, 11137, 11139, 11141, 11753, 11754, 11755, 11185,
+            11186, 11187, 14574, 14575, 14576, 14580, 14581, 14582, 14633, 14634, 14635,
+        ] {
+            assert_eq!(item_action_for(lamp), item_action::RUB, "lamp {lamp}");
+            assert_eq!(item_action_label(lamp), "Rub", "lamp {lamp}");
+        }
     }
 
     #[test]
@@ -4197,6 +4216,28 @@ mod tests {
             Some(Command::DialogueChoice(0))
         );
         assert!(s.dialogue.is_none());
+    }
+
+    #[test]
+    fn six_option_menu_grows_and_clicks_every_row() {
+        let mut s = state();
+        // the lamp skill picker sends six rows (#112)
+        s.dialogue = Some(DialogueView {
+            npc_index: 0,
+            name: "Lamp".into(),
+            line: "Which skill?".into(),
+            options: (0..6).map(|i| format!("skill {i}")).collect(),
+        });
+        let (dx, dy, _, h) = GameState::dialogue_rect_rows(640, 480, 6);
+        assert_eq!(h, 130 + 4 * 16, "the box grows for the extra rows");
+        for row in 0..6u8 {
+            let sy = (dy + 54 + row as i32 * 16 + 8) as f32;
+            assert_eq!(
+                s.click_panel(640.0, 480.0, (dx + 20) as f32, sy, false),
+                Some(Command::DialogueChoice(row)),
+                "row {row}"
+            );
+        }
     }
 
     #[test]

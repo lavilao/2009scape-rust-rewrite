@@ -68,6 +68,9 @@ pub struct Player {
     pub spell: u8,
     /// Log chosen with a knife, waiting for the fletching option (#65).
     pub pending_fletch: Option<u16>,
+    /// Lamp awaiting a skill choice (#112): (inventory slot, chosen skill
+    /// group). `None` group = the group menu is open.
+    pub pending_lamp: Option<(u8, Option<u8>)>,
 }
 
 impl Player {
@@ -112,6 +115,7 @@ impl Player {
             active_prayers: 0,
             spell: 255,
             pending_fletch: None,
+            pending_lamp: None,
         };
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
