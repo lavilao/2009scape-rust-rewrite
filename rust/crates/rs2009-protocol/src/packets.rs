@@ -95,6 +95,8 @@ pub mod item_action {
     pub const SMITH: u8 = 8;
     /// Rub a dye on a goblin mail (Goblin Diplomacy).
     pub const DYE: u8 = 9;
+    /// Rub an antique lamp (Myths of the White Lands' 500-XP lamp).
+    pub const RUB: u8 = 10;
 }
 
 /// Server → client: full bank snapshot. Same per-item layout as the

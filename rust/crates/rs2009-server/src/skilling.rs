@@ -44,6 +44,9 @@ pub const OBJECT_COPPER_ROCK: u16 = 2090;
 pub const OBJECT_TIN_ROCK: u16 = 2094;
 pub const OBJECT_IRON_ROCK: u16 = 2093;
 pub const OBJECT_CLAY_ROCK: u16 = 2106;
+/// The blurite rock by Thurgo's hut (a real 530 "Rocks" loc; the
+/// Imcando dwarf's seam — 10 Mining, The Knight's Sword).
+pub const OBJECT_BLURITE_ROCK: u16 = 2110;
 
 const DEFS: &[SkillObjectDef] = &[
     SkillObjectDef {
@@ -144,6 +147,21 @@ const DEFS: &[SkillObjectDef] = &[
         respawn_ticks: 2,
         roll_ticks: 3,
     },
+    SkillObjectDef {
+        // blurite needs 10 Mining — The Knight's Sword's real gate
+        obj_id: OBJECT_BLURITE_ROCK,
+        name: "Blurite rock",
+        skill: skill_id::MINING,
+        req_level: 10,
+        xp: 17.5,
+        product: 668,
+        product_name: "Blurite ore",
+        tool: TOOL_PICKAXE,
+        tool_name: "a pickaxe",
+        verb: "You swing your pickaxe at the rock.",
+        respawn_ticks: 6,
+        roll_ticks: 5,
+    },
 ];
 
 /// The definition behind an object id, when it is a skilling object.
@@ -227,6 +245,11 @@ mod tests {
         assert_eq!(tree.skill, skill_id::WOODCUTTING);
         assert_eq!(tree.product, 1511);
         assert_eq!(tree.tool, TOOL_AXE);
+        // The Knight's Sword gate: blurite needs 10 Mining (#58)
+        let blurite = skill_object_def(OBJECT_BLURITE_ROCK).expect("blurite rock");
+        assert_eq!(blurite.req_level, 10);
+        assert_eq!(blurite.product, 668);
+        assert_eq!(blurite.skill, skill_id::MINING);
     }
 
     #[test]

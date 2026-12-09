@@ -107,6 +107,14 @@ impl ItemDefs {
             ItemDef::weapon(1265, "Bronze pickaxe", 5, false),
             ItemDef::weapon(841, "Shortbow", 0, true),
             ItemDef::shield(1171, "Wooden shield", 0),
+            // quest gear (#58): the anti-dragon shield (Dragon Slayer) and
+            // Silverlight (Demon Slayer) are equippable even without the
+            // upstream item configs (test worlds)
+            ItemDef::shield(1540, "Anti-dragon shield", 0),
+            ItemDef::weapon(2402, "Silverlight", 8, false),
+            // the rune scimitar (melee strength 44 from the upstream
+            // bonuses table) — the strongest F2P weapon
+            ItemDef::weapon(1333, "Rune scimitar", 44, false),
             ItemDef::plain(882, "Bronze arrows"),
             ItemDef::plain(590, "Tinderbox"),
             ItemDef::plain(303, "Small fishing net"),
@@ -254,8 +262,10 @@ mod tests {
         let bow = defs.get(841).expect("shortbow defined");
         assert!(bow.two_handed);
         assert_eq!(defs.get(1171).unwrap().equipment_slot, slot::SHIELD);
+        assert_eq!(defs.get(1540).unwrap().equipment_slot, slot::SHIELD);
+        assert!(defs.get(2402).unwrap().equipable, "Silverlight equips");
         assert_eq!(defs.name(60_000), "Item", "unknown ids stay generic");
-        assert_eq!(defs.len(), 18);
+        assert_eq!(defs.len(), 21);
     }
 
     #[test]

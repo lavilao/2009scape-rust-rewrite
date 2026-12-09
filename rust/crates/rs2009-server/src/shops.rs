@@ -79,6 +79,55 @@ pub const SHOP_GENERAL: ShopDef = ShopDef {
             price: 3,
             default_amount: 30,
         }, // eye of newt (Witch's Potion)
+        // batch-3 quest supplies (#58): the general store stocks the Prince
+        // Ali Rescue and Dragon Slayer goods — beer, the pink skirt, the
+        // Oracle's riddle items, planks and steel nails (port prices; the
+        // real vendors live in Varrock/Falador/Port Sarim)
+        ShopItem {
+            item_id: 1917,
+            price: 2,
+            default_amount: 30,
+        }, // beer
+        ShopItem {
+            item_id: 1013,
+            price: 2,
+            default_amount: 10,
+        }, // pink skirt
+        ShopItem {
+            item_id: 954,
+            price: 15,
+            default_amount: 10,
+        }, // rope
+        ShopItem {
+            item_id: 1907,
+            price: 2,
+            default_amount: 10,
+        }, // wizard's mind bomb
+        ShopItem {
+            item_id: 301,
+            price: 20,
+            default_amount: 10,
+        }, // lobster pot
+        ShopItem {
+            item_id: 950,
+            price: 30,
+            default_amount: 10,
+        }, // silk
+        ShopItem {
+            item_id: 1791,
+            price: 2,
+            default_amount: 10,
+        }, // unfired bowl
+        ShopItem {
+            item_id: 960,
+            price: 2,
+            default_amount: 30,
+        }, // plank
+        ShopItem {
+            item_id: 1539,
+            price: 13,
+            default_amount: 100,
+        }, // steel nails
     ],
 };
 

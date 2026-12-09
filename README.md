@@ -72,7 +72,7 @@ The client renders in 3D (real terrain from the cache) whenever a GPU is
 available; `--renderer sw` forces the software top-down view (what CI and
 headless machines use).
 
-## What works (279 tests green)
+## What works (289 tests green)
 
 | Piece | State | Issue |
 | --- | --- | --- |
@@ -82,7 +82,7 @@ headless machines use).
 | Trainable skills | Woodcutting (tree/oak), mining (copper/tin/iron/clay), fishing (net), cooking (burn curve, fire or range), firemaking (fires burn out), smithing (smelt + anvil), crafting (spin wool) — tools, level gates, depletion/regrow, food heals, level-up messages | [#33](https://github.com/lavilao/2009scape-rust-rewrite/issues/33), [#44](https://github.com/lavilao/2009scape-rust-rewrite/issues/44) |
 | Bank | 250 slots, stack merging, deposit/withdraw (click 1, right-click all), persisted in SQLite | [#43](https://github.com/lavilao/2009scape-rust-rewrite/issues/43) |
 | Shops | Lumbridge General Store + Bob's Brilliant Axes (real NPC ids): buy with coins, sell at 60%, stock restocks | [#46](https://github.com/lavilao/2009scape-rust-rewrite/issues/46) |
-| Quests | 11 F2P quests with dialogue trees, journal and rewards: Cook's Assistant, Sheep Shearer, Romeo & Juliet, The Restless Ghost, Doric's Quest, Rune Mysteries (research relay with stage items), Imp Catcher (875 Magic XP + amulet of accuracy), Goblin Diplomacy (5 QP + gold bar; kill goblins, buy Aggie's dyes, dye the mail), Witch's Potion (325 Magic XP), Ernest the Chicken (4 QP + 300 coins), Pirate's Treasure (2 QP + the 450-coin treasure) — progress persists | [#47](https://github.com/lavilao/2009scape-rust-rewrite/issues/47), [#53](https://github.com/lavilao/2009scape-rust-rewrite/issues/53) |
+| Quests | **19 F2P quests** with dialogue trees, journal and rewards, all persisted. Batch 1-2 around Lumbridge: Cook's Assistant, Sheep Shearer, Romeo & Juliet, The Restless Ghost, Doric's Quest, Rune Mysteries (research relay with stage items), Imp Catcher (875 Magic XP + amulet of accuracy), Goblin Diplomacy (5 QP + gold bar; kill goblins, buy Aggie's dyes, dye the mail), Witch's Potion (325 Magic XP), Ernest the Chicken (4 QP + 300 coins), Pirate's Treasure (2 QP + the 450-coin treasure). Batch 3 (#58) at the real world locations: Myths of the White Lands (the yeti's antique lamp — rub it for 500 XP), Black Knights' Fortress (**12 QP gate**; spoil the cauldron with a cabbage), Vampire Slayer (beer → stake → Count Draynor), Shield of Arrav (Baraek's fee, the Black Arms' shield half, the museum's 1200 coins), Demon Slayer (Traiborn's 25 bones, Rovin's key, Silverlight — Delrith is immune without it), The Knight's Sword (**10 Mining gate**; blurite rock, Thurgo's sword, 12,725 Smithing XP), Prince Ali Rescue (Ned's wig and rope, 3 beers for Joe, tie up Keli, the bone key), Dragon Slayer (**33 QP gate** for the Champions' Guild; the Duke's anti-dragon shield, the Oracle's riddle, Melzar's map part, Wormbrain's 10,000-coin fee, Klarense's ship — Elvarg refuses combat without the shield equipped; 18,650 Strength + 18,650 Defence XP). The Blood Pact is 2010 content (Xenia and the Catacombs are post-530), so it is not part of this port — same as the Java 2009Scape | [#47](https://github.com/lavilao/2009scape-rust-rewrite/issues/47), [#53](https://github.com/lavilao/2009scape-rust-rewrite/issues/53), [#58](https://github.com/lavilao/2009scape-rust-rewrite/issues/58) |
 | Doors | Real Door/Gate locs from the cache l-files toggle open/closed (collision follows); you can walk into the castle | [#45](https://github.com/lavilao/2009scape-rust-rewrite/issues/45) |
 | Combat styles | Melee, ranged (bow + bronze arrows, 8-tile reach) and magic (Wind/Water/Earth/Fire strike via `::spell`, runes consumed) — XP routes per style | [#48](https://github.com/lavilao/2009scape-rust-rewrite/issues/48) |
 | Prayer | Bury bones for XP; `::pray` attack/strength/defence boosts (+15%) drain prayer points | [#49](https://github.com/lavilao/2009scape-rust-rewrite/issues/49) |
@@ -107,11 +107,10 @@ headless machines use).
 - **Real 530 interfaces everywhere** — the engine + quest journal landed
   (#56); the bank/shop/inventory/tabs screens switch from custom panels to
   the real layouts (with sprite decoding from index 8) in #57.
-- **More quests** — 11 of the ~130 quests ship today (5 in the first
-  batch, 6 in the second: Rune Mysteries, Imp Catcher, Goblin
-  Diplomacy, Witch's Potion, Ernest the Chicken, Pirate's Treasure);
-  the framework (dialogue trees, stages, hand-ins, rewards) is in
-  place for the rest, including the requirement-gated batch 3.
+- **More quests** — 19 of the ~130 quests ship today (5 + 6 in the first
+  two batches, 8 more in batch 3 #58 including Dragon Slayer); the
+  framework (dialogue trees, stages, hand-ins, QP/skill gates, kill
+  hooks) is in place for the rest.
 - **RSA login mode** — the offline plain-text mode is the default; the RSA
   hook point is reserved in the protocol crate.
 
@@ -131,7 +130,7 @@ JS5 **43593** (the real singleplayer defaults).
 
 ```bash
 cd rust
-cargo test --workspace        # 279 tests incl. live client↔server e2e:
+cargo test --workspace        # 289 tests incl. live client↔server e2e:
                               # login → walk → ::pos → kill a Man → loot →
                               # equip → chop a tree for logs + XP → logout,
                               # plus: a full Romeo & Juliet quest run,
