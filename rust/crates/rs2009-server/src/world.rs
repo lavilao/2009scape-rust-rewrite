@@ -2571,11 +2571,11 @@ impl WorldState {
         true
     }
 
-    /// Uses one inventory item on another (Herblore #67).
+    /// Uses one inventory item on another (#65 fletching, #67 herblore).
     ///
-    /// Covers the vial-of-water -> unfinished potion step and the
-    /// unfinished potion + secondary -> 3-dose potion step. Any other pair
-    /// is a no-op with the classic message.
+    /// Covers carving, stringing, arrows and bolts, the vial-of-water ->
+    /// unfinished potion step and the unfinished potion + secondary step.
+    /// Any other pair is a no-op with the classic message.
     pub fn use_item_on_item(&mut self, username: &str, used: u8, target: u8) -> bool {
         if used == target {
             return false;
@@ -2601,16 +2601,16 @@ impl WorldState {
             return self.knife_on_log(username, log);
         }
         if let Some(row) = crate::fletching::string_pair(a, b) {
-            return self.string_bow(username, row, level);
+            return self.string_bow(username, row);
         }
         if crate::fletching::shaft_feather(a, b) {
             return self.attach_feathers(username);
         }
         if let Some(row) = crate::fletching::arrow_pair(a, b) {
-            return self.tip_arrows(username, row, level);
+            return self.tip_arrows(username, row);
         }
         if let Some(row) = crate::fletching::bolt_pair(a, b) {
-            return self.finish_bolts(username, row, level);
+            return self.finish_bolts(username, row);
         }
         // clean herb + vial of water -> unfinished potion
         if let Some(row) = crate::herblore::unfinished_pair(a, b) {
@@ -2780,12 +2780,11 @@ impl WorldState {
     }
 
     /// Bowstring / crossbow string + unstrung bow -> strung bow.
-    fn string_bow(
-        &mut self,
-        username: &str,
-        row: &crate::fletching::StringRecipe,
-        level: u8,
-    ) -> bool {
+    fn string_bow(&mut self, username: &str, row: &crate::fletching::StringRecipe) -> bool {
+        let level = match self.players.get(username) {
+            Some(player) => player.skills.levels()[skill_id::FLETCHING],
+            None => return false,
+        };
         if level < row.level {
             self.message(
                 username,
@@ -2844,12 +2843,11 @@ impl WorldState {
     }
 
     /// Headless arrow + arrowhead -> arrows (up to 15 per step).
-    fn tip_arrows(
-        &mut self,
-        username: &str,
-        row: &crate::fletching::ArrowRecipe,
-        level: u8,
-    ) -> bool {
+    fn tip_arrows(&mut self, username: &str, row: &crate::fletching::ArrowRecipe) -> bool {
+        let level = match self.players.get(username) {
+            Some(player) => player.skills.levels()[skill_id::FLETCHING],
+            None => return false,
+        };
         if level < row.level {
             self.message(
                 username,
@@ -2889,12 +2887,11 @@ impl WorldState {
     }
 
     /// Feather + unfinished bolt -> finished bolts (up to 10 per step).
-    fn finish_bolts(
-        &mut self,
-        username: &str,
-        row: &crate::fletching::BoltRecipe,
-        level: u8,
-    ) -> bool {
+    fn finish_bolts(&mut self, username: &str, row: &crate::fletching::BoltRecipe) -> bool {
+        let level = match self.players.get(username) {
+            Some(player) => player.skills.levels()[skill_id::FLETCHING],
+            None => return false,
+        };
         if level < row.level {
             self.message(
                 username,
