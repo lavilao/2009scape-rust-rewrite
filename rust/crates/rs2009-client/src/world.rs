@@ -1,9 +1,7 @@
 //! World view: camera projection + terrain colors from the real 530 cache
 //! (with a deterministic procedural fallback when the cache is absent).
 
-use rs2009_protocol::cache::{
-    terrain_palette_color, DiskCache, LocEntry, TerrainChunk, TerrainTile,
-};
+use rs2009_protocol::cache::{DiskCache, FloorColors, LocEntry, TerrainChunk, TerrainTile};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -71,6 +69,7 @@ impl Camera {
 /// Terrain source: real cache chunks (on demand) or procedural fallback.
 pub struct WorldMap {
     cache: Option<DiskCache>,
+    floor_colors: FloorColors,
     chunks: HashMap<(i32, i32), Option<TerrainChunk>>,
     /// Loc (map object) files per 64x64 region chunk, cached on demand.
     locs: HashMap<(i32, i32), Option<Arc<Vec<LocEntry>>>>,
@@ -80,6 +79,7 @@ impl Default for WorldMap {
     fn default() -> Self {
         Self {
             cache: None,
+            floor_colors: FloorColors::default(),
             chunks: HashMap::new(),
             locs: HashMap::new(),
         }
@@ -134,8 +134,10 @@ impl WorldMap {
         } else {
             tracing::info!("no cache found; using the procedural fallback world");
         }
+        let floor_colors = cache.as_ref().map(FloorColors::load).unwrap_or_default();
         Self {
             cache,
+            floor_colors,
             chunks: HashMap::new(),
             locs: HashMap::new(),
         }
@@ -165,13 +167,8 @@ impl WorldMap {
 
     /// Final color for one tile (terrain color shaded by its height).
     pub fn tile_color(&mut self, x: u16, y: u16, plane: u8) -> (u8, u8, u8) {
-        let chunk_x = (x as i32) / 64;
-        let chunk_y = (y as i32) / 64;
-        if let Some(chunk) = self.chunk(chunk_x, chunk_y) {
-            let lx = (x % 64) as usize;
-            let ly = (y % 64) as usize;
-            let tile = chunk.tiles[plane as usize][lx][ly];
-            let (r, g, b) = terrain_palette_color(tile.underlay, tile.overlay);
+        if let Some(tile) = self.tile(x, y, plane) {
+            let (r, g, b) = self.floor_colors.color(tile.underlay, tile.overlay);
             // height shading: +1/3 brightness steps around the midpoint
             let shade = 0.8 + (tile.height.min(120) as f32 / 120.0) * 0.4;
             (

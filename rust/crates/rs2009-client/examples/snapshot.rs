@@ -79,7 +79,7 @@ fn main() {
             return None;
         }
         let sx = (ndc_x * 0.5 + 0.5) * w as f32;
-        let sy = (ndc_y * 0.5 + 0.5) * h as f32;
+        let sy = (0.5 - ndc_y * 0.5) * h as f32;
         Some(([sx, sy, ndc_z], v.color))
     };
 

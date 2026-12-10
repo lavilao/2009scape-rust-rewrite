@@ -24,6 +24,13 @@ pub const SKY: [f32; 4] = [0.52, 0.71, 0.93, 1.0];
 /// the pass has no depth attachment).
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+fn is_srgb_surface_format(format: wgpu::TextureFormat) -> bool {
+    matches!(
+        format,
+        wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
+    )
+}
+
 /// Depth state for the HUD pipeline: it shares the frame's depth pass, so it
 /// declares [`DEPTH_FORMAT`], but it draws last and never writes or tests
 /// depth.
@@ -73,6 +80,7 @@ struct Uniforms {
     sun: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
+override srgb_target: bool = true;
 
 struct VsIn {
     @location(0) pos: vec3<f32>,
@@ -100,37 +108,155 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if n.y < 0.0 { n = -n; } // terrain is viewed from above
     let l = clamp(dot(n, normalize(u.sun.xyz)), 0.0, 1.0);
     let shade = 0.62 + 0.38 * l;
-    return vec4<f32>(in.color * shade, 1.0);
+    var rgb = in.color * shade;
+    if srgb_target {
+        // Mesh colors are already sRGB. Undo that encoding before an sRGB
+        // target encodes the output, otherwise all the colors wash out.
+        rgb = select(rgb / 12.92, pow((rgb + 0.055) / 1.055, vec3<f32>(2.4)),
+            rgb > vec3<f32>(0.04045));
+    }
+    return vec4<f32>(rgb, 1.0);
 }
 "#;
 
 const HUD_WGSL: &str = r#"
 @group(0) @binding(0) var tex: texture_2d<f32>;
-@group(0) @binding(1) var samp: sampler;
-
-struct VsOut {
-    @builtin(position) pos: vec4<f32>,
-    @location(0) uv: vec2<f32>,
-};
 
 @vertex
-fn vs_main(@builtin(vertex_index) vi: u32) -> VsOut {
-    // fullscreen triangle; NDC -1,-1 is the top-left in WebGPU
-    var p = array<vec2<f32>, 3>(
+fn vs_main(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
+    // One oversized triangle covers the entire viewport.
+    let p = array<vec2<f32>, 3>(
         vec2<f32>(-1.0, -1.0), vec2<f32>(3.0, -1.0), vec2<f32>(-1.0, 3.0));
-    var uv = array<vec2<f32>, 3>(
-        vec2<f32>(0.0, 0.0), vec2<f32>(2.0, 0.0), vec2<f32>(0.0, 2.0));
-    var out: VsOut;
-    out.pos = vec4<f32>(p[vi], 0.0, 1.0);
-    out.uv = uv[vi];
-    return out;
+    return vec4<f32>(p[vi], 0.0, 1.0);
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    return textureSample(tex, samp, in.uv);
+fn fs_main(@builtin(position) pixel: vec4<f32>) -> @location(0) vec4<f32> {
+    // Fragment coordinates and the software HUD both start at the top left.
+    // The HUD texture is the size of the framebuffer, so fetch the same pixel.
+    return textureLoad(tex, vec2<i32>(pixel.xy), 0);
 }
 "#;
+
+struct Hud {
+    pipeline: wgpu::RenderPipeline,
+    frame: Option<HudFrame>,
+    format: wgpu::TextureFormat,
+    staging: Vec<u8>,
+}
+
+struct HudFrame {
+    texture: wgpu::Texture,
+    bind: wgpu::BindGroup,
+    size: wgpu::Extent3d,
+}
+
+impl Hud {
+    fn new(device: &wgpu::Device, target_format: wgpu::TextureFormat) -> Self {
+        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("hud.wgsl"),
+            source: wgpu::ShaderSource::Wgsl(HUD_WGSL.into()),
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("hud-pipeline"),
+            layout: None,
+            vertex: wgpu::VertexState {
+                module: &shader,
+                entry_point: Some("vs_main"),
+                buffers: &[],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &shader,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: target_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: Some(hud_depth_state()),
+            multisample: wgpu::MultisampleState::default(),
+            multiview_mask: None,
+            cache: None,
+        });
+        let format = if is_srgb_surface_format(target_format) {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
+        Self {
+            pipeline,
+            frame: None,
+            format,
+            staging: Vec::new(),
+        }
+    }
+
+    fn upload(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pixels: &[u32],
+        size: wgpu::Extent3d,
+    ) {
+        if self.frame.as_ref().is_none_or(|frame| frame.size != size) {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("hud-texture"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: self.format,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+                texture_binding_view_dimension: None,
+            });
+            let view = texture.create_view(&Default::default());
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("hud-bind"),
+                layout: &self.pipeline.get_bind_group_layout(0),
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                }],
+            });
+            self.frame = Some(HudFrame {
+                texture,
+                bind,
+                size,
+            });
+        }
+        let frame = self.frame.as_ref().expect("HUD texture just created");
+        // Software pixels are 0xAARRGGBB; the texture expects RGBA bytes.
+        self.staging.clear();
+        self.staging.reserve(pixels.len() * 4);
+        for &pixel in pixels {
+            let [a, r, g, b] = pixel.to_be_bytes();
+            self.staging.extend_from_slice(&[r, g, b, a]);
+        }
+        queue.write_texture(
+            frame.texture.as_image_copy(),
+            &self.staging,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size.width * 4),
+                rows_per_image: Some(size.height),
+            },
+            size,
+        );
+    }
+
+    fn draw(&self, pass: &mut wgpu::RenderPass<'_>) {
+        if let Some(frame) = &self.frame {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, &frame.bind, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
 
 /// Why a frame could not be presented; the app falls back to software.
 #[derive(Debug)]
@@ -163,13 +289,7 @@ pub struct GpuRenderer {
     marker_ibuf: wgpu::Buffer,
     marker_len: u32,
 
-    hud_pipe: wgpu::RenderPipeline,
-    hud_bind: Option<wgpu::BindGroup>,
-    hud_sampler: wgpu::Sampler,
-    hud_texture: Option<wgpu::Texture>,
-    hud_w: u32,
-    hud_h: u32,
-    hud_staging: Vec<u8>,
+    hud: Hud,
 }
 
 impl GpuRenderer {
@@ -212,15 +332,14 @@ impl GpuRenderer {
                     view_formats: vec![],
                 })
             })?;
-        // prefer an srgb swapchain format so HUD blending matches the
-        // software renderer's gamma space
+        // Prefer sRGB so the swapchain can encode the linear blend result.
         let caps = surface.get_capabilities(&adapter);
-        if let Some(srgb) = caps.formats.iter().copied().find(|f| {
-            matches!(
-                f,
-                wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
-            )
-        }) {
+        if let Some(srgb) = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|&f| is_srgb_surface_format(f))
+        {
             config.format = srgb;
         }
         surface.configure(&device, &config);
@@ -282,7 +401,17 @@ impl GpuRenderer {
                     blend: None,
                     write_mask: wgpu::ColorWrites::ALL,
                 })],
-                compilation_options: Default::default(),
+                compilation_options: wgpu::PipelineCompilationOptions {
+                    constants: &[(
+                        "srgb_target",
+                        if is_srgb_surface_format(config.format) {
+                            1.0
+                        } else {
+                            0.0
+                        },
+                    )],
+                    ..Default::default()
+                },
             }),
             primitive: wgpu::PrimitiveState::default(),
             depth_stencil: Some(wgpu::DepthStencilState {
@@ -297,68 +426,7 @@ impl GpuRenderer {
             cache: None,
         });
 
-        // ---- hud pipeline (fullscreen triangle sampling the UI texture) ---
-        let hud_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("hud-layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let hud_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("hud.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(HUD_WGSL.into()),
-        });
-        let hud_pipe_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("hud-pipeline-layout"),
-            bind_group_layouts: &[Some(&hud_layout)],
-            immediate_size: 0,
-        });
-        let hud_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("hud-pipeline"),
-            layout: Some(&hud_pipe_layout),
-            vertex: wgpu::VertexState {
-                module: &hud_shader,
-                entry_point: Some("vs_main"),
-                buffers: &[],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &hud_shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: Default::default(),
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(hud_depth_state()),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let hud_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("hud-sampler"),
-            mag_filter: wgpu::FilterMode::Nearest,
-            min_filter: wgpu::FilterMode::Nearest,
-            ..Default::default()
-        });
+        let hud = Hud::new(&device, config.format);
 
         let empty = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("empty"),
@@ -383,13 +451,7 @@ impl GpuRenderer {
             marker_vbuf: empty.clone(),
             marker_ibuf: empty,
             marker_len: 0,
-            hud_pipe,
-            hud_bind: None,
-            hud_sampler,
-            hud_texture: None,
-            hud_w: 0,
-            hud_h: 0,
-            hud_staging: Vec::new(),
+            hud,
         })
     }
 
@@ -479,79 +541,19 @@ impl GpuRenderer {
         if w == 0 || h == 0 || pixels.len() < w * h {
             return;
         }
-        let (w, h) = (w as u32, h as u32);
-        if self.hud_w != w || self.hud_h != h || self.hud_texture.is_none() {
-            self.hud_w = w;
-            self.hud_h = h;
-            let texture = self.device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("hud-texture"),
-                size: wgpu::Extent3d {
-                    width: w,
-                    height: h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8UnormSrgb,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            let view = texture.create_view(&Default::default());
-            let bind = self.make_hud_bind(&view);
-            self.hud_texture = Some(texture);
-            self.hud_bind = Some(bind);
-        }
-        let texture = self.hud_texture.as_ref().expect("hud texture just made");
-        self.hud_staging.clear();
-        self.hud_staging.reserve(w as usize * h as usize * 4);
-        for &px in &pixels[..w as usize * h as usize] {
-            self.hud_staging.push(((px >> 16) & 0xFF) as u8); // R
-            self.hud_staging.push(((px >> 8) & 0xFF) as u8); // G
-            self.hud_staging.push((px & 0xFF) as u8); // B
-            self.hud_staging.push(((px >> 24) & 0xFF) as u8); // A
-        }
-        self.queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            &self.hud_staging,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(w * 4),
-                rows_per_image: Some(h),
-            },
+        self.hud.upload(
+            &self.device,
+            &self.queue,
+            &pixels[..w * h],
             wgpu::Extent3d {
-                width: w,
-                height: h,
+                width: w as u32,
+                height: h as u32,
                 depth_or_array_layers: 1,
             },
         );
     }
 
-    fn make_hud_bind(&self, view: &wgpu::TextureView) -> wgpu::BindGroup {
-        let layout = self.hud_pipe.get_bind_group_layout(0);
-        self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("hud-bind"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(view),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(&self.hud_sampler),
-                },
-            ],
-        })
-    }
-
-    /// Draws one frame: world (terrain + markers) then the HUD quad on top.
+    /// Draws one frame: world (terrain + markers) then the HUD on top.
     /// A `Lost` error means the caller should switch to the software path.
     pub fn render(&mut self) -> Result<(), GpuFrameError> {
         let frame = match self.surface.get_current_texture() {
@@ -620,11 +622,7 @@ impl GpuRenderer {
                 pass.draw_indexed(0..self.marker_len, 0, 0..1);
             }
 
-            if let Some(bind) = &self.hud_bind {
-                pass.set_pipeline(&self.hud_pipe);
-                pass.set_bind_group(0, bind, &[]);
-                pass.draw(0..3, 0..1);
-            }
+            self.hud.draw(&mut pass);
         }
 
         self.queue.submit(Some(encoder.finish()));
@@ -637,8 +635,7 @@ impl GpuRenderer {
 mod tests {
     use super::*;
 
-    /// The WGSL sources must parse and validate (naga) — CI machines have
-    /// no GPU, so this is the only static check the pipelines get there.
+    /// Validate WGSL even when no graphics adapter is available.
     #[test]
     fn shaders_parse_and_validate() {
         for (name, src) in [("world", WORLD_WGSL), ("hud", HUD_WGSL)] {
@@ -664,6 +661,104 @@ mod tests {
         assert_eq!(hud.format, DEPTH_FORMAT);
         assert_eq!(hud.depth_write_enabled, Some(false));
         assert_eq!(hud.depth_compare, Some(wgpu::CompareFunction::Always));
+    }
+
+    #[test]
+    #[ignore = "needs a Vulkan adapter; exercised with Mesa in CI"]
+    fn hud_preserves_screen_pixel_positions() {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default()))
+            .expect("Vulkan adapter for the offscreen HUD test");
+        let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))
+            .expect("Vulkan device for the offscreen HUD test");
+
+        let size = wgpu::Extent3d {
+            width: 3,
+            height: 2,
+            depth_or_array_layers: 1,
+        };
+        let format = wgpu::TextureFormat::Rgba8UnormSrgb;
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("HUD test target"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+            texture_binding_view_dimension: None,
+        });
+        let view = target.create_view(&Default::default());
+        let depth = GpuRenderer::make_depth(&device, size.width, size.height);
+        let row_pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("HUD test readback"),
+            size: u64::from(row_pitch * size.height),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut hud = Hud::new(&device, format);
+        // The two rows are deliberately different, including one transparent
+        // pixel that must leave the underlying framebuffer intact.
+        let pixels = [
+            0xFFFF0000, 0xFF00FF00, 0, 0xFF0000FF, 0xFFFF00FF, 0xFF00FFFF,
+        ];
+        hud.upload(&device, &queue, &pixels, size);
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("HUD test pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(0.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            hud.draw(&mut pass);
+        }
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row_pitch),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (send, recv) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            send.send(result).unwrap()
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        recv.recv().unwrap().unwrap();
+        let mapped = slice.get_mapped_range().expect("readback is mapped");
+        for (i, pixel) in pixels.into_iter().enumerate() {
+            let [_, r, g, b] = pixel.to_be_bytes();
+            let (x, y) = (i % size.width as usize, i / size.width as usize);
+            let start = y * row_pitch as usize + x * 4;
+            assert_eq!(&mapped[start..start + 4], &[r, g, b, 255], "({x}, {y})");
+        }
     }
 
     #[test]

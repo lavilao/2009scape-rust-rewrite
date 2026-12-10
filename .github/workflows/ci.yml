@@ -24,8 +24,8 @@ jobs:
         with:
           components: rustfmt, clippy
 
-      - name: Install audio dev headers (cpal/ALSA)
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev
+      - name: Install audio headers and software Vulkan driver
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev mesa-vulkan-drivers
 
       - name: Cache cargo registry and build
         uses: actions/cache@v4
@@ -55,6 +55,12 @@ jobs:
           echo "::error title=Failed tests::$names"
           tail=$(grep -E 'panicked|assertion|left:|right:|error\[|FAILED|test result: FAILED' /tmp/test.log | tail -30 | tr '\n' '|' | cut -c1-3000)
           echo "::error title=Test log tail::$tail"
+
+      - name: Test HUD on headless Vulkan (Mesa)
+        run: |
+          export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-runtime"
+          mkdir -m 700 -p "$XDG_RUNTIME_DIR"
+          cargo test -p rs2009-client --lib hud_preserves_screen_pixel_positions -- --ignored
 
       - name: cargo build --release
         run: cargo build --release --workspace
