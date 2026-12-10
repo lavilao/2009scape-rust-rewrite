@@ -42,7 +42,9 @@ jobs:
             label: windows-x64
             zip: 2009scape-rust-windows-x64
             run_script: run-windows.cmd
-          - os: ubuntu-latest
+          # Pin the Linux build so downloadable binaries do not pick up a
+          # newer glibc ABI when ubuntu-latest moves to the next image.
+          - os: ubuntu-24.04
             label: linux-x64
             zip: 2009scape-rust-linux-x64
             run_script: run-linux.sh

@@ -1039,6 +1039,119 @@ pub fn decode_terrain(data: &[u8]) -> Result<(TerrainChunk, usize), CacheError> 
     Ok((chunk, trailing))
 }
 
+/// Average texture colors (packed HSL) from index 26, group 0 of the 530
+/// cache. Useful for drawing textured materials as flat colors.
+#[derive(Debug, Default)]
+pub struct TextureColors(Vec<Option<u16>>);
+
+impl TextureColors {
+    pub fn load(cache: &DiskCache) -> Self {
+        cache
+            .read_data(26, 0)
+            .ok()
+            .and_then(|bytes| Self::decode(&bytes))
+            .unwrap_or_default()
+    }
+
+    fn decode(bytes: &[u8]) -> Option<Self> {
+        let (header, rest) = bytes.split_at_checked(2)?;
+        let count = u16::from_be_bytes([header[0], header[1]]) as usize;
+        let (present, columns) = rest.split_at_checked(count)?;
+        let defined = present.iter().filter(|&&flag| flag == 1).count();
+        // Each field is a column with an entry only for defined textures.
+        // Eight one-byte fields precede the two-byte average HSL column.
+        let mut colors = columns.get(8 * defined..10 * defined)?.chunks_exact(2);
+        Some(Self(
+            present
+                .iter()
+                .map(|&flag| {
+                    (flag == 1).then(|| {
+                        let c = colors.next().expect("one color per defined texture");
+                        u16::from_be_bytes([c[0], c[1]])
+                    })
+                })
+                .collect(),
+        ))
+    }
+
+    pub fn get(&self, id: u16) -> Option<u16> {
+        self.0.get(id as usize).copied().flatten()
+    }
+}
+
+type Rgb = (u8, u8, u8);
+
+/// Base colors of the 530 floor materials (config index 2, groups 1 and 4).
+/// The renderer uses solid colors instead of sampling terrain textures.
+#[derive(Debug, Default)]
+pub struct FloorColors {
+    underlays: HashMap<u8, Rgb>,
+    overlays: HashMap<u8, Rgb>,
+}
+
+impl FloorColors {
+    pub fn load(cache: &DiskCache) -> Self {
+        let load = |group, overlay| {
+            cache
+                .group_files(2, group)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|(id, bytes)| {
+                    // Map tiles store one-based ids (0 means no layer).
+                    let id = u8::try_from(id.checked_add(1)?).ok()?;
+                    Some((id, decode_floor_color(&bytes, overlay)?))
+                })
+                .collect()
+        };
+        Self {
+            underlays: load(1, false),
+            overlays: load(4, true),
+        }
+    }
+
+    /// A visible overlay takes precedence; transparent overlays show the
+    /// underlay. Missing definitions retain the deterministic fallback.
+    pub fn color(&self, underlay: u8, overlay: u8) -> (u8, u8, u8) {
+        self.overlays
+            .get(&overlay)
+            .or_else(|| self.underlays.get(&underlay))
+            .copied()
+            .unwrap_or_else(|| terrain_palette_color(underlay, overlay))
+    }
+}
+
+fn decode_floor_color(mut data: &[u8], overlay: bool) -> Option<Rgb> {
+    let mut base = None;
+    let mut secondary = None;
+    let mut water = None;
+    while let Some((&opcode, rest)) = data.split_first() {
+        if opcode == 0 {
+            // Magenta is the client's "no color" sentinel, not a tint.
+            return base.or(secondary).or(water);
+        }
+        let len = match (overlay, opcode) {
+            (_, 1) | (true, 7 | 13) => 3,
+            (false, 2 | 3) | (true, 3 | 9) => 2,
+            (true, 2 | 11 | 14) => 1,
+            (false, 4) | (true, 5 | 8 | 10 | 12) => 0,
+            _ => return None,
+        };
+        let (field, remaining) = rest.split_at_checked(len)?;
+        if let [r, g, b] = field {
+            let rgb = (*r, *g, *b);
+            let color = (!overlay || rgb != (255, 0, 255)).then_some(rgb);
+            match opcode {
+                1 => base = color,
+                7 => secondary = color,
+                13 => water = color,
+                _ => unreachable!(),
+            }
+        }
+        data = remaining;
+    }
+    None
+}
+
 /// Deterministic fallback color for terrain layers when the `flo` color
 /// definitions cannot be read (palette approximation, kept stable so the
 /// map looks the same across sessions).
@@ -1323,6 +1436,33 @@ mod tests {
         let (r, g, bl) = a;
         // the palette should render some non-black colour for a real hue
         assert!(r > 0 || g > 0 || bl > 0);
+    }
+
+    #[test]
+    fn average_texture_colors_follow_sparse_texture_ids() {
+        let mut table = vec![0, 3, 1, 0, 1];
+        table.extend([0; 16]); // 8 fields × 2 defined textures
+        table.extend([0x36, 0x1B, 0, 88]);
+        let colors = TextureColors::decode(&table).unwrap();
+        assert_eq!(colors.get(0), Some(0x361B));
+        assert_eq!(colors.get(1), None);
+        assert_eq!(colors.get(2), Some(88));
+        assert!(TextureColors::decode(&table[..table.len() - 1]).is_none());
+    }
+
+    #[test]
+    fn floor_colors_read_real_530_opcodes() {
+        // Underlay 92 (map id 93): Lumbridge grass with a texture id.
+        let grass = [1, 0x38, 0x56, 0x2F, 2, 1, 0x14, 0];
+        assert_eq!(decode_floor_color(&grass, false), Some((56, 86, 47)));
+        // Overlay 171 (map id 172): a textured path with a defined base RGB.
+        let road = [1, 0x78, 0x6B, 0x52, 3, 0, 0x42, 11, 0x53, 12, 0];
+        assert_eq!(decode_floor_color(&road, true), Some((120, 107, 82)));
+        let transparent = [1, 255, 0, 255, 5, 0];
+        assert_eq!(decode_floor_color(&transparent, true), None);
+        let secondary = [1, 255, 0, 255, 7, 4, 5, 6, 0];
+        assert_eq!(decode_floor_color(&secondary, true), Some((4, 5, 6)));
+        assert_eq!(decode_floor_color(&[1, 0, 1], false), None);
     }
 
     #[test]

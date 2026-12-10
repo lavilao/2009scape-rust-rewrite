@@ -15,6 +15,10 @@ use rs2009_protocol::packets::{
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+const MINIMAP_TOP: i32 = 28;
+const MINIMAP_SIZE: i32 = 120;
+const MINIMAP_SCALE: i32 = 4;
+
 /// Commands the UI wants the session to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -759,9 +763,75 @@ pub struct ContextMenu {
 }
 
 impl ContextMenu {
-    /// The drawn height (header + rows + padding).
+    const WIDTH: i32 = 190;
+    const HEADER: i32 = 28;
+    const ROW: i32 = 18;
+
+    fn rect(&self, screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32) {
+        let w = Self::WIDTH;
+        let h = Self::HEADER + self.entries.len() as i32 * Self::ROW + 6;
+        let x = self.x.min(screen_w - w - 2).max(0);
+        let y = self.y.min(screen_h - h - 2).max(0);
+        (x, y, w, h)
+    }
+}
+
+/// Shared geometry for painting and picking the equipment and inventory cells.
+struct PackLayout {
+    x: i32,
+    y: i32,
+    cell_h: i32,
+}
+
+impl PackLayout {
+    const WIDTH: i32 = 250;
+    const CELL_W: i32 = 44;
+    const EQUIP_COLS: i32 = 5;
+    const INV_COLS: i32 = 4;
+    const INV_ROWS: i32 = 7;
+    const HEADER: i32 = 24;
+    const PAD: i32 = 8;
+
+    fn new(screen_w: i32, screen_h: i32) -> Self {
+        // Leave the minimap (including its caption) and the bottom tabs clear.
+        let y = MINIMAP_TOP + MINIMAP_SIZE + 16;
+        let bottom = screen_h - GameState::TAB_STRIP_H - 12;
+        let available = bottom - y - 2 * Self::HEADER - Self::PAD;
+        let cell_h = (available / (1 + Self::INV_ROWS)).clamp(24, Self::CELL_W);
+        Self {
+            x: screen_w - Self::WIDTH - Self::PAD,
+            y,
+            cell_h,
+        }
+    }
+
     fn height(&self) -> i32 {
-        28 + self.entries.len() as i32 * 18 + 6
+        2 * Self::HEADER + (1 + Self::INV_ROWS) * self.cell_h + Self::PAD
+    }
+
+    fn contains(&self, x: i32, y: i32) -> bool {
+        (self.x..self.x + Self::WIDTH).contains(&x) && (self.y..self.y + self.height()).contains(&y)
+    }
+
+    fn cells_x(&self) -> i32 {
+        self.x + Self::PAD
+    }
+
+    fn equipment_y(&self) -> i32 {
+        self.y + Self::HEADER
+    }
+
+    fn inventory_y(&self) -> i32 {
+        self.equipment_y() + self.cell_h + Self::HEADER
+    }
+
+    fn slot_at(&self, sx: i32, sy: i32, top: i32, cols: i32, rows: i32) -> Option<u8> {
+        let dx = sx - self.cells_x();
+        let dy = sy - top;
+        if !(0..cols * Self::CELL_W).contains(&dx) || !(0..rows * self.cell_h).contains(&dy) {
+            return None;
+        }
+        Some((dy / self.cell_h * cols + dx / Self::CELL_W) as u8)
     }
 }
 
@@ -1236,14 +1306,6 @@ impl GameState {
 
     // ---- item panels (inventory + equipment) --------------------------------
 
-    /// Panel geometry: (x, y, w, h) on a screen of the given width. Contains
-    /// an equipment strip (5 cells) and a 4x7 inventory grid.
-    pub fn panel_rect(screen_w: i32) -> (i32, i32, i32, i32) {
-        let w = 250;
-        let h = 330;
-        (screen_w - w - 8, 30, w, h)
-    }
-
     /// Handles a click on the item panel: left click equips a pack item (or
     /// takes an equipped item off), right click drops a pack item. Returns
     /// None when the click misses the panel so the caller can fall through
@@ -1265,9 +1327,8 @@ impl GameState {
                 return Some(cmd);
             }
             // The pack stays clickable while trading; other world clicks do not.
-            let (px, py, pw, ph) = Self::panel_rect(screen_w as i32);
-            let (ix, iy) = (sx as i32, sy as i32);
-            if !(px..px + pw).contains(&ix) || !(py..py + ph).contains(&iy) {
+            let pack = PackLayout::new(screen_w as i32, screen_h as i32);
+            if !pack.contains(sx as i32, sy as i32) {
                 return None;
             }
         }
@@ -1290,7 +1351,7 @@ impl GameState {
         }
         // 3b) the jukebox: rows play their track
         if self.music_open {
-            if let Some(cmd) = self.click_jukebox(screen_w, sy) {
+            if let Some(cmd) = self.click_jukebox(screen_w, sx, sy) {
                 return Some(cmd);
             }
         }
@@ -1318,38 +1379,24 @@ impl GameState {
         if !self.inv_open {
             return None;
         }
-        let (px, py, pw, ph) = Self::panel_rect(screen_w as i32);
-        let (sx, sy) = (sx as i32, sy as i32);
-        if !(px..px + pw).contains(&sx) || !(py..py + ph).contains(&sy) {
-            return None;
-        }
-        let cell = 44;
-        // equipment strip: one row of cells under the "Equipment" caption
-        let strip_y = py + 26;
-        if (strip_y..strip_y + cell).contains(&sy) {
-            let col = (sx - px - 4) / cell;
-            let Some(item) = self.equipment.iter().find(|i| i.slot as i32 == col) else {
+        let pack = PackLayout::new(screen_w as i32, screen_h as i32);
+        if let Some(slot) = pack.slot_at(sx, sy, pack.equipment_y(), PackLayout::EQUIP_COLS, 1) {
+            if right_click || !self.equipment.iter().any(|item| item.slot == slot) {
                 return None;
-            };
-            if right_click {
-                return None; // equipped items are not dropped
             }
             return Some(Command::ItemAction {
-                slot: item.slot,
+                slot,
                 action: item_action::UNEQUIP,
             });
         }
-        // inventory grid: 4 columns below the strip
-        let grid_y = strip_y + cell + 26;
-        if sy < grid_y {
-            return None;
-        }
-        let col = (sx - px - 4) / cell;
-        let row = (sy - grid_y) / cell;
-        let slot = row * 4 + col;
-        let Some(item) = self.inventory.iter().find(|i| i.slot == slot as u8) else {
-            return None;
-        };
+        let slot = pack.slot_at(
+            sx,
+            sy,
+            pack.inventory_y(),
+            PackLayout::INV_COLS,
+            PackLayout::INV_ROWS,
+        )?;
+        let item = self.inventory.iter().find(|item| item.slot == slot)?;
         // trade open: clicks offer the whole stack
         if self.trade.is_some() {
             return Some(Command::TradeAction {
@@ -1552,16 +1599,16 @@ impl GameState {
 
     /// Picks a menu entry at the click position; closes the menu either
     /// way (like the Java client). Returns the resulting command.
-    pub fn menu_pick(&mut self, sx: f32, sy: f32) -> Option<Command> {
+    pub fn menu_pick(&mut self, screen_w: i32, screen_h: i32, sx: f32, sy: f32) -> Option<Command> {
         let Some(menu) = self.menu.take() else {
             return None;
         };
-        let (mx, my, mh) = (menu.x, menu.y, menu.height());
+        let (mx, my, mw, mh) = menu.rect(screen_w, screen_h);
         let (sx, sy) = (sx as i32, sy as i32);
-        if !(mx..mx + 130).contains(&sx) || !(my..my + mh).contains(&sy) {
-            return None; // clicked outside: just close
+        if !(mx..mx + mw).contains(&sx) || !(my + ContextMenu::HEADER..my + mh).contains(&sy) {
+            return None; // clicked outside an action: just close
         }
-        let row = ((sy - my - 28) / 18) as usize;
+        let row = ((sy - my - ContextMenu::HEADER) / ContextMenu::ROW) as usize;
         let Some(entry) = menu.entries.get(row) else {
             return None;
         };
@@ -1620,13 +1667,10 @@ impl GameState {
         let Some(menu) = &self.menu else {
             return;
         };
-        let w = 130;
-        let h = menu.height();
-        let x = menu.x.min(screen.width as i32 - w - 2).max(0);
-        let y = menu.y.min(screen.height as i32 - h - 2).max(0);
-        screen.blend_rect(x, y, w, h, 0x00_00_00, 246);
-        screen.rect_outline(x, y, w, h, 0x00_00_00);
-        screen.rect_outline(x + 1, y + 1, w - 2, h - 2, 0x6B_6B_6B);
+        let (x, y, w, h) = menu.rect(screen.width as i32, screen.height as i32);
+        screen.blend_rect(x, y, w, h, BLACK, 246);
+        screen.rect_outline(x, y, w, h, BLACK);
+        screen.rect_outline(x + 1, y + 1, w - 2, h - 2, GRAY);
         font.draw(
             screen,
             x + 6,
@@ -1636,16 +1680,17 @@ impl GameState {
             false,
             "Choose Option",
         );
-        let mut ry = y + 28;
+        let mut ry = y + ContextMenu::HEADER;
         for entry in &menu.entries {
             if entry.target.is_empty() {
                 font.draw(screen, x + 6, ry, 13, WHITE, false, entry.action_label);
             } else {
                 let aw = font.width(13, entry.action_label) as i32;
                 font.draw(screen, x + 6, ry, 13, WHITE, false, entry.action_label);
-                font.draw(screen, x + 6 + aw + 5, ry, 13, GOLD, false, &entry.target);
+                let label = font.fit_prefix(13, false, &entry.target, w - 17 - aw);
+                font.draw(screen, x + 6 + aw + 5, ry, 13, GOLD, false, label);
             }
-            ry += 18;
+            ry += ContextMenu::ROW;
         }
     }
 
@@ -1678,25 +1723,13 @@ impl GameState {
         crate::sprites::TAB_ICONS.get(idx).map(|(label, ..)| *label)
     }
 
-    fn draw_tabs(&mut self, screen: &mut Screen, _font: &mut Font) {
-        let (x0, _x1, cell) = Self::tab_strip_rect(screen.width as i32);
+    fn draw_tabs(&mut self, screen: &mut Screen) {
+        let (x0, x1, cell) = Self::tab_strip_rect(screen.width as i32);
         let y = screen.height as i32 - Self::TAB_STRIP_H - 4;
+        let width = x1 - x0 + 12;
         // the classic tab strip backdrop
-        screen.blend_rect(
-            x0 - 6,
-            y - 4,
-            cell * 14 + 12,
-            Self::TAB_STRIP_H + 10,
-            BLACK,
-            160,
-        );
-        screen.rect_outline(
-            x0 - 6,
-            y - 4,
-            cell * 14 + 12,
-            Self::TAB_STRIP_H + 10,
-            0x54_4A_38,
-        );
+        screen.blend_rect(x0 - 6, y - 4, width, Self::TAB_STRIP_H + 8, BLACK, 160);
+        screen.rect_outline(x0 - 6, y - 4, width, Self::TAB_STRIP_H + 8, 0x54_4A_38);
         for (i, (_label, group, _, _)) in crate::sprites::TAB_ICONS.iter().enumerate() {
             let cx = x0 + i as i32 * cell + 2;
             let cy = y + 2;
@@ -1725,18 +1758,23 @@ impl GameState {
     pub fn music_rect(screen_w: i32) -> (i32, i32, i32, i32) {
         let w = 250;
         let h = 40 + (Self::JUKEBOX_ROWS * 16) as i32 + 20;
-        (screen_w - w - 8, 40, w, h)
+        (
+            screen_w - w - PackLayout::WIDTH - 2 * PackLayout::PAD - 4,
+            40,
+            w,
+            h,
+        )
     }
 
     /// Tracks visible in the jukebox panel.
     pub const JUKEBOX_ROWS: usize = 13;
 
     /// Click routing for the jukebox: one row per track.
-    fn click_jukebox(&mut self, screen_w: f32, sy: f32) -> Option<Command> {
-        let (x, y, _w, _h) = Self::music_rect(screen_w as i32);
-        let (y, sy) = (y as i32, sy as i32);
+    fn click_jukebox(&self, screen_w: f32, sx: f32, sy: f32) -> Option<Command> {
+        let (x, y, w, _) = Self::music_rect(screen_w as i32);
+        let (sx, sy) = (sx as i32, sy as i32);
         let first_row = y + 28;
-        if sy < first_row {
+        if !(x..x + w).contains(&sx) || sy < first_row {
             return None;
         }
         let idx = ((sy - first_row) / 16) as usize;
@@ -1931,64 +1969,54 @@ impl GameState {
         if !self.inv_open {
             return;
         }
-        let (px, py, pw, _ph) = Self::panel_rect(screen.width as i32);
-        screen.blend_rect(px, py, pw, 330, BLACK, 200);
-        screen.rect_outline(px, py, pw, 330, GRAY);
-        font.draw(screen, px + 8, py + 6, 13, GOLD, true, "Equipment");
-        let cell = 44;
-        let strip_y = py + 26;
-        for col in 0..5u8 {
-            let cx = px + 4 + col as i32 * cell;
-            screen.rect_outline(cx, strip_y, cell, cell, GRAY);
-            if let Some(item) = self.equipment.iter().find(|i| i.slot == col) {
-                font.draw(
-                    screen,
-                    cx + 3,
-                    strip_y + 4,
-                    9,
-                    WHITE,
-                    false,
-                    first_word(&item.name),
-                );
-                font.draw(screen, cx + 3, strip_y + 16, 9, GRAY, false, "worn");
-            }
-        }
-        let grid_y = strip_y + cell + 26;
+        let layout = PackLayout::new(screen.width as i32, screen.height as i32);
+        let (px, py, pw, ph) = (layout.x, layout.y, PackLayout::WIDTH, layout.height());
+        screen.blend_rect(px, py, pw, ph, BLACK, 230);
+        screen.rect_outline(px, py, pw, ph, GRAY);
         font.draw(
             screen,
-            px + 8,
-            strip_y + cell + 6,
+            layout.cells_x(),
+            py + 4,
+            13,
+            GOLD,
+            true,
+            "Equipment",
+        );
+        let cell_w = PackLayout::CELL_W;
+        let cell_h = layout.cell_h;
+        let strip_y = layout.equipment_y();
+        for col in 0..PackLayout::EQUIP_COLS {
+            let cx = layout.cells_x() + col * cell_w;
+            screen.rect_outline(cx, strip_y, cell_w, cell_h, GRAY);
+            if let Some(item) = self.equipment.iter().find(|i| i.slot as i32 == col) {
+                let label = font.fit_prefix(9, false, first_word(&item.name), cell_w - 6);
+                font.draw(screen, cx + 3, strip_y + 2, 9, WHITE, false, label);
+                font.draw(screen, cx + 3, strip_y + 12, 9, GRAY, false, "worn");
+            }
+        }
+        let grid_y = layout.inventory_y();
+        font.draw(
+            screen,
+            layout.cells_x(),
+            grid_y - PackLayout::HEADER + 4,
             13,
             GOLD,
             true,
             "Inventory",
         );
-        for row in 0..7i32 {
-            for col in 0..4i32 {
-                let slot = (row * 4 + col) as u8;
-                let cx = px + 4 + col * cell;
-                let cy = grid_y + row * cell;
-                screen.rect_outline(cx, cy, cell, cell, DARK);
+        for row in 0..PackLayout::INV_ROWS {
+            for col in 0..PackLayout::INV_COLS {
+                let slot = (row * PackLayout::INV_COLS + col) as u8;
+                let cx = layout.cells_x() + col * cell_w;
+                let cy = grid_y + row * cell_h;
+                screen.rect_outline(cx, cy, cell_w, cell_h, DARK);
                 if let Some(item) = self.inventory.iter().find(|i| i.slot == slot) {
-                    font.draw(
-                        screen,
-                        cx + 3,
-                        cy + 3,
-                        10,
-                        WHITE,
-                        false,
-                        first_word(&item.name),
-                    );
+                    let label = font.fit_prefix(10, false, first_word(&item.name), cell_w - 6);
+                    font.draw(screen, cx + 3, cy + 2, 10, WHITE, false, label);
                     if item.amount > 1 {
-                        font.draw(
-                            screen,
-                            cx + 3,
-                            cy + 15,
-                            10,
-                            CYAN,
-                            false,
-                            &item.amount.to_string(),
-                        );
+                        let amount = item.amount.to_string();
+                        let label = font.fit_prefix(10, false, &amount, cell_w - 6);
+                        font.draw(screen, cx + 3, cy + 12, 10, CYAN, false, label);
                     }
                 }
             }
@@ -2754,10 +2782,7 @@ impl GameState {
             uname,
         );
 
-        self.draw_hud(screen, font);
-        self.draw_item_panel(screen, font);
-        self.draw_overlays(screen, font);
-        self.draw_minimap(screen, font);
+        self.draw_interface(screen, font);
     }
 
     /// 3D mode: the wgpu backend draws the world (terrain mesh + markers);
@@ -2879,10 +2904,15 @@ impl GameState {
             );
         }
 
+        self.draw_interface(screen, font);
+    }
+
+    fn draw_interface(&mut self, screen: &mut Screen, font: &mut Font) {
         self.draw_hud(screen, font);
         self.draw_item_panel(screen, font);
         self.draw_overlays(screen, font);
         self.draw_minimap(screen, font);
+        self.draw_menu(screen, font);
     }
 
     /// Draws the interactive overlays: dialogue box, shop, bank, journal.
@@ -3150,75 +3180,78 @@ impl GameState {
         self.draw_level_up(screen, font);
     }
 
+    fn minimap_origin(screen_w: i32) -> (i32, i32) {
+        (screen_w - MINIMAP_SIZE - 8, MINIMAP_TOP)
+    }
+
     /// The minimap: terrain colours around the player + entity dots.
     /// Clicking it walks (the app layer calls [`Self::minimap_click`]).
     fn draw_minimap(&mut self, screen: &mut Screen, font: &mut Font) {
-        let size = 120; // px
-        let scale = 4; // 4x4 px per tile => 30x30 tiles visible
-        let (mx, my) = (screen.width as i32 - size - 8, 28);
+        let (mx, my) = Self::minimap_origin(screen.width as i32);
         let (px, py) = (self.player.x as i32, self.player.y as i32);
-        let half = size / 2 / scale;
-        screen.blend_rect(mx, my, size, size, BLACK, 210);
+        let half = MINIMAP_SIZE / 2 / MINIMAP_SCALE;
+        screen.blend_rect(mx, my, MINIMAP_SIZE, MINIMAP_SIZE, BLACK, 210);
         let plane = self.player.plane;
-        for tx in -half..half {
-            for ty in -half..half {
-                let (wx, wy) = (px + tx, py + ty);
+        for row in 0..half * 2 {
+            for col in 0..half * 2 {
+                let (wx, wy) = (px + col - half, py + half - row);
                 if wx < 0 || wy < 0 {
                     continue;
                 }
                 let (r, g, b) = self.map.tile_color(wx as u16, wy as u16, plane);
-                let sx = mx + (tx + half) * scale;
-                let sy = my + (half - ty) * scale;
-                screen.fill_rect(sx, sy, scale, scale, pack(r, g, b));
+                let sx = mx + col * MINIMAP_SCALE;
+                let sy = my + row * MINIMAP_SCALE;
+                screen.fill_rect(sx, sy, MINIMAP_SCALE, MINIMAP_SCALE, pack(r, g, b));
             }
         }
-        // dots: yellow NPCs, red drops
-        for npc in self.npcs.values() {
-            if npc.plane != plane {
-                continue;
-            }
-            let (dx, dy) = (npc.x as i32 - px, npc.y as i32 - py);
-            if dx.abs() <= half && dy.abs() <= half {
-                let sx = mx + (dx + half) * scale + 1;
-                let sy = my + (half - dy) * scale + 1;
-                screen.fill_rect(sx, sy, 2, 2, pack(255, 255, 0));
+        let dot_origin = |x: u16, y: u16| {
+            let (col, row) = (x as i32 - px + half, py - y as i32 + half);
+            let range = 0..half * 2;
+            (range.contains(&col) && range.contains(&row))
+                .then_some((mx + col * MINIMAP_SCALE + 1, my + row * MINIMAP_SCALE + 1))
+        };
+        // Dots: yellow NPCs, red drops.
+        for npc in self.npcs.values().filter(|npc| npc.plane == plane) {
+            if let Some((sx, sy)) = dot_origin(npc.x, npc.y) {
+                screen.fill_rect(sx, sy, 2, 2, GOLD);
             }
         }
-        for item in &self.ground_items {
-            if item.plane != plane {
-                continue;
-            }
-            let (dx, dy) = (item.x as i32 - px, item.y as i32 - py);
-            if dx.abs() <= half && dy.abs() <= half {
-                let sx = mx + (dx + half) * scale + 1;
-                let sy = my + (half - dy) * scale + 1;
+        for item in self.ground_items.iter().filter(|item| item.plane == plane) {
+            if let Some((sx, sy)) = dot_origin(item.x, item.y) {
                 screen.fill_rect(sx, sy, 2, 2, RED);
             }
         }
-        // the player dot (centre)
-        screen.fill_rect(mx + size / 2 - 2, my + size / 2 - 2, 4, 4, WHITE);
-        screen.rect_outline(mx, my, size, size, GRAY);
-        font.draw(screen, mx + 4, my + size + 3, 11, GRAY, false, "minimap");
+        screen.fill_rect(
+            mx + MINIMAP_SIZE / 2 - 2,
+            my + MINIMAP_SIZE / 2 - 2,
+            4,
+            4,
+            WHITE,
+        );
+        screen.rect_outline(mx, my, MINIMAP_SIZE, MINIMAP_SIZE, GRAY);
+        font.draw(
+            screen,
+            mx + 4,
+            my + MINIMAP_SIZE + 3,
+            11,
+            GRAY,
+            false,
+            "minimap",
+        );
     }
 
     /// Maps a minimap click to a walk target (None when outside the map).
     pub fn minimap_click(&self, screen_w: i32, sx: f32, sy: f32) -> Option<(u16, u16)> {
-        let size = 120;
-        let scale = 4;
-        let mx = screen_w - size - 8;
-        let my = 28;
+        let (mx, my) = Self::minimap_origin(screen_w);
         let (sx, sy) = (sx as i32, sy as i32);
-        if !(mx..mx + size).contains(&sx) || !(my..my + size).contains(&sy) {
+        if !(mx..mx + MINIMAP_SIZE).contains(&sx) || !(my..my + MINIMAP_SIZE).contains(&sy) {
             return None;
         }
-        let half = size / 2 / scale;
-        let tx = (sx - mx) / scale - half;
-        let ty = half - (sy - my) / scale;
+        let half = MINIMAP_SIZE / 2 / MINIMAP_SCALE;
+        let tx = (sx - mx) / MINIMAP_SCALE - half;
+        let ty = half - (sy - my) / MINIMAP_SCALE;
         let (wx, wy) = (self.player.x as i32 + tx, self.player.y as i32 + ty);
-        if wx < 0 || wy < 0 {
-            return None;
-        }
-        Some((wx as u16, wy as u16))
+        Some((u16::try_from(wx).ok()?, u16::try_from(wy).ok()?))
     }
 
     fn draw_hud(&mut self, screen: &mut Screen, font: &mut Font) {
@@ -3239,34 +3272,40 @@ impl GameState {
         screen.blend_rect(4, 4, w - 8, 20, BLACK, 200);
         font.draw(screen, 10, 7, 13, WHITE, false, &status);
 
-        // chat history box
+        // Keep chat in its own column and leave a row underneath for the tabs.
+        let chat_w = if self.inv_open {
+            PackLayout::new(w, h).x - 12
+        } else {
+            w - 8
+        };
+        let input_y = h - Self::TAB_STRIP_H - 28;
         let chat_h = 22 * 8 + 6;
-        screen.blend_rect(4, h - chat_h - 24, w - 8, chat_h, BLACK, 170);
-        let mut y = h - chat_h - 20;
+        let chat_y = input_y - chat_h - 2;
+        screen.blend_rect(4, chat_y, chat_w, chat_h, BLACK, 170);
+        let mut y = chat_y + 4;
         for line in self.chat.iter().rev().take(8).rev() {
+            let line = font.fit_prefix(14, false, line, chat_w - 12);
             font.draw(screen, 10, y, 14, WHITE, false, line);
             y += 22;
         }
 
-        // chat input line
         let prompt = if self.chat_open {
             format!("> {}_", self.chat_input)
         } else {
-            "> [Enter] chat | [I] items | click walk/NPC/item | shift+click run".to_string()
+            "> [Enter] chat | [I] inventory".to_string()
         };
-        screen.blend_rect(4, h - 22, w - 8, 20, DARK, 220);
+        let prompt = font.fit_prefix(14, false, &prompt, chat_w - 12);
+        screen.blend_rect(4, input_y, chat_w, 20, DARK, 220);
         font.draw(
             screen,
             10,
-            h - 19,
+            input_y + 3,
             14,
             if self.chat_open { GOLD } else { GRAY },
             false,
-            &prompt,
+            prompt,
         );
-        // the real tab strip + the open context menu (#57)
-        self.draw_tabs(screen, font);
-        self.draw_menu(screen, font);
+        self.draw_tabs(screen);
     }
 
     /// Renders a real interface group's frame at `origin` — sprites, text
@@ -3517,8 +3556,7 @@ mod tests {
     fn panel_click_equips_drops_and_unequips() {
         let mut s = state();
         let w = 640.0;
-        let (px, py, _, _) = GameState::panel_rect(640);
-        let cell = 44.0;
+        let layout = PackLayout::new(640, 480);
         s.inventory = vec![InvItemView {
             slot: 0,
             item_id: 1277,
@@ -3526,9 +3564,8 @@ mod tests {
             name: "Bronze sword".into(),
         }];
         // click the first grid cell (row 0, col 0): equip
-        let grid_y = py + 26 + 44 + 26;
-        let sx = (px + 4) as f32 + cell / 2.0;
-        let sy = grid_y as f32 + cell / 2.0;
+        let sx = (layout.cells_x() + PackLayout::CELL_W / 2) as f32;
+        let sy = (layout.inventory_y() + layout.cell_h / 2) as f32;
         assert_eq!(
             s.click_panel(w, 480.0, sx, sy, false),
             Some(Command::ItemAction {
@@ -3545,7 +3582,7 @@ mod tests {
             .iter()
             .position(|e| e.action_label == "Drop")
             .expect("drop offered");
-        let cmd = s.menu_pick(sx, sy + 28.0 + drop_row as f32 * 18.0 + 2.0);
+        let cmd = s.menu_pick(640, 480, sx, sy + 28.0 + drop_row as f32 * 18.0 + 2.0);
         assert_eq!(
             cmd,
             Some(Command::ItemAction {
@@ -3560,9 +3597,9 @@ mod tests {
             amount: 1,
             name: "Bronze sword".into(),
         }];
-        let strip_y = py + 26;
+        let equipment_y = (layout.equipment_y() + layout.cell_h / 2) as f32;
         assert_eq!(
-            s.click_panel(w, 480.0, sx, strip_y as f32 + cell / 2.0, false),
+            s.click_panel(w, 480.0, sx, equipment_y, false),
             Some(Command::ItemAction {
                 slot: 0,
                 action: item_action::UNEQUIP
@@ -3623,6 +3660,68 @@ mod tests {
     }
 
     #[test]
+    fn inventory_last_row_fits_and_is_clickable_at_small_and_default_sizes() {
+        let mut s = state();
+        s.inventory.push(InvItemView {
+            slot: 27,
+            item_id: 1277,
+            amount: 1,
+            name: "Bronze sword".into(),
+        });
+        let mut font = Font::embedded();
+        for (w, h) in [(640, 480), (1024, 732)] {
+            let pack = PackLayout::new(w, h);
+            assert!(pack.y > MINIMAP_TOP + MINIMAP_SIZE);
+            assert!(pack.y + pack.height() < h - GameState::TAB_STRIP_H - 8);
+            let (x, y) = (
+                pack.cells_x() + 3 * PackLayout::CELL_W,
+                pack.inventory_y() + 6 * pack.cell_h,
+            );
+            let mut screen = Screen::new(w as usize, h as usize);
+            s.draw_item_panel(&mut screen, &mut font);
+            assert_eq!(screen.buf[(y * w + x) as usize], DARK);
+            let (cx, cy) = ((x + 2) as f32, (y + 2) as f32);
+            assert_eq!(s.minimap_click(w, cx, cy), None);
+            assert_eq!(
+                s.click_panel(w as f32, h as f32, cx, cy, false),
+                Some(Command::ItemAction {
+                    slot: 27,
+                    action: item_action::EQUIP,
+                })
+            );
+            // A click just to the left of the grid is not in the first slot.
+            assert_eq!(
+                s.click_panel(w as f32, h as f32, (pack.cells_x() - 1) as f32, cy, false),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn context_menu_near_bottom_right_uses_the_drawn_position() {
+        let mut s = state();
+        let (wx, wy) = s.camera.screen_to_world(1024.0, 768.0, 1018.0, 762.0);
+        s.build_menu(1024.0, 768.0, 1018.0, 762.0);
+        let menu = s.menu.as_ref().unwrap();
+        let (x, y, mw, mh) = menu.rect(1024, 768);
+        assert!(x + mw <= 1024 && y + mh <= 768);
+        assert!(x < menu.x && y < menu.y);
+        assert_eq!(
+            s.menu_pick(
+                1024,
+                768,
+                (x + 6) as f32,
+                (y + ContextMenu::HEADER + 2) as f32
+            ),
+            Some(Command::Walk {
+                x: wx,
+                y: wy,
+                run: false
+            })
+        );
+    }
+
+    #[test]
     fn draw_item_panel_renders_slot_labels() {
         let mut s = state();
         s.inventory = vec![InvItemView {
@@ -3662,7 +3761,7 @@ mod tests {
         assert!(menu.entries.iter().any(|e| e.action_label == "Walk here"));
         assert_eq!(menu.entries.last().unwrap().action_label, "Cancel");
         // pick "Talk-to" (row 0): the talk command fires and the menu closes
-        let cmd = s.menu_pick(nx, ny + 30.0);
+        let cmd = s.menu_pick(640, 480, nx, ny + 30.0);
         assert!(matches!(cmd, Some(Command::NpcTalk(4))));
         assert!(s.menu.is_none(), "picking closes the menu");
     }
@@ -3677,12 +3776,17 @@ mod tests {
             .iter()
             .position(|e| e.action_label == "Cancel")
             .unwrap();
-        let cmd = s.menu_pick(320.0, 240.0 + 28.0 + cancel_row as f32 * 18.0 + 2.0);
+        let cmd = s.menu_pick(
+            640,
+            480,
+            320.0,
+            240.0 + 28.0 + cancel_row as f32 * 18.0 + 2.0,
+        );
         assert!(cmd.is_none(), "cancel fires nothing");
         assert!(s.menu.is_none());
         // a second menu click outside the box just closes
         s.build_menu(640.0, 480.0, 320.0, 240.0);
-        let cmd = s.menu_pick(10.0, 10.0);
+        let cmd = s.menu_pick(640, 480, 10.0, 10.0);
         assert!(cmd.is_none());
         assert!(s.menu.is_none());
     }
@@ -3737,7 +3841,7 @@ mod tests {
             .iter()
             .position(|e| e.action_label == "Chop down")
             .unwrap();
-        let cmd = s.menu_pick(ox, oy + 28.0 + row as f32 * 18.0 + 2.0);
+        let cmd = s.menu_pick(640, 480, ox, oy + 28.0 + row as f32 * 18.0 + 2.0);
         assert_eq!(cmd, Some(Command::ObjectAction { x: 3223, y: 3217 }));
         // the examine entry prints the real text
         s.build_menu(640.0, 480.0, ox, oy);
@@ -3773,13 +3877,12 @@ mod tests {
         });
         // the "Use" option picked slot 0; the next click is its target
         s.using_item = Some(0);
-        let (px, py, _pw, _ph) = GameState::panel_rect(1024);
-        let cell = 44;
-        let grid_y = py + 26 + cell + 26;
+        let layout = PackLayout::new(1024, 768);
+        let grid_y = layout.inventory_y();
         let cmd = s.click_panel(
             1024.0,
             768.0,
-            (px + 4 + cell) as f32,
+            (layout.cells_x() + PackLayout::CELL_W) as f32,
             (grid_y + 2) as f32,
             false,
         );
@@ -3797,10 +3900,9 @@ mod tests {
             amount: 1,
             name: "Bronze axe".into(),
         });
-        let (px, py, _pw, _ph) = GameState::panel_rect(1024);
-        let cell = 44;
-        let grid_y = py + 26 + cell + 26;
-        let sx = (px + 4) as f32;
+        let layout = PackLayout::new(1024, 768);
+        let grid_y = layout.inventory_y();
+        let sx = layout.cells_x() as f32;
         let sy = (grid_y + 2) as f32;
         let cmd = s.click_panel(1024.0, 768.0, sx, sy, true);
         assert!(cmd.is_none(), "the right-click is handled by the menu");
@@ -3823,7 +3925,7 @@ mod tests {
             .position(|e| e.action_label == "Drop")
             .unwrap();
         let cmd = s
-            .menu_pick(sx, sy + 28.0 + drop_row as f32 * 18.0 + 2.0)
+            .menu_pick(1024, 768, sx, sy + 28.0 + drop_row as f32 * 18.0 + 2.0)
             .expect("drop command");
         assert_eq!(
             cmd,
@@ -3844,10 +3946,9 @@ mod tests {
             amount: 1,
             name: "Air talisman".into(),
         });
-        let (px, py, _pw, _ph) = GameState::panel_rect(1024);
-        let cell = 44;
-        let grid_y = py + 26 + cell + 26;
-        let sx = (px + 4 + cell) as f32; // slot 1: second column
+        let layout = PackLayout::new(1024, 768);
+        let grid_y = layout.inventory_y();
+        let sx = (layout.cells_x() + PackLayout::CELL_W) as f32; // slot 1: second column
         let sy = (grid_y + 2) as f32;
         let cmd = s.click_panel(1024.0, 768.0, sx, sy, true);
         assert!(cmd.is_none());
@@ -4238,16 +4339,15 @@ mod tests {
             })
         );
         // with the bank open, pack clicks deposit
-        let (px, py, _, _) = GameState::panel_rect(640);
-        let grid_y = py + 26 + 44 + 26;
+        let layout = PackLayout::new(640, 480);
         s.inventory = vec![InvItemView {
             slot: 0,
             item_id: 995,
             amount: 100,
             name: "Coins".into(),
         }];
-        let ix = (px + 4) as f32 + 22.0;
-        let iy = grid_y as f32 + 22.0;
+        let ix = (layout.cells_x() + PackLayout::CELL_W / 2) as f32;
+        let iy = (layout.inventory_y() + layout.cell_h / 2) as f32;
         assert_eq!(
             s.click_panel(w, 480.0, ix, iy, false),
             Some(Command::BankAction {

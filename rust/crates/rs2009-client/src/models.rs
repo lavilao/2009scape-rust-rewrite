@@ -5,29 +5,24 @@
 //! transforms applied on the CPU each frame, like the period clients).
 
 use crate::mesh::MeshBuilder;
-use rs2009_protocol::cache::{hsl_to_rgb, DiskCache};
-
-/// RS 15-bit packed HSL (5-bit hue, 3-bit saturation, 7-bit luminance) to
-/// RGB. Verified against real 530 models (trees decode green, sheep
-/// white-ish, skin tones warm).
-pub fn rs_hsl_to_rgb(color: u16) -> [f32; 3] {
-    let hue = ((color >> 10) & 0x1F) as f32 / 32.0 * 360.0;
-    let sat = ((color >> 7) & 0x7) as f32 / 8.0;
-    let lum = (color & 0x7F) as f32 / 128.0;
-    let (r, g, b) = hsl_to_rgb(
-        (hue as u32).min(359),
-        (sat * 100.0) as u32,
-        (lum * 100.0) as u32,
-    );
-    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
-}
-use rs2009_protocol::model::{decode_frame, ModelData, NpcDef, SeqDef, Skeleton};
+use rs2009_protocol::cache::{hsl_to_rgb, DiskCache, TextureColors};
+use rs2009_protocol::model::{decode_frame, FaceMaterial, ModelData, NpcDef, SeqDef, Skeleton};
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
-/// One decoded model in model space (128 units per tile, +X east, +Y up,
-/// +Z south): vertex positions, flat coloured triangles and the per-vertex
+/// Decode all 16 bits of the RS palette, sampling hue and saturation in
+/// the middle of their bins like the 530 client's palette table.
+pub fn rs_hsl_to_rgb(color: u16) -> [f32; 3] {
+    let hue = (f32::from(color >> 10) + 0.5) * (360.0 / 64.0);
+    let sat = (f32::from((color >> 7) & 7) + 0.5) * (100.0 / 8.0);
+    let lum = u32::from(color & 127) * 100 / 128;
+    let (r, g, b) = hsl_to_rgb(hue as u32, sat as u32, lum);
+    [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0]
+}
+
+/// One decoded model in cache model space (128 units per tile, +Y down):
+/// vertex positions, flat colored triangles and the per-vertex
 /// animation labels. GPU expansion happens per frame in [`push_model`]
 /// (three vertices per face so each face carries its own colour — the
 /// flat-coloured RS look — and animated vertices can be swapped in).
@@ -41,30 +36,45 @@ pub struct ModelMesh {
 }
 
 impl ModelMesh {
-    /// Builds the mesh from raw model data, applying `recolors`
-    /// (packed HSL find -> replace).
-    pub fn from_model(model: &ModelData, recolors: &[(u16, u16)]) -> Self {
-        let colors: Vec<[f32; 3]> = model
-            .tri_color
+    /// Builds the mesh from raw model data. Skip hidden faces, apply
+    /// overrides, and use the cache's average color for textured faces.
+    pub fn from_model(
+        model: &ModelData,
+        recolors: &[(u16, u16)],
+        retextures: &[(u16, u16)],
+        texture_colors: &TextureColors,
+    ) -> Self {
+        let replace = |value, pairs: &[(u16, u16)]| {
+            pairs
+                .iter()
+                .find_map(|&(from, to)| (from == value).then_some(to))
+                .unwrap_or(value)
+        };
+        let (tri, colors) = model
+            .tri
             .iter()
-            .map(|&hsl| {
-                // recolour first (find -> replace), then HSL -> RGB
-                let mut c = hsl;
-                for &(find, replace) in recolors {
-                    if c == find {
-                        c = replace;
-                        break;
+            .copied()
+            .zip(&model.tri_color)
+            .enumerate()
+            .filter_map(|(i, (triangle, &hsl))| {
+                let base = replace(hsl, recolors);
+                let material = model.tri_material.get(i).copied().unwrap_or_default();
+                let color = match material {
+                    FaceMaterial::Hidden => return None,
+                    FaceMaterial::Color => base,
+                    FaceMaterial::Texture(id) => {
+                        texture_colors.get(replace(id, retextures)).unwrap_or(base)
                     }
-                }
-                rs_hsl_to_rgb(c)
+                };
+                Some((triangle, rs_hsl_to_rgb(color)))
             })
-            .collect();
+            .unzip();
         let verts: Vec<[f32; 3]> = (0..model.vx.len())
             .map(|i| [model.vx[i] as f32, model.vy[i] as f32, model.vz[i] as f32])
             .collect();
         Self {
             verts,
-            tri: model.tri.clone(),
+            tri,
             colors,
             skins: model.skins.clone(),
         }
@@ -133,6 +143,7 @@ impl CompositeMesh {
 /// and are kept for the session (objects repeat heavily across regions).
 pub struct ModelCache {
     cache: Option<DiskCache>,
+    texture_colors: TextureColors,
     models: HashMap<u16, Option<Arc<ModelMesh>>>,
     loc_models: HashMap<(u16, u8), Option<Arc<ModelMesh>>>, // (obj, loc type)
     npc_defs: HashMap<u16, Option<NpcDef>>,
@@ -150,8 +161,10 @@ impl Default for ModelCache {
 impl ModelCache {
     pub fn new(cache_dir: Option<&Path>) -> Self {
         let cache = cache_dir.and_then(DiskCache::open_optional);
+        let texture_colors = cache.as_ref().map(TextureColors::load).unwrap_or_default();
         Self {
             cache,
+            texture_colors,
             models: HashMap::new(),
             loc_models: HashMap::new(),
             npc_defs: HashMap::new(),
@@ -178,7 +191,7 @@ impl ModelCache {
         let mesh = self
             .disk()
             .and_then(|c| c.model(id).ok().flatten())
-            .map(|m| Arc::new(ModelMesh::from_model(&m, &[])));
+            .map(|m| Arc::new(ModelMesh::from_model(&m, &[], &[], &self.texture_colors)));
         self.models.insert(id, mesh.clone());
         mesh
     }
@@ -195,7 +208,12 @@ impl ModelCache {
             let def = c.loc_def(obj_id).ok().flatten()?;
             let model_id = def.model_for_type(loc_type)?;
             let raw = c.model(model_id).ok().flatten()?;
-            Some(Arc::new(ModelMesh::from_model(&raw, &def.recolors)))
+            Some(Arc::new(ModelMesh::from_model(
+                &raw,
+                &def.recolors,
+                &def.retextures,
+                &self.texture_colors,
+            )))
         });
         self.loc_models.insert(key, resolved.clone());
         resolved
@@ -224,7 +242,12 @@ impl ModelCache {
                 if raw.skins.is_some() {
                     framemap = Some(0); // resolved on first frame use
                 }
-                let mesh = ModelMesh::from_model(&raw, &def.recolors);
+                let mesh = ModelMesh::from_model(
+                    &raw,
+                    &def.recolors,
+                    &def.retextures,
+                    &self.texture_colors,
+                );
                 parts.push(mesh);
             }
             if parts.is_empty() {
@@ -385,6 +408,7 @@ pub fn animate_mesh(mesh: &CompositeMesh, skeleton: &Skeleton, frame_idx: u16) -
         skins: mesh.mesh.skins.clone(),
         tri: vec![],
         tri_color: vec![],
+        tri_material: vec![],
         tri_alpha: None,
     };
     if let Some(frame) = skeleton
@@ -415,29 +439,32 @@ mod tests {
 
     #[test]
     fn model_mesh_colors_and_recolors() {
+        let red_hsl = (7 << 7) | 64;
+        let green_hsl = (21 << 10) | (6 << 7) | 64;
         let model = ModelData {
             vx: vec![0, 128, 0],
             vy: vec![0, 0, 64],
             vz: vec![0, 0, 0],
-            skins: None,
-            tri: vec![[0, 1, 2]],
-            tri_color: vec![0b0_0000_111_1111111], // h0 s7 l63
-            tri_alpha: None,
+            tri: vec![[0, 1, 2], [2, 1, 0]],
+            tri_color: vec![red_hsl, 0],
+            tri_material: vec![FaceMaterial::Color, FaceMaterial::Hidden],
+            ..Default::default()
         };
-        let mesh = ModelMesh::from_model(&model, &[(0b0_0000_111_1111111, 0b0_1001_110_1111111)]);
+        let mesh = ModelMesh::from_model(
+            &model,
+            &[(red_hsl, green_hsl)],
+            &[],
+            &TextureColors::default(),
+        );
         assert_eq!(mesh.verts.len(), 3);
-        assert_eq!(mesh.tri.len(), 1);
+        assert_eq!(mesh.tri, [[0, 1, 2]], "hidden face must not be drawn");
         assert_eq!(mesh.colors.len(), 1);
-        let c = mesh.colors[0];
-        assert!(
-            c[1] > c[0] && c[1] > c[2],
-            "recoloured to a green-ish hue: {c:?}"
-        );
-        let red = rs_hsl_to_rgb(0b0_0000_111_1111111);
-        assert!(
-            red[0] > red[1] && red[0] > red[2],
-            "h0 s7 l63 is red: {red:?}"
-        );
+        let [r, g, b] = mesh.colors[0];
+        assert!(g > r && g > b, "recolored to green");
+        let [r, g, b] = rs_hsl_to_rgb(red_hsl);
+        assert!(r > g && r > b, "hue 0 is red");
+        let [r, g, b] = rs_hsl_to_rgb((42 << 10) | (7 << 7) | 64);
+        assert!(b > r && b > g, "hue 42 uses the sixth bit and is blue");
     }
 
     #[test]

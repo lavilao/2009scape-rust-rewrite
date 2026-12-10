@@ -217,6 +217,18 @@ impl Font {
             })
     }
 
+    /// Longest prefix that fits in the given width without splitting a UTF-8 character.
+    pub fn fit_prefix<'a>(&mut self, px: u8, bold: bool, text: &'a str, width: i32) -> &'a str {
+        let mut advance = 0.0;
+        for (i, ch) in text.char_indices() {
+            advance += self.glyph(ch, px, bold).advance;
+            if advance.ceil() > width as f32 {
+                return &text[..i];
+            }
+        }
+        text
+    }
+
     /// Draws one line of text at (x, y) (y = top of the glyphs).
     /// Returns the advance width in pixels.
     pub fn draw(
@@ -229,6 +241,11 @@ impl Font {
         bold: bool,
         text: &str,
     ) -> i32 {
+        let face = if bold { &self.bold } else { &self.regular };
+        let ascent = face
+            .horizontal_line_metrics(px as f32)
+            .map_or(px as i32, |metrics| metrics.ascent.ceil() as i32);
+        let baseline = y + ascent;
         let mut cursor = x as f32;
         for ch in text.chars() {
             if ch == ' ' {
@@ -244,7 +261,8 @@ impl Font {
                         continue;
                     }
                     let sx = cursor as i32 + g.x_offset + gx;
-                    let sy = y + (g.height as i32 - g.top - gy);
+                    // fontdue coverage is row-major, with row zero at the top.
+                    let sy = baseline - g.top + gy;
                     if sx >= 0
                         && sy >= 0
                         && (sx as usize) < screen.width
@@ -274,6 +292,26 @@ impl Font {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn font_rows_are_drawn_top_to_bottom() {
+        let mut font = Font::embedded();
+        let (metrics, coverage) = font.regular.rasterize('P', 18.0);
+        let ascent = font.regular.horizontal_line_metrics(18.0).unwrap().ascent;
+        let (x, y) = (5, 4);
+        let top = y + ascent.ceil() as i32 - metrics.ymin - metrics.height as i32;
+        let mut screen = Screen::new(40, 40);
+        font.draw(&mut screen, x, y, 18, WHITE, false, "P");
+        for (row, expected) in coverage.chunks_exact(metrics.width).enumerate() {
+            let start = (top as usize + row) * screen.width + (x + metrics.xmin) as usize;
+            let actual: Vec<_> = screen.buf[start..start + metrics.width]
+                .iter()
+                .copied()
+                .map(alpha_of)
+                .collect();
+            assert_eq!(&actual, expected, "glyph row {row}");
+        }
+    }
 
     #[test]
     fn screen_primitives() {

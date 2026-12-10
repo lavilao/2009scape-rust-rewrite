@@ -701,6 +701,7 @@ impl ApplicationHandler for App {
         let attrs = Window::default_attributes()
             .with_title("2009Scape — Rust singleplayer")
             .with_inner_size(LogicalSize::new(1024.0, 768.0))
+            .with_min_inner_size(LogicalSize::new(640.0, 480.0))
             .with_resizable(true);
         let window = std::sync::Arc::new(event_loop.create_window(attrs).expect("create window"));
         let size = window.inner_size();
@@ -815,7 +816,12 @@ impl ApplicationHandler for App {
                                 game.menu = None; // right-click again: rebuild below
                                 None
                             } else {
-                                game.menu_pick(self.mouse.0, self.mouse.1)
+                                game.menu_pick(
+                                    self.screen.width as i32,
+                                    self.screen.height as i32,
+                                    self.mouse.0,
+                                    self.mouse.1,
+                                )
                             };
                             if let Some(cmd) = cmd {
                                 session.send(cmd);
@@ -918,6 +924,17 @@ impl ApplicationHandler for App {
                 let frame_start = Instant::now();
                 self.poll_session();
                 self.pan_camera();
+                if let Some(game) = self.game.as_mut().filter(|game| game.mode3d) {
+                    // Project HUD labels using the same camera as the world pass.
+                    let ground =
+                        game.map
+                            .corner_height(game.player.x, game.player.y, game.player.plane);
+                    game.cam3.target = [
+                        game.player.x as f32 + 0.5,
+                        ground,
+                        game.player.y as f32 + 0.5,
+                    ];
+                }
                 self.draw();
                 let frame_delta = frame_start.elapsed().as_secs_f32() * 1000.0;
                 let mut lost_gpu = false;
@@ -925,16 +942,6 @@ impl ApplicationHandler for App {
                     let (w, h) = (self.screen.width, self.screen.height);
                     let aspect = self.screen.width as f32 / self.screen.height.max(1) as f32;
                     if let Some(game) = self.game.as_mut() {
-                        game.mode3d = true;
-                        // camera follows the player
-                        let ground =
-                            game.map
-                                .corner_height(game.player.x, game.player.y, game.player.plane);
-                        game.cam3.target = [
-                            game.player.x as f32 + 0.5,
-                            ground,
-                            game.player.y as f32 + 0.5,
-                        ];
                         // terrain + static objects: rebuild only when the
                         // region anchor moves
                         let anchor = game.current_anchor();

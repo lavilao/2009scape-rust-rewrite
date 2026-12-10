@@ -113,8 +113,18 @@ impl<'a> Cursor<'a> {
 
 // ---- models ----------------------------------------------------------------
 
-/// A decoded, animatable model: vertices in model units (128 per tile,
-/// +X east, +Y up, +Z south) and flat colored triangles.
+/// What a model face draws. A texture id can be rendered as its average
+/// color when the renderer does not have texture mapping.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum FaceMaterial {
+    #[default]
+    Color,
+    Texture(u16),
+    Hidden,
+}
+
+/// A decoded, animatable model: vertices in cache model units (128 per
+/// tile, +Y down) and indexed triangles.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct ModelData {
     pub vx: Vec<i32>,
@@ -124,8 +134,10 @@ pub struct ModelData {
     pub skins: Option<Vec<u8>>,
     /// Triangle vertex indices.
     pub tri: Vec<[u16; 3]>,
-    /// Packed 15-bit HSL colour per triangle (see [`crate::cache::hsl_to_rgb`]).
+    /// Packed 16-bit HSL color per triangle (6 hue, 3 saturation, 7 luminance).
     pub tri_color: Vec<u16>,
+    /// Draw properties per triangle; empty for models without metadata.
+    pub tri_material: Vec<FaceMaterial>,
     /// Per-triangle alpha (0 = opaque), when present.
     pub tri_alpha: Option<Vec<u8>>,
 }
@@ -407,6 +419,7 @@ fn decode_model_old(data: &[u8]) -> Result<ModelData, CacheError> {
         skins: has_vertex_skins.then(|| Vec::with_capacity(vertex_count)),
         tri: vec![[0u16; 3]; triangle_count],
         tri_color: Vec::with_capacity(triangle_count),
+        tri_material: Vec::with_capacity(triangle_count),
         tri_alpha: has_face_alphas.then(|| Vec::with_capacity(triangle_count)),
     };
 
@@ -456,18 +469,25 @@ fn decode_model_old(data: &[u8]) -> Result<ModelData, CacheError> {
         (triangle_alpha_at != usize::MAX).then(|| Cursor::new(data, triangle_alpha_at));
     let mut tri_skins =
         (triangle_skin_at != usize::MAX).then(|| Cursor::new(data, triangle_skin_at));
-    for t in 0..triangle_count {
-        model.tri_color.push(colors.u16()? as u16);
-        if let Some(d) = draw_types.as_mut() {
-            let _ = d.u8()?; // textured triangles render with their base colour
-        }
+    for _ in 0..triangle_count {
+        let color = colors.u16()? as u16;
+        let flags = draw_types.as_mut().map_or(Ok(0), Cursor::u8)?;
+        let alpha = alphas.as_mut().map_or(Ok(0), Cursor::u8)? as u8;
+        // In the old format, bit 1 means the color word holds a texture id.
+        let textured = flags & 2 != 0 && color != u16::MAX;
+        model.tri_color.push(if textured { 127 } else { color });
+        model.tri_material.push(if alpha == 255 {
+            FaceMaterial::Hidden
+        } else if textured {
+            FaceMaterial::Texture(color)
+        } else {
+            FaceMaterial::Color
+        });
         if let Some(p) = priorities.as_mut() {
             let _ = p.u8()?;
         }
-        if let Some(a) = alphas.as_mut() {
-            if let Some(alpha) = model.tri_alpha.as_mut() {
-                alpha.push(a.u8()? as u8);
-            }
+        if let Some(values) = model.tri_alpha.as_mut() {
+            values.push(alpha);
         }
         if let Some(s) = tri_skins.as_mut() {
             let _ = s.u8()?;
@@ -534,8 +554,8 @@ fn decode_model_old(data: &[u8]) -> Result<ModelData, CacheError> {
 }
 
 /// The newer model format (trailer `FF FF`, 21-byte header at `len - 23`,
-/// upstream RuneLite `ModelLoader.decodeType1`). Texture geometry is not
-/// rendered: textured faces keep their base colour.
+/// upstream RuneLite `ModelLoader.decodeType1`). Keep material ids, but
+/// skip texture coordinates/geometry until the renderer can sample textures.
 fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
     let n = data.len();
     if n < 25 {
@@ -655,6 +675,7 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
         skins: has_vertex_groups.then(|| Vec::with_capacity(vertex_count)),
         tri: vec![[0u16; 3]; face_count],
         tri_color: Vec::with_capacity(face_count),
+        tri_material: Vec::with_capacity(face_count),
         tri_alpha: has_transparency.then(|| Vec::with_capacity(face_count)),
     };
 
@@ -705,28 +726,34 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
     let mut textures =
         (face_textures_at != usize::MAX).then(|| Cursor::new(data, face_textures_at));
     let mut tex_coords = Cursor::new(data, tex_coords_at);
-    for t in 0..face_count {
+    for _ in 0..face_count {
         model.tri_color.push(colors.u16()? as u16);
-        if let Some(r) = render_types.as_mut() {
-            let _ = r.u8()?; // flat vs textured rendering
-        }
+        let render_type = render_types.as_mut().map_or(Ok(0), Cursor::u8)?;
         if let Some(p) = priorities.as_mut() {
             let _ = p.u8()?;
         }
-        if let Some(a) = alphas.as_mut() {
-            if let Some(alpha) = model.tri_alpha.as_mut() {
-                alpha.push(a.u8()? as u8);
-            }
+        let alpha = alphas.as_mut().map_or(Ok(0), Cursor::u8)? as u8;
+        if let Some(values) = model.tri_alpha.as_mut() {
+            values.push(alpha);
         }
         if let Some(g) = transp_groups.as_mut() {
             let _ = g.u8()?;
         }
-        if let Some(tex) = textures.as_mut() {
-            let id = tex.u16()?;
-            if id != 0 && id != 65535 {
-                let _ = tex_coords.u8()?; // texture coordinate pointer
-            }
-        }
+        let texture_id = textures.as_mut().map_or(Ok(0), Cursor::u16)? as u16;
+        let texture = if texture_id != 0 && texture_id != u16::MAX {
+            let _ = tex_coords.u8()?; // texture coordinate pointer
+            Some(texture_id - 1)
+        } else {
+            None
+        };
+        model
+            .tri_material
+            .push(if render_type == 2 || alpha == 255 {
+                // These faces are internal/hidden, even when their color is zero.
+                FaceMaterial::Hidden
+            } else {
+                texture.map_or(FaceMaterial::Color, FaceMaterial::Texture)
+            });
     }
 
     // indices: face types + chained signed-smart deltas
@@ -798,6 +825,7 @@ pub struct LocDef {
     pub walkable: bool,
     /// (find, replace) packed HSL recolour pairs.
     pub recolors: Vec<(u16, u16)>,
+    pub retextures: Vec<(u16, u16)>,
     pub animation_id: Option<u16>,
     pub rotated: bool,
     pub adjust_to_terrain: bool,
@@ -910,8 +938,9 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
             41 => {
                 let len = d.u8()? as usize;
                 for _ in 0..len {
-                    let _ = d.u16()?; // texture find
-                    let _ = d.u16()?; // texture replace
+                    let find = d.u16()? as u16;
+                    let replace = d.u16()? as u16;
+                    def.retextures.push((find, replace));
                 }
             }
             42 => {
@@ -1002,6 +1031,7 @@ pub struct NpcDef {
     /// Composite model ids (drawn together, upstream `models`).
     pub models: Vec<u16>,
     pub recolors: Vec<(u16, u16)>,
+    pub retextures: Vec<(u16, u16)>,
     pub size: u8,
     pub stance_animation: Option<u16>,
     pub walk_animation: Option<u16>,
@@ -1081,8 +1111,9 @@ pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
             41 => {
                 let len = d.u8()? as usize;
                 for _ in 0..len {
-                    let _ = d.u16()?; // texture find
-                    let _ = d.u16()?; // texture replace
+                    let find = d.u16()? as u16;
+                    let replace = d.u16()? as u16;
+                    def.retextures.push((find, replace));
                 }
             }
             42 => {
@@ -1452,6 +1483,7 @@ mod tests {
             skins: None,
             tri: vec![[0, 1, 1]],
             tri_color: vec![0],
+            tri_material: vec![],
             tri_alpha: None,
         };
         let (x0, z0) = (m.vx[0], m.vz[0]);
@@ -1470,6 +1502,7 @@ mod tests {
             skins: None,
             tri: vec![[0, 1, 2]],
             tri_color: vec![0],
+            tri_material: vec![],
             tri_alpha: None,
         };
         m.mirror_z();
@@ -1486,6 +1519,7 @@ mod tests {
             skins: Some(vec![0, 1, 1, 0]),
             tri: vec![],
             tri_color: vec![],
+            tri_material: vec![],
             tri_alpha: None,
         };
         let g = m.vertex_groups().unwrap();
@@ -1502,6 +1536,7 @@ mod tests {
             skins: Some(vec![0, 1]),
             tri: vec![],
             tri_color: vec![],
+            tri_material: vec![],
             tri_alpha: None,
         };
         let map = Framemap {
@@ -1528,6 +1563,7 @@ mod tests {
             skins: Some(vec![0, 0]),
             tri: vec![],
             tri_color: vec![],
+            tri_material: vec![],
             tri_alpha: None,
         };
         // pivot label 0 covers both vertices (implicit, translation 0);
