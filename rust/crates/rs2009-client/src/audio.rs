@@ -37,6 +37,14 @@ pub const INDEX_MUSIC: u8 = 6;
 /// The cache index of jingles (interludes).
 pub const INDEX_JINGLES: u8 = 11;
 
+fn title_track(cache: &DiskCache) -> u16 {
+    cache
+        .find_archive(INDEX_MUSIC, "scape main")
+        .ok()
+        .flatten()
+        .unwrap_or(track::SCAPE_MAIN)
+}
+
 /// Commands for the audio thread (the pump owns the cache and decodes).
 enum Command {
     /// Play the area track (looping; cached by id).
@@ -99,6 +107,7 @@ pub struct MusicEngine {
     /// Whether the manual (jukebox) override is active.
     manual: Mutex<bool>,
     stream: Option<cpal::Stream>,
+    title: u16,
 }
 
 impl MusicEngine {
@@ -123,6 +132,7 @@ impl MusicEngine {
             return Self::disabled();
         };
         let font = Arc::new(font);
+        let title = title_track(&cache);
         let cache = Some(cache);
         let (sender, receiver) = mpsc::channel::<Command>();
         let Some(device) = cpal::default_host().default_output_device() else {
@@ -253,6 +263,7 @@ impl MusicEngine {
             area: Mutex::new(0),
             manual: Mutex::new(false),
             stream: Some(stream),
+            title,
         }
     }
 
@@ -263,6 +274,7 @@ impl MusicEngine {
             area: Mutex::new(0),
             manual: Mutex::new(false),
             stream: None,
+            title: track::SCAPE_MAIN,
         }
     }
 
@@ -298,6 +310,11 @@ impl MusicEngine {
 
     /// Jukebox: a manual selection that loops until the next area change.
     pub fn play_jukebox(&self, file: u16) -> bool {
+        let file = if file == track::SCAPE_MAIN {
+            self.title
+        } else {
+            file
+        };
         *self.manual.lock().unwrap() = true;
         *self.area.lock().unwrap() = file;
         match &self.sender {
@@ -483,7 +500,7 @@ mod tests {
         let pcm = render_pcm(
             std::path::Path::new(&cache),
             std::path::Path::new(&sf2),
-            track::SCAPE_MAIN,
+            title_track(&DiskCache::open(&cache).unwrap()),
             3.0,
         )
         .expect("render");

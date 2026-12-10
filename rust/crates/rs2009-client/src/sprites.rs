@@ -58,10 +58,14 @@ impl SpriteCache {
                 None => None,
             };
         }
-        let group = self
-            .cache
-            .as_ref()
-            .and_then(|c| c.ref_table(8).ok().and_then(|t| t.find_name(name)));
+        let group = name
+            .strip_prefix("graphic_")
+            .and_then(|id| id.parse::<u16>().ok())
+            .or_else(|| {
+                self.cache
+                    .as_ref()
+                    .and_then(|c| c.ref_table(8).ok().and_then(|t| t.find_name(name)))
+            });
         self.named.insert(name, group);
         match group {
             Some(group) => self.pack(group),

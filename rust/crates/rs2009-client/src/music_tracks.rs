@@ -10,8 +10,8 @@ pub const fn track(id: u16, name: &'static str) -> (u16, &'static str) {
     (id, name)
 }
 
-/// The original RT4 title song (cache name: `scape main`).
-pub const SCAPE_MAIN: u16 = 16;
+/// Title jukebox entry. RT4 playback resolves `scape main` by name at runtime.
+pub const SCAPE_MAIN: u16 = 0;
 
 /// The jukebox list: the famous F2P-era tracks by cache id.
 pub const JUKEBOX: &[(u16, &str)] = &[

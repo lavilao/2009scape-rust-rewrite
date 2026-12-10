@@ -431,6 +431,7 @@ pub fn object_name(obj_id: u16) -> &'static str {
         3015 | 3016 | 3020..=3023 => "Gate",
         3014 | 3017..=3019 | 3024..=3026 => "Door",
         3028..=3031 => "Ladder",
+        3045 => "Bank booth",
         2644 => "Spinning wheel",
         2716 => "Hopper",
         _ => "Object",
@@ -4612,9 +4613,7 @@ mod tests {
         let skel_and_frame = game.player_anim.update(false, 0.0, &mut game.models);
         if let Some((skel_id, frame_idx)) = skel_and_frame {
             let skel = game.models.skeleton(skel_id).expect("walk skeleton");
-            if let Some(frame) = skel.frames.get(frame_idx as usize) {
-                assert!(frame.is_some(), "walk frame decodes");
-            }
+            assert!(skel.frame(frame_idx).is_some(), "animation frame decodes");
         }
         let _ = walk;
     }

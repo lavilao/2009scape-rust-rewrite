@@ -48,7 +48,7 @@ pub(super) fn is_door(id: u16) -> bool {
 fn is_object(tile: Position, id: u16) -> bool {
     is_door(id)
         || matches!(id, 3028..=3031 | 3033..=3036 | 3039 | 3042..=3044 | 2783)
-        || ((3119..=3123).contains(&tile.x) && tile.y == 3124 && matches!(id, 2213 | 2693 | 6084))
+        || ((3119..=3123).contains(&tile.x) && tile.y == 3124 && id == 3045)
 }
 
 /// A successful action that the Java tutorial observes (not a generic XP gain).
@@ -480,7 +480,7 @@ impl WorldState {
                     "This rock contains copper."
                 },
             ),
-            2213 | 2693 | 6084 if step >= 56 => {
+            3045 if step >= 56 => {
                 self.send_bank_panel(name);
                 self.send_to(name, &[packets::OPCODE_OPEN_BANK]);
                 self.tutorial_event(name, Action::Bank);
@@ -688,7 +688,7 @@ mod native_cache_tests {
         assert_eq!(world.players["novice"].position, START);
         assert_eq!(world.players["novice"].tutorial_step, Some(0));
         for id in [
-            3014, 3015, 3017, 3019, 3024, 3029, 3030, 3039, 3042, 3043, 3044, 2783,
+            3014, 3015, 3017, 3019, 3024, 3029, 3030, 3039, 3042, 3043, 3044, 3045, 2783,
         ] {
             assert!(
                 world

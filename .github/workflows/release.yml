@@ -133,6 +133,30 @@ jobs:
           cargo test --locked --release --no-fail-fast -p rs2009-client -p rs2009-server --lib real_cache_native_ -- --ignored
           cargo test --locked --release -p rs2009-client --lib renders_a_real_track_offline -- --ignored
 
+      - name: Start standalone server and check world list (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          data=$(mktemp -d)
+          ./rust/target/release/rs2009-server --game-dir "$data" > "$data/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          python3 - <<'PY_TEST'
+          import socket, time
+          deadline = time.monotonic() + 12
+          while True:
+              try:
+                  with socket.create_connection(('127.0.0.1', 5555), timeout=1) as conn:
+                      conn.sendall(bytes([255]))
+                      assert conn.recv(1) == b'\x00'
+                      break
+              except (OSError, AssertionError):
+                  if time.monotonic() >= deadline:
+                      raise
+                  time.sleep(0.2)
+          PY_TEST
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
