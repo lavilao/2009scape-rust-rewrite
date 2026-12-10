@@ -172,6 +172,8 @@ async fn run_session(
                 Command::UseItem { used, target } => packets::encode_use_item_on_item(used, target),
                 Command::BankAction { slot, action } => packets::encode_bank_action(slot, action),
                 Command::DialogueChoice(option) => packets::encode_dialogue_choice(option),
+                Command::CharacterDesign(design) => packets::encode_character_design(design),
+                Command::TutorialInput(input) => packets::encode_tutorial_input(input),
                 // client-side only: never reaches the wire
                 Command::PlayMusic(_) => continue,
                 Command::ShopAction {
@@ -300,6 +302,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             let xp = r.read_i32().ok()?;
             Some(SessionEvent::Skill { skill, level, xp })
         }
+        packets::OPCODE_INTRO => packets::decode_intro(payload)
+            .ok()
+            .map(|(step, design)| SessionEvent::Intro { step, design }),
         packets::OPCODE_REGION => {
             let mut r = PacketReader::new(payload);
             Some(SessionEvent::Region {

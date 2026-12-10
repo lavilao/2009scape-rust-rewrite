@@ -159,6 +159,91 @@ pub fn decode_npc_talk(payload: &[u8]) -> Result<u16, &'static str> {
     r.read_u16().map_err(|_| "index")
 }
 
+/// Native character setup and persistent Tutorial Island state.
+pub const OPCODE_CHARACTER_DESIGN: u8 = 102;
+pub const OPCODE_INTRO: u8 = 103;
+
+pub use crate::appearance::CharacterDesign;
+
+fn append_design(frame: &mut Vec<u8>, design: CharacterDesign) {
+    frame.extend([u8::from(design.one_button), design.gender]);
+    frame.extend(design.styles);
+    frame.extend(design.colors);
+}
+
+pub fn encode_character_design(design: CharacterDesign) -> Vec<u8> {
+    let mut frame = vec![OPCODE_CHARACTER_DESIGN];
+    append_design(&mut frame, design);
+    frame
+}
+
+pub fn decode_character_design(payload: &[u8]) -> Result<CharacterDesign, &'static str> {
+    let [mouse, gender, styles @ ..] = payload else {
+        return Err("invalid appearance length");
+    };
+    if styles.len() != 12 || *mouse > 1 {
+        return Err("invalid appearance length or mouse mode");
+    }
+    let design = CharacterDesign {
+        one_button: *mouse == 1,
+        gender: *gender,
+        styles: styles[..7].try_into().unwrap(),
+        colors: styles[7..].try_into().unwrap(),
+    };
+    if !design.valid() {
+        return Err("invalid appearance");
+    }
+    Ok(design)
+}
+
+/// `None` means the character is not on the island. Step 0 opens the designer.
+pub fn encode_intro(step: Option<u8>, design: Option<CharacterDesign>) -> Vec<u8> {
+    let mut frame = vec![OPCODE_INTRO, step.unwrap_or(255)];
+    if let Some(design) = design {
+        append_design(&mut frame, design);
+    }
+    frame
+}
+
+pub fn decode_intro(payload: &[u8]) -> Result<(Option<u8>, Option<CharacterDesign>), &'static str> {
+    let (&step, appearance) = payload.split_first().ok_or("missing tutorial step")?;
+    if step != 255 && step > crate::tutorial::FINAL_STAGE {
+        return Err("unknown tutorial step");
+    }
+    let design = if appearance.is_empty() {
+        None
+    } else {
+        Some(decode_character_design(appearance)?)
+    };
+    Ok(((step != 255).then_some(step), design))
+}
+
+pub const OPCODE_TUTORIAL_INPUT: u8 = 104;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TutorialInput {
+    Tab(u8),
+    Run,
+    Emote,
+}
+
+pub fn encode_tutorial_input(action: TutorialInput) -> Vec<u8> {
+    match action {
+        TutorialInput::Tab(tab) => vec![OPCODE_TUTORIAL_INPUT, 0, tab],
+        TutorialInput::Run => vec![OPCODE_TUTORIAL_INPUT, 1],
+        TutorialInput::Emote => vec![OPCODE_TUTORIAL_INPUT, 2],
+    }
+}
+
+pub fn decode_tutorial_input(payload: &[u8]) -> Result<TutorialInput, &'static str> {
+    match payload {
+        [0, id @ 41..=54] => Ok(TutorialInput::Tab(*id)),
+        [1] => Ok(TutorialInput::Run),
+        [2] => Ok(TutorialInput::Emote),
+        _ => Err("invalid tutorial input"),
+    }
+}
+
 /// Skill id constants for [`encode_skill_update`].
 pub mod skill_id {
     pub const ATTACK: usize = 0;

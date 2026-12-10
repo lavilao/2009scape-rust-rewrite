@@ -25,7 +25,7 @@ use rs2009_protocol::isaac::IsaacCipher;
 use rs2009_protocol::login::{
     decode_handshake, encode_server_seed_reply, response_code, HandshakeFrame,
 };
-use rs2009_protocol::packets::{self, skill_id};
+use rs2009_protocol::packets;
 use rs2009_protocol::{
     decode_singleplayer_world_list, encode_singleplayer_world_list, PacketReader,
 };
@@ -262,7 +262,7 @@ pub async fn handle_game_connection(
         &packets::encode_run_energy(100),
     )
     .await?;
-    let (position, npc_list, ground_list, object_list) = {
+    let (position, npc_list, ground_list, object_list, intro_frame) = {
         let w = world.read().await;
         let player = w
             .players
@@ -273,6 +273,7 @@ pub async fn handle_game_connection(
             w.npc_list_frame_for(player.position),
             w.ground_item_list_frame(),
             w.object_list_frame(),
+            crate::world::WorldState::intro_frame(player),
         )
     };
     send_frame(
@@ -281,6 +282,7 @@ pub async fn handle_game_connection(
         &packets::encode_region(position.x, position.y, position.plane),
     )
     .await?;
+    send_frame(&mut stream, &mut encode_cipher, &intro_frame).await?;
     send_frame(&mut stream, &mut encode_cipher, &npc_list).await?;
     send_frame(&mut stream, &mut encode_cipher, &ground_list).await?;
     send_frame(&mut stream, &mut encode_cipher, &object_list).await?;
@@ -318,13 +320,6 @@ pub async fn handle_game_connection(
         )
         .await?;
     }
-    // force hitpoints update (index 3)
-    send_frame(
-        &mut stream,
-        &mut encode_cipher,
-        &packets::encode_skill_update(skill_id::HITPOINTS, 10, 1154),
-    )
-    .await?;
     // quest journal snapshot on login
     {
         let w = world.read().await;
@@ -419,6 +414,17 @@ async fn session_loop(
                 info!(username, "player logged out");
                 return Ok(());
             }
+            packets::OPCODE_TUTORIAL_INPUT => match packets::decode_tutorial_input(&payload) {
+                Ok(input) => world.write().await.tutorial_input(username, input),
+                Err(err) => warn!(username, err, "bad tutorial input"),
+            },
+            packets::OPCODE_CHARACTER_DESIGN => match packets::decode_character_design(&payload) {
+                Ok(design) => world
+                    .write()
+                    .await
+                    .finish_character_design(username, design),
+                Err(err) => warn!(username, err, "bad character design"),
+            },
             packets::OPCODE_WALK => match packets::decode_walk(&payload) {
                 Ok((x, y, run)) => {
                     let mut w = world.write().await;

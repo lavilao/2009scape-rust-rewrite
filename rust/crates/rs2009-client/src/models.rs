@@ -5,8 +5,10 @@
 //! transforms applied on the CPU each frame, like the period clients).
 
 use crate::mesh::MeshBuilder;
+use rs2009_protocol::buffer::PacketReader;
 use rs2009_protocol::cache::{hsl_to_rgb, DiskCache, TextureColors};
 use rs2009_protocol::model::{decode_frame, FaceMaterial, ModelData, NpcDef, SeqDef, Skeleton};
+use rs2009_protocol::packets::CharacterDesign;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -125,6 +127,9 @@ impl CompositeMesh {
             if let Some(skins) = &part.skins {
                 skinned = true;
                 labels.extend_from_slice(skins);
+            } else {
+                // Preserve indices when static and skinned parts are combined.
+                labels.resize(labels.len() + part.verts.len(), u8::MAX);
             }
         }
         if skinned {
@@ -141,9 +146,58 @@ impl CompositeMesh {
 
 /// Lazy cache: ids resolve to definitions/models/skeletons on first use
 /// and are kept for the session (objects repeat heavily across regions).
+/// The 530 identity kits (config index 2, group 3) describe each designable
+/// body part, including the real male and female model ids.
+#[derive(Default)]
+struct IdentityKit {
+    feature: usize,
+    models: Vec<u16>,
+    find_replace: Vec<(u16, u16)>,
+    textures: Vec<(u16, u16)>,
+}
+
+fn decode_kit(data: &[u8]) -> Option<IdentityKit> {
+    let mut r = PacketReader::new(data);
+    let mut kit = IdentityKit {
+        feature: usize::MAX,
+        ..Default::default()
+    };
+    let mut selectable = true;
+    loop {
+        match r.read_u8().ok()? {
+            0 => return (selectable && kit.feature < 14 && !kit.models.is_empty()).then_some(kit),
+            1 => kit.feature = r.read_u8().ok()? as usize,
+            2 => {
+                let n = r.read_u8().ok()?;
+                for _ in 0..n {
+                    kit.models.push(r.read_u16().ok()?);
+                }
+            }
+            3 => selectable = false,
+            op @ (40 | 41) => {
+                let n = r.read_u8().ok()?;
+                let pairs = if op == 40 {
+                    &mut kit.find_replace
+                } else {
+                    &mut kit.textures
+                };
+                for _ in 0..n {
+                    pairs.push((r.read_u16().ok()?, r.read_u16().ok()?));
+                }
+            }
+            60..=69 => {
+                let _ = r.read_u16().ok()?;
+            }
+            _ => return None,
+        }
+    }
+}
+
 pub struct ModelCache {
     cache: Option<DiskCache>,
     texture_colors: TextureColors,
+    kits: HashMap<u16, IdentityKit>,
+    player_design: Option<(CharacterDesign, Arc<CompositeMesh>)>,
     models: HashMap<u16, Option<Arc<ModelMesh>>>,
     loc_models: HashMap<(u16, u8), Option<Arc<ModelMesh>>>, // (obj, loc type)
     npc_defs: HashMap<u16, Option<NpcDef>>,
@@ -162,9 +216,19 @@ impl ModelCache {
     pub fn new(cache_dir: Option<&Path>) -> Self {
         let cache = cache_dir.and_then(DiskCache::open_optional);
         let texture_colors = cache.as_ref().map(TextureColors::load).unwrap_or_default();
+        let mut kits = HashMap::new();
+        if let Some(files) = cache.as_ref().and_then(|c| c.group_files(2, 3).ok()) {
+            for (id, data) in files {
+                if let Some(kit) = decode_kit(&data) {
+                    kits.insert(id, kit);
+                }
+            }
+        }
         Self {
             cache,
             texture_colors,
+            kits,
+            player_design: None,
             models: HashMap::new(),
             loc_models: HashMap::new(),
             npc_defs: HashMap::new(),
@@ -172,6 +236,44 @@ impl ModelCache {
             seqs: HashMap::new(),
             skeletons: HashMap::new(),
         }
+    }
+
+    pub fn player_mesh(&mut self, design: Option<CharacterDesign>) -> Option<Arc<CompositeMesh>> {
+        let mut design = design.filter(|d| d.valid()).unwrap_or_default();
+        design.one_button = false; // the mouse preference does not affect geometry
+        if let Some((_, mesh)) = self
+            .player_design
+            .as_ref()
+            .filter(|(previous, _)| *previous == design)
+        {
+            return Some(Arc::clone(mesh));
+        }
+        let mut parts = Vec::new();
+        if let Some(cache) = self.disk() {
+            for part in 0..7 {
+                let Some(kit) = self.kits.get(&design.kit(part)) else {
+                    continue;
+                };
+                let mut recolors = kit.find_replace.clone();
+                recolors.extend(design.recolors());
+                for &id in &kit.models {
+                    if let Ok(Some(model)) = cache.model(id) {
+                        parts.push(ModelMesh::from_model(
+                            &model,
+                            &recolors,
+                            &kit.textures,
+                            &self.texture_colors,
+                        ));
+                    }
+                }
+            }
+        }
+        if parts.is_empty() {
+            return self.npc_mesh(if design.gender == 1 { 4 } else { 1 });
+        }
+        let mesh = Arc::new(CompositeMesh::from_parts(&parts, None));
+        self.player_design = Some((design, Arc::clone(&mesh)));
+        Some(mesh)
     }
 
     pub fn has_cache(&self) -> bool {
@@ -438,6 +540,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn identity_kit_uses_playable_models_not_head_only_models() {
+        let kit = decode_kit(&[1, 9, 2, 1, 0, 42, 60, 0, 67, 0]).unwrap();
+        assert_eq!(kit.feature, 9);
+        assert_eq!(kit.models, [42]);
+        assert!(decode_kit(&[1, 9, 2, 1, 0, 42, 3, 0]).is_none());
+    }
+
+    #[test]
     fn model_mesh_colors_and_recolors() {
         let red_hsl = (7 << 7) | 64;
         let green_hsl = (21 << 10) | (6 << 7) | 64;
@@ -546,4 +656,70 @@ mod tests {
         assert_eq!(anim.frame, 1, "one-shot stays on the last frame");
         let _ = decode_frame_raw; // keep the import alive
     }
+}
+
+/// Rasterize a small player-widget preview only when the design changes. This
+/// works in either renderer and uses the same mesh/recolors as the world model.
+pub fn design_preview(model: &ModelMesh) -> crate::render::Screen {
+    use crate::render::{pack, Screen};
+    let mut screen = Screen::new(110, 142);
+    if model.verts.is_empty() {
+        return screen;
+    }
+    let (s, c) = 0.32f32.sin_cos();
+    let mut verts: Vec<_> = model
+        .verts
+        .iter()
+        .map(|&[x, y, z]| [x * c - z * s, y, x * s + z * c])
+        .collect();
+    let bounds = |axis| {
+        verts
+            .iter()
+            .fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), v| {
+                (lo.min(v[axis]), hi.max(v[axis]))
+            })
+    };
+    let (lx, hx) = bounds(0);
+    let (ly, hy) = bounds(1);
+    let scale = (96.0 / (hx - lx).max(1.0)).min(134.0 / (hy - ly).max(1.0));
+    for v in &mut verts {
+        v[0] = (v[0] - (lx + hx) * 0.5) * scale + 55.0;
+        v[1] = (v[1] - (ly + hy) * 0.5) * scale + 71.0;
+    }
+    let mut depth = vec![f32::INFINITY; screen.width * screen.height];
+    let edge =
+        |a: [f32; 3], b: [f32; 3], x, y| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+    for (&tri, color) in model.tri.iter().zip(&model.colors) {
+        let [a, b, c] = tri.map(|i| verts[usize::from(i)]);
+        let area = edge(a, b, c[0], c[1]);
+        if area.abs() < 0.01 {
+            continue;
+        }
+        let color = color.map(|channel| (channel * 255.0) as u8);
+        let shade = pack(color[0], color[1], color[2]);
+        let x0 = a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize;
+        let y0 = a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize;
+        let x1 = (a[0].max(b[0]).max(c[0]).ceil() as usize).min(screen.width);
+        let y1 = (a[1].max(b[1]).max(c[1]).ceil() as usize).min(screen.height);
+        for y in y0..y1 {
+            for x in x0..x1 {
+                let (sx, sy) = (x as f32 + 0.5, y as f32 + 0.5);
+                let weights = [
+                    edge(b, c, sx, sy) / area,
+                    edge(c, a, sx, sy) / area,
+                    edge(a, b, sx, sy) / area,
+                ];
+                if weights.iter().any(|&w| w < 0.0) {
+                    continue;
+                }
+                let z = weights[0] * a[2] + weights[1] * b[2] + weights[2] * c[2];
+                let i = y * screen.width + x;
+                if z < depth[i] {
+                    depth[i] = z;
+                    screen.buf[i] = shade;
+                }
+            }
+        }
+    }
+    screen
 }

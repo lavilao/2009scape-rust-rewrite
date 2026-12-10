@@ -166,6 +166,12 @@ const DEFS: &[SkillObjectDef] = &[
 
 /// The definition behind an object id, when it is a skilling object.
 pub fn skill_object_def(obj_id: u16) -> Option<&'static SkillObjectDef> {
+    let obj_id = match obj_id {
+        3033..=3036 => OBJECT_TREE,
+        3042 => OBJECT_COPPER_ROCK,
+        3043 => OBJECT_TIN_ROCK,
+        id => id,
+    };
     DEFS.iter().find(|d| d.obj_id == obj_id)
 }
 

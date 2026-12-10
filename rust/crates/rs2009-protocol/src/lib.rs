@@ -18,6 +18,7 @@
 //! byte-for-byte against a real 530 cache (OpenRS2 archive build 530,
 //! 2009-02-01).
 
+pub mod appearance;
 pub mod buffer;
 pub mod cache;
 pub mod interfaces;
@@ -92,3 +93,5 @@ mod tests {
         );
     }
 }
+
+pub mod tutorial;

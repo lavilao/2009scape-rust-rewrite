@@ -20,6 +20,12 @@ pub struct Appearance {
     pub legs: i32,
     pub boots: i32,
     pub gender: u8,
+    #[serde(default)]
+    pub kit_indices: Option<[u8; 7]>,
+    #[serde(default)]
+    pub body_colors: [u8; 5],
+    #[serde(default)]
+    pub one_button_mouse: bool,
 }
 
 impl Default for Appearance {
@@ -31,6 +37,9 @@ impl Default for Appearance {
             legs: 36,
             boots: 42,
             gender: 0,
+            kit_indices: None,
+            body_colors: [0; 5],
+            one_button_mouse: false,
         }
     }
 }
@@ -48,6 +57,9 @@ pub struct Position {
 pub struct PlayerSave {
     pub position: Position,
     pub appearance: Appearance,
+    /// None for existing saves and after leaving Tutorial Island.
+    #[serde(default)]
+    pub tutorial_step: Option<u8>,
     /// 24 skill levels (rev 530, index = skill id).
     pub levels: [u8; 24],
     /// 24 skill XP values.
@@ -78,6 +90,7 @@ impl Default for PlayerSave {
                 plane: 0,
             }, // Lumbridge home
             appearance: Appearance::default(),
+            tutorial_step: None,
             levels,
             xp,
             inventory: vec![

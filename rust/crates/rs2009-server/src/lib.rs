@@ -132,6 +132,15 @@ pub async fn run_with_listeners(
             w.terrain = Some(map);
             // seed the real doors as interactive objects (issue #45)
             w.seed_doors_from_cache();
+            if props
+                .game_settings
+                .entries
+                .get("tutorial_island")
+                .copied()
+                .unwrap_or(true)
+            {
+                w.enable_tutorial();
+            }
         }
         // Item definitions from the upstream data file when present
         // (singleplayer layout: game/data/item_configs.json).

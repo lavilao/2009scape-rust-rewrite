@@ -128,12 +128,11 @@ impl DiskCache {
         if !idx_path.exists() {
             return Err(CacheError::InvalidStructure { index, file });
         }
-        let idx = fs::read(&idx_path)?;
-        let record_offset = file as usize * 6;
-        if record_offset + 6 > idx.len() {
-            return Err(CacheError::InvalidStructure { index, file });
-        }
-        let record = &idx[record_offset..record_offset + 6];
+        let mut idx = fs::File::open(idx_path)?;
+        idx.seek(SeekFrom::Start(u64::from(file) * 6))?;
+        let mut record = [0; 6];
+        idx.read_exact(&mut record)
+            .map_err(|_| CacheError::InvalidStructure { index, file })?;
         let size = ((record[0] as usize) << 16) | ((record[1] as usize) << 8) | record[2] as usize;
         let mut next_block =
             ((record[3] as usize) << 16) | ((record[4] as usize) << 8) | record[5] as usize;
