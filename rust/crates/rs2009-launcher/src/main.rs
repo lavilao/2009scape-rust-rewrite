@@ -453,7 +453,7 @@ async fn fetch_cache(
     let sf2 = game_dir.join("data").join("soundfont.sf2");
     if needs_download(&sf2, force) {
         let url =
-            "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/main/GeneralUser-GS.sf2";
+            "https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60/GeneralUser-GS.sf2";
         info!(%url, "downloading music soundfont");
         let part = game_dir.join("data").join("soundfont.sf2.part");
         let output = Command::new("curl")

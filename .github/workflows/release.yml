@@ -101,6 +101,14 @@ jobs:
             echo "no cache this run; keeping the zips lean"
           fi
 
+      - name: Bundle the music SoundFont
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60
+          curl -fLsS --retry 3 -o rust/game/data/soundfont.sf2 "$base/GeneralUser-GS.sf2"
+          curl -fLsS --retry 3 -o rust/game/data/soundfont-LICENSE.txt "$base/documentation/LICENSE.txt"
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
