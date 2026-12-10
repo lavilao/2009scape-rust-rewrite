@@ -10,9 +10,12 @@ pub const fn track(id: u16, name: &'static str) -> (u16, &'static str) {
     (id, name)
 }
 
+/// The original RT4 title song (cache name: `scape main`).
+pub const SCAPE_MAIN: u16 = 16;
+
 /// The jukebox list: the famous F2P-era tracks by cache id.
 pub const JUKEBOX: &[(u16, &str)] = &[
-    track(0, "Scape Main (title)"),
+    track(SCAPE_MAIN, "Scape Main (title)"),
     track(2, "Autumn Voyage"),
     track(6, "Jolly R"),
     track(8, "Wildwood"),
@@ -52,7 +55,16 @@ pub struct AreaTrack {
 /// 2009-era list (Lumbridge = Newbie Melody 62, Al Kharid desert = 50,
 /// the wizards' tower = The Tower 133, the swamp = Troubled 183...).
 pub const AREA_TRACKS: &[AreaTrack] = &[
-    // the castle and town: the classic Lumbridge theme
+    // Tutorial Island (surface and mine): original music_location_unlocks.txt.
+    AreaTrack {
+        rect: (3072, 3155, 3072, 3134),
+        track: 62,
+    },
+    AreaTrack {
+        rect: (3072, 3135, 9472, 9535),
+        track: 62,
+    },
+    // the castle and town
     AreaTrack {
         rect: (3200, 3260, 3190, 3260),
         track: 62, // Newbie Melody

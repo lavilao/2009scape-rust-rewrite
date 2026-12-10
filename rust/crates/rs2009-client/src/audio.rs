@@ -86,7 +86,7 @@ impl Shared {
 /// Music track ids (cache index 6) used as defaults — the 2009-era ids.
 pub mod track {
     /// The title-screen theme (login music).
-    pub const SCAPE_MAIN: u16 = 0;
+    pub const SCAPE_MAIN: u16 = crate::music_tracks::SCAPE_MAIN;
 }
 
 /// The client's music player. No-ops when audio is unavailable.
@@ -387,9 +387,12 @@ fn find_soundfont(cache_dir: Option<&Path>) -> Option<PathBuf> {
         }
     }
     let local = cache_dir.and_then(|dir| {
-        [dir.join("soundfont.sf2"), dir.join("..").join("soundfont.sf2")]
-            .into_iter()
-            .find(|p| p.is_file())
+        [
+            dir.join("soundfont.sf2"),
+            dir.join("..").join("soundfont.sf2"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
     });
     local.or_else(|| {
         [
