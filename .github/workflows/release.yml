@@ -157,6 +157,18 @@ jobs:
                   time.sleep(0.2)
           PY_TEST
 
+      - name: Upload small Linux update for existing installs
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rs2009-linux-binaries
+          path: |
+            rust/target/release/rs2009-server
+            rust/target/release/rs2009-client
+            rust/target/release/rs2009-launcher
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Package (Windows)
         if: runner.os == 'Windows'
         shell: pwsh
