@@ -209,8 +209,15 @@ pub async fn run_login_flow(
         run_energy: 0,
         skills_seen: 0,
     };
-    for _ in 0..32 {
-        match read_frame(&mut stream, &mut in_cipher).await? {
+    // Allow room for profile, region and UI snapshots in the login burst.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(5);
+    for _ in 0..64 {
+        let frame = tokio::time::timeout_at(deadline, read_frame(&mut stream, &mut in_cipher))
+            .await
+            .map_err(|_| {
+                std::io::Error::new(std::io::ErrorKind::TimedOut, "incomplete login snapshot")
+            })??;
+        match frame {
             Some((opcode, payload)) => match opcode {
                 packets::OPCODE_MESSAGE => {
                     let mut r = PacketReader::new(&payload);

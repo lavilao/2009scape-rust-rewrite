@@ -221,7 +221,7 @@ pub fn decode_intro(payload: &[u8]) -> Result<(Option<u8>, Option<CharacterDesig
     Ok(((step != 255).then_some(step), design))
 }
 
-pub const OPCODE_TUTORIAL_INPUT: u8 = 104;
+pub const OPCODE_TUTORIAL_INPUT: u8 = 107;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TutorialInput {
@@ -245,6 +245,15 @@ pub fn decode_tutorial_input(payload: &[u8]) -> Result<TutorialInput, &'static s
         [2] => Ok(TutorialInput::Emote),
         _ => Err("invalid tutorial input"),
     }
+}
+
+#[cfg(test)]
+#[test]
+fn tutorial_controls_do_not_share_the_logout_opcode() {
+    let action = TutorialInput::Tab(crate::tutorial::tab::OPTIONS);
+    let frame = encode_tutorial_input(action);
+    assert_ne!(frame[0], OPCODE_LOGOUT);
+    assert_eq!(decode_tutorial_input(&frame[1..]), Ok(action));
 }
 
 /// Local player sequence played when the server performs an action.

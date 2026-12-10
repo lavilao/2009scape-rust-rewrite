@@ -106,6 +106,10 @@ impl MusicEngine {
     /// spawns the audio thread. Soft-disables itself (no-op commands)
     /// when any piece is missing.
     pub fn start(cache_dir: Option<&Path>, mute: bool) -> Self {
+        let Some(cache) = cache_dir.and_then(|dir| DiskCache::open(dir).ok()) else {
+            tracing::info!("music: no cache found");
+            return Self::disabled();
+        };
         let soundfont = find_soundfont(cache_dir);
         let Some(sf2) = soundfont.as_ref() else {
             tracing::info!("music: no soundfont found (run fetch-cache) — music disabled");
@@ -119,7 +123,7 @@ impl MusicEngine {
             return Self::disabled();
         };
         let font = Arc::new(font);
-        let cache = cache_dir.and_then(|dir| DiskCache::open(dir).ok());
+        let cache = Some(cache);
         let (sender, receiver) = mpsc::channel::<Command>();
         let Some(device) = cpal::default_host().default_output_device() else {
             tracing::warn!("music: no audio output device");

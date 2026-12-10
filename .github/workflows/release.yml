@@ -12,7 +12,8 @@ name: Build binaries
 # fetch it on the player's machine.
 #
 # Zip layout (identical on every platform):
-#   rs2009-launcher(.exe)   server + launcher, entry point
+#   rs2009-launcher(.exe)   optional all-in-one launcher
+#   rs2009-server(.exe)     standalone loopback world server
 #   rs2009-client(.exe)     native graphical client (no Java)
 #   run-windows.cmd / run-linux.sh / run-macos.sh
 #   game/config.json, game/worldprops/, game/data/
@@ -77,6 +78,14 @@ jobs:
         run: cargo build --release --workspace
         working-directory: rust
 
+      - name: Smoke test both standalone binaries
+        shell: bash
+        run: |
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          "./rust/target/release/rs2009-server$suffix" --help
+          "./rust/target/release/rs2009-client$suffix" --help
+
       - name: Download the 530 cache (best effort)
         shell: bash
         run: |
@@ -121,7 +130,7 @@ jobs:
             echo '::warning::530 cache unavailable; skipping asset-backed checks'
             exit 0
           fi
-          cargo test --locked --release -p rs2009-client -p rs2009-server --lib real_cache_native_ -- --ignored
+          cargo test --locked --release --no-fail-fast -p rs2009-client -p rs2009-server --lib real_cache_native_ -- --ignored
           cargo test --locked --release -p rs2009-client --lib renders_a_real_track_offline -- --ignored
 
       - name: Package (Windows)
@@ -133,6 +142,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage/game/worldprops", "dist" | Out-Null
           Copy-Item rust/target/release/rs2009-launcher.exe $stage/
           Copy-Item rust/target/release/rs2009-client.exe   $stage/
+          Copy-Item rust/target/release/rs2009-server.exe   $stage/
           Copy-Item rust/game/config.json                    $stage/game/
           Copy-Item rust/game/worldprops/*                   $stage/game/worldprops/
           if (Test-Path rust/game/data) {

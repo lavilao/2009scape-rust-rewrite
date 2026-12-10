@@ -394,18 +394,21 @@ pub fn item_examine(id: u16) -> &'static str {
 /// The real left-click verb for a world object id (issue #92).
 pub fn object_verb(obj_id: u16) -> &'static str {
     match obj_id {
-        1276 | 1278 => "Chop down", // Tree, Oak
-        2090 | 2094 | 2093 | 2106 | 2110 | 2491 => "Mine",
+        1276 | 1278 | 3033..=3036 => "Chop down", // Tree, Oak
+        2090 | 2094 | 2093 | 2106 | 2110 | 2491 | 3042 | 3043 => "Mine",
         316 => "Net",                  // fishing spot
         313 => "Pick-from",            // wheat
         2452..=2457 => "Enter",        // mysterious ruins
         2465..=2470 | 2492 => "Enter", // exit / essence portals
         2478..=2483 => "Craft-rune",   // the altars
-        11009 => "Smelt",              // furnace
-        2782 => "Smith",               // anvil
-        9682 => "Cook",                // range
-        2644 => "Spin",                // spinning wheel
-        2716 => "Operate",             // mill hopper
+        11009 | 3044 => "Smelt",       // furnace
+        2782 | 2783 => "Smith",        // anvil
+        9682 | 3039 => "Cook",
+        3014..=3026 => "Open",
+        3028 | 3030 => "Climb-up",
+        3029 | 3031 => "Climb-down", // range
+        2644 => "Spin",              // spinning wheel
+        2716 => "Operate",           // mill hopper
         _ => "Use",
     }
 }
@@ -413,18 +416,21 @@ pub fn object_verb(obj_id: u16) -> &'static str {
 /// The display name of a seeded world object (issue #92).
 pub fn object_name(obj_id: u16) -> &'static str {
     match obj_id {
-        1276 => "Tree",
+        1276 | 3033..=3036 => "Tree",
         1278 => "Oak",
-        2090 | 2094 | 2093 | 2106 | 2110 => "Rocks",
+        2090 | 2094 | 2093 | 2106 | 2110 | 3042 | 3043 => "Rocks",
         2491 => "Rune essence",
         316 => "Fishing spot",
         313 => "Wheat",
         2452..=2457 => "Mysterious ruins",
         2465..=2470 | 2492 => "Portal",
         2478..=2483 => "Altar",
-        11009 => "Furnace",
-        2782 => "Anvil",
-        9682 => "Cooking range",
+        11009 | 3044 => "Furnace",
+        2782 | 2783 => "Anvil",
+        9682 | 3039 => "Cooking range",
+        3015 | 3016 | 3020..=3023 => "Gate",
+        3014 | 3017..=3019 | 3024..=3026 => "Door",
+        3028..=3031 => "Ladder",
         2644 => "Spinning wheel",
         2716 => "Hopper",
         _ => "Object",
@@ -2716,7 +2722,7 @@ impl GameState {
             if obj.plane != plane || !nearby(obj.x, obj.y) {
                 continue;
             }
-            let is_door = DOOR_OBJ_IDS.contains(&obj.obj_id);
+            let is_door = DOOR_OBJ_IDS.contains(&obj.obj_id) || (3014..=3026).contains(&obj.obj_id);
             let (draw_id, depleted) = if obj.depleted != 0 {
                 (depleted_object_id(obj.obj_id).unwrap_or(obj.obj_id), true)
             } else {
@@ -3592,6 +3598,10 @@ impl GameState {
         let (mx, my) = Self::minimap_origin(screen_w);
         let (sx, sy) = (sx as i32, sy as i32);
         if !(mx..mx + MINIMAP_SIZE).contains(&sx) || !(my..my + MINIMAP_SIZE).contains(&sy) {
+            return None;
+        }
+        let radius = MINIMAP_SIZE / 2;
+        if (sx - mx - radius).pow(2) + (sy - my - radius).pow(2) >= radius.pow(2) {
             return None;
         }
         let half = MINIMAP_SIZE / 2 / MINIMAP_SCALE;
@@ -4793,9 +4803,9 @@ mod tests {
     fn minimap_click_maps_to_world_tiles() {
         let s = state();
         // the centre of the minimap is the player position
-        let (mx, my) = (640 - 120 - 8, 28);
-        let cx = (mx + 60) as f32;
-        let cy = (my + 60) as f32;
+        let (mx, my) = GameState::minimap_origin(640);
+        let cx = (mx + MINIMAP_SIZE / 2) as f32;
+        let cy = (my + MINIMAP_SIZE / 2) as f32;
         assert_eq!(s.minimap_click(640, cx, cy), Some((s.player.x, s.player.y)));
         // a click 3 tiles east (+12 px)
         assert_eq!(

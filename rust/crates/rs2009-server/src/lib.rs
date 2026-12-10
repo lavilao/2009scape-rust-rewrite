@@ -107,7 +107,7 @@ pub async fn run_singleplayer_server(
     game_dir: PathBuf,
 ) -> Result<(), ServerError> {
     client_cfg.validate()?;
-    let listeners = net::Listeners::bind(&client_cfg).await?;
+    let listeners = net::Listeners::bind_local(&client_cfg).await?;
     let cache_dir = game_dir.join(&props.cache_path);
     run_with_listeners(listeners, props, db, shutdown, cache_dir).await
 }

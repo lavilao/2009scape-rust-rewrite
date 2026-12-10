@@ -7,7 +7,7 @@
 use crate::mesh::MeshBuilder;
 use rs2009_protocol::buffer::PacketReader;
 use rs2009_protocol::cache::{hsl_to_rgb, DiskCache, TextureColors};
-use rs2009_protocol::model::{decode_frame, FaceMaterial, ModelData, NpcDef, SeqDef, Skeleton};
+use rs2009_protocol::model::{FaceMaterial, ModelData, NpcDef, SeqDef, Skeleton};
 use rs2009_protocol::packets::CharacterDesign;
 use std::collections::HashMap;
 use std::path::Path;
@@ -202,7 +202,7 @@ pub struct ModelCache {
     loc_models: HashMap<(u16, u8), Option<Arc<ModelMesh>>>, // (obj, loc type)
     npc_defs: HashMap<u16, Option<NpcDef>>,
     npcs: HashMap<u16, Arc<CompositeMesh>>,
-    seqs: HashMap<u16, Option<SeqDef>>,
+    seqs: HashMap<u16, Option<Arc<SeqDef>>>,
     skeletons: HashMap<u16, Option<Arc<Skeleton>>>,
 }
 
@@ -364,11 +364,14 @@ impl ModelCache {
     }
 
     /// Animation sequence `id` (frame ids + lengths).
-    pub fn seq(&mut self, id: u16) -> Option<SeqDef> {
+    pub fn seq(&mut self, id: u16) -> Option<Arc<SeqDef>> {
         if let Some(s) = self.seqs.get(&id) {
             return s.clone();
         }
-        let seq = self.disk().and_then(|c| c.seq_def(id).ok().flatten());
+        let seq = self
+            .disk()
+            .and_then(|c| c.seq_def(id).ok().flatten())
+            .map(Arc::new);
         self.seqs.insert(id, seq.clone());
         seq
     }
@@ -507,19 +510,15 @@ pub fn animate_mesh(mesh: &CompositeMesh, skeleton: &Skeleton, frame_idx: u16) -
         vx: mesh.mesh.verts.iter().map(|v| v[0] as i32).collect(),
         vy: mesh.mesh.verts.iter().map(|v| v[1] as i32).collect(),
         vz: mesh.mesh.verts.iter().map(|v| v[2] as i32).collect(),
-        skins: mesh.mesh.skins.clone(),
+        skins: None,
         tri: vec![],
         tri_color: vec![],
         tri_material: vec![],
         tri_alpha: None,
     };
-    if let Some(frame) = skeleton
-        .frames
-        .get(frame_idx as usize)
-        .and_then(|f| f.as_ref())
-    {
+    if let Some((frame, base)) = skeleton.frame(frame_idx) {
         if !mesh.groups.is_empty() {
-            data.apply_frame(&mesh.groups, frame, &skeleton.framemap);
+            data.apply_frame(&mesh.groups, frame, base);
         }
     }
     data.vx
@@ -527,12 +526,6 @@ pub fn animate_mesh(mesh: &CompositeMesh, skeleton: &Skeleton, frame_idx: u16) -
         .zip(data.vy.iter().zip(data.vz.iter()))
         .map(|(&x, (&y, &z))| [x as f32, y as f32, z as f32])
         .collect()
-}
-
-/// Re-decodes frame `idx` of `skel` from its raw payload (used when the
-/// cached skeleton needs a frame that failed the initial decode).
-pub fn decode_frame_raw(data: &[u8], skel: &Skeleton) -> Option<rs2009_protocol::model::FrameDef> {
-    decode_frame(data, &skel.framemap).ok()
 }
 
 #[cfg(test)]
@@ -654,7 +647,6 @@ mod tests {
         anim.advance(20.0, &vec![1, 1]);
         assert!(anim.finished);
         assert_eq!(anim.frame, 1, "one-shot stays on the last frame");
-        let _ = decode_frame_raw; // keep the import alive
     }
 }
 

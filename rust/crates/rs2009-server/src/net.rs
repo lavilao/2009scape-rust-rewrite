@@ -57,9 +57,19 @@ pub struct Listeners {
 
 impl Listeners {
     pub async fn bind(cfg: &ClientConfig) -> std::io::Result<Self> {
-        let game = TcpListener::bind(format!("0.0.0.0:{}", cfg.server_port)).await?;
-        let wl = TcpListener::bind(format!("0.0.0.0:{}", cfg.wl_port)).await?;
-        let js5 = TcpListener::bind(format!("0.0.0.0:{}", cfg.js5_port)).await?;
+        Self::bind_address([0, 0, 0, 0], cfg).await
+    }
+
+    /// The bundled singleplayer launcher never exposes no-auth accounts on the LAN.
+    pub async fn bind_local(cfg: &ClientConfig) -> std::io::Result<Self> {
+        Self::bind_address([127, 0, 0, 1], cfg).await
+    }
+
+    async fn bind_address(address: [u8; 4], cfg: &ClientConfig) -> std::io::Result<Self> {
+        let bind = |port| std::net::SocketAddr::from((address, port));
+        let game = TcpListener::bind(bind(cfg.server_port)).await?;
+        let wl = TcpListener::bind(bind(cfg.wl_port)).await?;
+        let js5 = TcpListener::bind(bind(cfg.js5_port)).await?;
         Ok(Self { game, wl, js5 })
     }
 

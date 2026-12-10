@@ -592,7 +592,7 @@ async fn run_singleplayer(
             info!(client = %native.display(), "Launching the native Rust client");
             let mut child = Command::new(&native)
                 .arg("--host")
-                .arg(&client_cfg.ip_address)
+                .arg("127.0.0.1")
                 .arg("--port")
                 .arg(client_cfg.server_port.to_string())
                 .arg("--world")

@@ -2195,6 +2195,7 @@ dependencies = [
 name = "rs2009-server"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "rand",
  "rs2009-config",
  "rs2009-db",

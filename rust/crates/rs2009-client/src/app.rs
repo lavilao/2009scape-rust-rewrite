@@ -131,12 +131,9 @@ pub struct App {
     music_area: u16,
     /// Last seen skill levels (level-up jingle detection).
     skill_levels: std::collections::HashMap<u8, u8>,
-    /// Master volume before M toggles mute.
+    /// Master volume (0 is muted).
     volume: u32,
 }
-
-/// Nearest-neighbour sprite draw with a float scale (the title background
-/// covers windows of any size; 1.0 draws 1:1).
 
 impl App {
     pub fn new(
@@ -836,6 +833,7 @@ impl ApplicationHandler for App {
                             None => game.click_panel(w, h, self.mouse.0, self.mouse.1, right),
                         };
                         if cmd.is_none()
+                            && game.using_item.is_none()
                             && !right
                             && game.design.is_some_and(|design| design.one_button)
                         {
