@@ -723,3 +723,35 @@ pub fn design_preview(model: &ModelMesh) -> crate::render::Screen {
     }
     screen
 }
+
+#[cfg(test)]
+mod native_cache_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs the 530 cache packaged by the release workflow"]
+    fn real_cache_native_designer_and_animation() {
+        let dir = std::env::var_os("RS2009_CACHE").expect("RS2009_CACHE");
+        let mut cache = ModelCache::new(Some(Path::new(&dir)));
+        assert!(cache.kits.contains_key(&0), "male default hair kit");
+        assert!(cache.kits.contains_key(&45), "female default hair kit");
+        let male = cache.player_mesh(None).expect("male appearance");
+        let female = cache
+            .player_mesh(Some(CharacterDesign {
+                gender: 1,
+                ..CharacterDesign::default()
+            }))
+            .expect("female appearance");
+        assert_ne!(male.mesh.verts, female.mesh.verts);
+        assert!(design_preview(&male.mesh).buf.iter().any(|&px| px != 0));
+        let seq = cache.seq(819).expect("original walk sequence");
+        let from_pose = |cache: &mut ModelCache, frame: u32| {
+            let skeleton = cache.skeleton((frame >> 16) as u16).expect("walk skeleton");
+            animate_mesh(&male, &skeleton, frame as u16)
+        };
+        let initial = from_pose(&mut cache, seq.frame_ids[0]);
+        assert!(seq.frame_ids[1..]
+            .iter()
+            .any(|&id| from_pose(&mut cache, id) != initial));
+    }
+}

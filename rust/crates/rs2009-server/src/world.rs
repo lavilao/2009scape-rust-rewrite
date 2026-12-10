@@ -1182,6 +1182,7 @@ impl WorldState {
         let mut stop_action: Vec<String> = Vec::new();
         let mut panel_updates: Vec<String> = Vec::new();
         let mut tutorial_gather = Vec::new();
+        let mut animations = Vec::new();
 
         for name in usernames {
             let Some(player) = self.players.get_mut(&name) else {
@@ -1222,6 +1223,12 @@ impl WorldState {
                 continue;
             }
             player.skilling_cooldown = def.roll_ticks;
+            let sequence = match def.tool {
+                crate::skilling::TOOL_AXE => 879,     // SkillingTool.BRONZE_AXE
+                crate::skilling::TOOL_PICKAXE => 625, // SkillingTool.BRONZE_PICKAXE
+                _ => 621,                             // FishingOption.SMALL_NET
+            };
+            animations.push((name.clone(), sequence));
             let level = player.skills.levels()[def.skill];
             let chance = crate::skilling::success_chance(level, def.req_level);
             if !rand::thread_rng().gen_bool(chance) {
@@ -1280,6 +1287,9 @@ impl WorldState {
                 obj = *live;
             }
             self.broadcast(&packets::encode_object_update(&obj.view()));
+        }
+        for (name, sequence) in animations {
+            self.play_sequence(&name, sequence);
         }
         for (name, id) in tutorial_gather {
             self.tutorial_event(&name, tutorial::Action::Gather(id));
@@ -1737,6 +1747,7 @@ impl WorldState {
         // player -> npc melee
         let mut npc_updates: Vec<NpcView> = Vec::new();
         let mut tutorial_kills = Vec::new();
+        let mut animations = Vec::new();
         let mut removals: Vec<u16> = Vec::new();
         let mut chat: Vec<(String, String)> = Vec::new();
         let mut xp_gains: Vec<(String, usize, f64)> = Vec::new();
@@ -1809,7 +1820,7 @@ impl WorldState {
                 }
                 CombatStyle::Magic(sp) => {
                     let level = player.skills.levels()[rs2009_protocol::packets::skill_id::MAGIC];
-                    let max = sp as u32 * 2 + (level as u32 / 20); // 2/4/6/8 + a bit
+                    let max = (sp as u32 + 1) * 2 + (level as u32 / 20); // 2/4/6/8 + a bit
                     (
                         max,
                         rs2009_protocol::packets::skill_id::MAGIC,
@@ -1857,6 +1868,14 @@ impl WorldState {
                     continue;
                 }
             }
+            animations.push((
+                name.clone(),
+                match style {
+                    CombatStyle::Melee => 422,
+                    CombatStyle::Ranged => 426,
+                    CombatStyle::Magic(_) => 711,
+                },
+            ));
             let dmg = if max == 0 {
                 0
             } else {
@@ -2034,6 +2053,9 @@ impl WorldState {
 
         for (name, text) in chat {
             self.message(&name, &text);
+        }
+        for (name, sequence) in animations {
+            self.play_sequence(&name, sequence);
         }
         for (name, id, style) in tutorial_kills {
             self.tutorial_event(&name, tutorial::Action::Kill(id, style));
@@ -2771,6 +2793,10 @@ impl WorldState {
     }
 
     /// Grants XP and pushes the skill frame (with the level-up message).
+    fn play_sequence(&self, username: &str, sequence: u16) {
+        self.send_to(username, &packets::encode_player_sequence(sequence));
+    }
+
     fn award_xp(&mut self, username: &str, skill: usize, base_xp: f64) {
         let Some(gain) = self.add_player_xp(username, skill, base_xp) else {
             return;
@@ -3262,6 +3288,7 @@ impl WorldState {
             obj_id: OBJECT_FIRE,
             depleted: 0,
         }));
+        self.play_sequence(username, 733);
         self.message(username, "You light a fire and the logs begin to burn.");
         self.send_item_panels(username);
         self.add_player_xp(username, skill_id::FIREMAKING, 40.0);
@@ -3331,6 +3358,7 @@ impl WorldState {
         } else {
             "You successfully cook the food.".to_string()
         };
+        self.play_sequence(username, 897);
         self.message(username, &msg);
         self.send_item_panels(username);
         if !burns || !tutorial_shrimp {
@@ -3511,6 +3539,7 @@ impl WorldState {
             && tutorial::on_island(npc_pos)
         {
             self.send_bank_panel(username);
+            self.send_to(username, &[packets::OPCODE_OPEN_BANK]);
             self.tutorial_event(username, tutorial::Action::Bank);
             return true;
         }

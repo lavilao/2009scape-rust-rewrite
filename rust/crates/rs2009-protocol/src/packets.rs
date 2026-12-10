@@ -115,6 +115,9 @@ pub const OPCODE_BANK_ACTION: u8 = 87;
 /// Bank slots (upstream singleplayer default bank capacity).
 pub const BANK_CAPACITY: usize = 250;
 
+/// Open the bank widget after a player uses a booth (snapshots alone do not open it).
+pub const OPCODE_OPEN_BANK: u8 = 106;
+
 /// Bank actions for [`OPCODE_BANK_ACTION`].
 pub mod bank_action {
     /// Move one item from the backpack slot into the bank.
@@ -242,6 +245,20 @@ pub fn decode_tutorial_input(payload: &[u8]) -> Result<TutorialInput, &'static s
         [2] => Ok(TutorialInput::Emote),
         _ => Err("invalid tutorial input"),
     }
+}
+
+/// Local player sequence played when the server performs an action.
+pub const OPCODE_PLAYER_SEQUENCE: u8 = 105;
+
+pub fn encode_player_sequence(sequence: u16) -> Vec<u8> {
+    let [hi, lo] = sequence.to_be_bytes();
+    vec![OPCODE_PLAYER_SEQUENCE, hi, lo]
+}
+
+pub fn decode_player_sequence(payload: &[u8]) -> Result<u16, &'static str> {
+    Ok(u16::from_be_bytes(
+        payload.try_into().map_err(|_| "invalid sequence length")?,
+    ))
 }
 
 /// Skill id constants for [`encode_skill_update`].

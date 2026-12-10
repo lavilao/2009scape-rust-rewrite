@@ -131,7 +131,7 @@ fn advance(step: u8, action: Action) -> Option<u8> {
     })
 }
 
-/// NPC lines and handouts from the upstream instructor dialogue files. The
+/// Instructor dialogue and handouts adapted from the upstream dialogue files. The
 /// native one-page dialogue carries the line and applies the closing action.
 fn conversation(
     step: u8,
@@ -140,29 +140,29 @@ fn conversation(
 ) -> Option<(&'static str, u8, &'static [(u16, u32)])> {
     Some(match (step, npc) {
         (2, 945) => ("Greetings! I see you are a new arrival to this land. My job is to welcome all new visitors. So welcome!", 3, &[]),
-        (4, 943) => ("Hello there, newcomer. My name is Brynna. My job is to teach you a few survival tips and tricks.", 5, &[(590, 1), (1351, 1)]),
-        (11, 943) => ("Now that you have some logs and a fire, you'll want something to cook. Here, have a small fishing net.", 12, &[(303, 1)]),
-        (5..=16, 943) => ("If you've lost your axe or tinderbox, I can give you another.", step, if step >= 12 { &[(590,1), (1351,1), (303,1)] } else { &[(590,1), (1351,1)] }),
-        (18, 942) => ("I'm the Master Chef, Lev. I will teach you how to cook food truly fit for a king.", 19, &[(1929, 1), (1933, 1)]),
-        (19 | 20, 942) => ("First, we need to make some dough. You'll need some flour and some water.", if player.count_item(2307) == 0 { 19 } else { 20 }, &[(1929, 1), (1933, 1)]),
+        (4, 943) => ("Hello there, newcomer. My name is Brynna. My job is to teach you a few survival tips and tricks. First off we're going to start with the most basic survival skill of all: making a fire. First off we're going to start with the most basic survival skill of all: making a fire.", 5, &[(590, 1), (1351, 1)]),
+        (11, 943) => ("Well done! Next we need to get some food in our bellies. We'll need something to cook. There are shrimp in the pond there, so let's catch and cook some.", 12, &[(303, 1)]),
+        (5..=16, 943) => ("If you've lost your axe or tinderbox Brynna will give you another.", step, if step >= 12 { &[(590,1), (1351,1), (303,1)] } else { &[(590,1), (1351,1)] }),
+        (18, 942) => ("Ah! Welcome, newcomer. I am the Master Chef, Lev. It is here I will teach you how to cook food truly fit for a king.", 19, &[(1929, 1), (1933, 1)]),
+        (19 | 20, 942) => ("The Master Chef gives you another bucket of water.", if player.count_item(2307) == 0 { 19 } else { 20 }, &[(1929, 1), (1933, 1)]),
         (27, 949) => ("Ah. Welcome, adventurer. I'm here to tell you all about quests. Lets start by opening the Quest List.", 27, &[]),
         (28, 949) => ("When you start a quest it will change colour to yellow, and to green when you've finished. This is so you can easily see what's complete, what's started and what's left to begin.", 29, &[]),
-        (30, 948) => ("This isn't quite as simple as your previous tasks. First, try prospecting those rocks.", 31, &[]),
-        (34, 948) => ("It's quite simple really. You can only mine when you have a pickaxe. First mine one tin ore.", 35, &[(1265, 1)]),
+        (30, 948) => ("Hi there. You must be new around here. So what do I call you? 'Newcomer' seems so impersonal, and if we're going to be working together, I'd rather tell you by name.", 31, &[]),
+        (34, 948) => ("So now you know what ore is in the rocks over there, why don't you have a go at mining some tin and copper? Here, you'll need this to start with.", 35, &[(1265, 1)]),
         (35..=38, 948) => ("You'll need a pickaxe to mine the rocks.", step, &[(1265, 1)]),
-        (40, 948) => ("To smith you'll need a hammer, access to an anvil and enough metal bars to make what you are trying to smith.", 41, &[(2347, 1)]),
+        (40, 948) => ("Okay, I'll show you how to make a dagger out of it. You'll be needing this.", 41, &[(2347, 1)]),
         (41 | 42, 948) => ("To start the process, use the bar on one of the anvils.", step, &[(2347, 1)]),
-        (44, 944) => ("My name is Vannaka. I'll be teaching you all about combat.", 45, &[]),
-        (47, 944) => ("Now you have a weapon, let's get you some armour. Unequip the dagger and wield this sword and shield.", 48, &[(1277, 1), (1171, 1)]),
+        (44, 944) => ("I'm Vannaka, the greatest swordsman alive.", 45, &[]),
+        (47, 944) => ("Very good, but that little butter knife isn't going to protect you much. Here, take these.", 48, &[(1277, 1), (1171, 1)]),
         (48..=53, 944) if step != 53 => ("You should wield the sword and shield.", step, &[(1277, 1), (1171, 1)]),
-        (53, 944) => ("Now it's time to learn about ranged combat. Take this bow and arrows and try killing another rat.", 54, &[(841, 1), (882, 30)]),
+        (53, 944) => ("Let's try some ranged attacking, with this you can kill foes from a distance. Also, foes unable to reach you are as good as dead. You'll be able to attack the rats, without entering the pit.", 54, &[(841, 1), (882, 30)]),
         (54, 944) => ("You'll need a bow and arrows to attack from a distance.", step, &[(841, 1), (882, 10)]),
-        (58, 947) => ("There are many ways to make money. You can trade with other players, work on your skills or go on quests.", 59, &[]),
-        (60, 954) => ("Good day, brother. My name is Brother Brace. I'm here to tell you all about Prayer.", 61, &[]),
-        (62, 954) => ("Prayers can help you a lot in combat. Click on the prayer you want to use to activate it.", 63, &[]),
-        (65, 954) => ("The Friends List lets you keep in touch with your friends. The Ignore List blocks messages from people you don't want to hear from.", 66, &[]),
-        (67, 946) => ("Good day, newcomer. My name is Terrova. I'm here to tell you about Magic. Open your spellbook.", 68, &[]),
-        (69, 946) => ("Now you have the runes, you should see the Wind Strike icon at the top-left of your spellbook. Try casting it on a chicken.", 70, &[(556, 15), (558, 15)]),
+        (58, 947) => ("Well there are three basic ways of making money here: combat, quests, and trading. I will talk you through each of them very quickly.", 59, &[]),
+        (60, 954) => ("Greetings! I'd just like to briefly go over two topics with you: Prayer, and Friend's.", 61, &[]),
+        (62, 954) => ("Prayers have all sorts of wonderful benefits! From boosting defence and damage, to protecting you from outside damage, to saving items on death!", 63, &[]),
+        (65, 954) => ("For your friend and ignore lists, it's quite simple really! Use your friend list to keep track of players who you like, and ignore those you don't!", 66, &[]),
+        (67, 946) => ("Good day, newcomer. My name is Terrova. I'm here to tell you about Magic. Let's start by opening your spell list.", 68, &[]),
+        (69, 946) => ("Good. This is a list of your spells. Currently you can only cast one offensive spell called Wind Strike. Let's try it out on one of those chickens.", 70, &[(556, 15), (558, 15)]),
         (70, 946) => ("Here are some more runes. Try Wind Strike on a chicken.", 70, &[(556, 5), (558, 5)]),
         _ => return None,
     })
@@ -416,27 +416,10 @@ impl WorldState {
             self.set_tutorial_step(username, Some(next));
         }
         self.send_item_panels(username);
-        let (name, line) = if finished {
-            (
-                "Welcome to Lumbridge!",
-                "To get more help, simply click on the Lumbridge Guide or one of the Tutors.",
-            )
-        } else {
-            ("", "")
-        };
-        self.send_to(
-            username,
-            &packets::encode_dialogue(&DialogueView {
-                npc_index: 0,
-                name: name.into(),
-                line: line.into(),
-                options: if finished {
-                    vec!["Continue".into()]
-                } else {
-                    Vec::new()
-                },
-            }),
-        );
+        if finished {
+            self.message(username, "Welcome to Lumbridge! To get more help, simply click on the Lumbridge Guide or one of the Tutors.");
+        }
+        self.close_tutorial_dialogue(username);
         true
     }
 
@@ -499,6 +482,7 @@ impl WorldState {
             ),
             2213 | 2693 | 6084 if step >= 56 => {
                 self.send_bank_panel(name);
+                self.send_to(name, &[packets::OPCODE_OPEN_BANK]);
                 self.tutorial_event(name, Action::Bank);
                 return true;
             }
@@ -547,6 +531,7 @@ impl WorldState {
             return false;
         }
         if option != 0 || p.tutorial_step != Some(42) {
+            self.close_tutorial_dialogue(name);
             return true;
         }
         if let Some(msg) = super::smith_backpack(p) {
@@ -557,7 +542,20 @@ impl WorldState {
                 self.tutorial_event(name, Action::Gather(1205));
             }
         }
+        self.close_tutorial_dialogue(name);
         true
+    }
+
+    fn close_tutorial_dialogue(&self, name: &str) {
+        self.send_to(
+            name,
+            &packets::encode_dialogue(&DialogueView {
+                npc_index: 0,
+                name: String::new(),
+                line: String::new(),
+                options: Vec::new(),
+            }),
+        );
     }
 
     fn tutorial_move(&mut self, username: &str, tile: Position) {
@@ -666,5 +664,39 @@ mod tests {
             advance(70, Action::Kill(41, Combat::Magic)),
             Some(FINAL_STAGE)
         );
+    }
+}
+
+#[cfg(test)]
+mod native_cache_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs the 530 cache packaged by the release workflow"]
+    fn real_cache_native_tutorial_scene() {
+        let dir = std::env::var_os("RS2009_CACHE").expect("RS2009_CACHE");
+        let props = rs2009_config::WorldProps::default();
+        let db = rs2009_db::Db::open_in_memory().unwrap();
+        let mut world = WorldState::new(props, db);
+        world.terrain = crate::movement::TerrainMap::open(std::path::Path::new(&dir));
+        world.enable_tutorial();
+        assert!(
+            world.tutorial_enabled,
+            "the original island region should open"
+        );
+        world.login_player("novice", "pass").unwrap();
+        assert_eq!(world.players["novice"].position, START);
+        assert_eq!(world.players["novice"].tutorial_step, Some(0));
+        for id in [
+            3014, 3015, 3017, 3019, 3024, 3029, 3030, 3039, 3042, 3043, 3044, 2783,
+        ] {
+            assert!(
+                world
+                    .objects
+                    .iter()
+                    .any(|o| o.obj_id == id && on_island(o.position)),
+                "missing island scenery {id}"
+            );
+        }
     }
 }

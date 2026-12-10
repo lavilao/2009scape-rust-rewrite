@@ -85,6 +85,9 @@ struct Cli {
 enum Commands {
     /// Preflight checks + launch the Rust server and (if present) client.jar.
     Run {
+        /// Start only the local game server, without opening a client window.
+        #[arg(long)]
+        server_only: bool,
         /// Skip the Java 8 precheck (headless / server-only usage).
         #[arg(long)]
         skip_java_check: bool,
@@ -208,12 +211,14 @@ async fn dispatch(cli: Cli) -> Result<(), LauncherError> {
             Ok(())
         }
         Commands::Run {
+            server_only,
             skip_java_check,
             allow_spaces_in_path,
             java_cmd,
         } => {
             run_singleplayer(
                 &cli.game_dir,
+                server_only,
                 skip_java_check,
                 allow_spaces_in_path,
                 &java_cmd,
@@ -488,6 +493,7 @@ async fn fetch_cache(
 
 async fn run_singleplayer(
     game_dir: &Path,
+    server_only: bool,
     skip_java_check: bool,
     allow_spaces_in_path: bool,
     java_cmd: &str,
@@ -504,7 +510,7 @@ async fn run_singleplayer(
     ensure_port_free(client_cfg.js5_port)?;
 
     let client_jar = game_dir.join("client.jar");
-    if client_jar.exists() && !skip_java_check {
+    if !server_only && client_jar.exists() && !skip_java_check {
         check_java8(java_cmd)?;
     }
 
@@ -527,7 +533,7 @@ async fn run_singleplayer(
     }
 
     let (tx, rx) = watch::channel(false);
-    let server_handle = tokio::spawn(run_singleplayer_server(
+    let mut server_handle = tokio::spawn(run_singleplayer_server(
         client_cfg.clone(),
         props.clone(),
         db,
@@ -546,7 +552,18 @@ async fn run_singleplayer(
 
     // client priority: original client.jar (Java 8, opt-in by presence) →
     // the native Rust client (no Java anywhere) → headless server
-    if client_jar.exists() {
+    if server_only {
+        info!("Server-only mode; press Ctrl+C to stop");
+        tokio::select! {
+            result = &mut server_handle => {
+                return result.map_err(std::io::Error::other)?.map_err(Into::into);
+            }
+            signal = tokio::signal::ctrl_c() => {
+                signal?;
+                let _ = tx.send(true);
+            }
+        }
+    } else if client_jar.exists() {
         info!("Launching client.jar against the Rust server");
         let mut child = Command::new(java_cmd)
             .current_dir(game_dir)
@@ -569,11 +586,19 @@ async fn run_singleplayer(
             .and_then(|p| p.parent().map(Path::to_path_buf));
         let native = exe_dir
             .as_ref()
-            .map(|d| d.join("rs2009-client"))
+            .map(|d| d.join(format!("rs2009-client{}", std::env::consts::EXE_SUFFIX)))
             .filter(|p| p.exists());
         if let Some(native) = native {
             info!(client = %native.display(), "Launching the native Rust client");
             let mut child = Command::new(&native)
+                .arg("--host")
+                .arg(&client_cfg.ip_address)
+                .arg("--port")
+                .arg(client_cfg.server_port.to_string())
+                .arg("--world")
+                .arg(&props.world_name)
+                .arg("--cache-dir")
+                .arg(abs_dir.join(&props.cache_path))
                 .stdout(Stdio::inherit())
                 .stderr(Stdio::inherit())
                 .spawn()?;

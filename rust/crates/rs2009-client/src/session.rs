@@ -302,6 +302,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             let xp = r.read_i32().ok()?;
             Some(SessionEvent::Skill { skill, level, xp })
         }
+        packets::OPCODE_PLAYER_SEQUENCE => packets::decode_player_sequence(payload)
+            .ok()
+            .map(SessionEvent::PlayerSequence),
         packets::OPCODE_INTRO => packets::decode_intro(payload)
             .ok()
             .map(|(step, design)| SessionEvent::Intro { step, design }),
@@ -345,6 +348,7 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
         packets::OPCODE_EQUIPMENT => packets::decode_equipment(payload)
             .ok()
             .map(SessionEvent::Equipment),
+        packets::OPCODE_OPEN_BANK if payload.is_empty() => Some(SessionEvent::OpenBank),
         packets::OPCODE_BANK => packets::decode_bank(payload).ok().map(SessionEvent::Bank),
         packets::OPCODE_DIALOGUE => packets::decode_dialogue(payload)
             .ok()

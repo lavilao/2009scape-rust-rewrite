@@ -28,6 +28,7 @@ mod setup;
 pub mod skills;
 pub mod smoke;
 pub mod sprites;
+mod title;
 pub mod world;
 
 pub use app::{App, ClientState, LoginState};

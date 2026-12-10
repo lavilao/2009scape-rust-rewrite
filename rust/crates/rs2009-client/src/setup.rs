@@ -54,11 +54,11 @@ impl Setup {
     fn choices(page: usize) -> [(&'static str, &'static str, usize); 2] {
         if page == 0 {
             [
-                ("2 Button", "tutorial_mouse", 0),
-                ("1 Button", "tutorial_mouse", 1),
+                ("2 Button", "tutorial_mouse", 1),
+                ("1 Button", "tutorial_mouse", 0),
             ]
         } else {
-            [("Male", "graphic_1444", 0), ("Female", "graphic_1444", 1)]
+            [("Male", "graphic_1447", 0), ("Female", "graphic_1448", 0)]
         }
     }
 
@@ -332,7 +332,7 @@ impl Setup {
                     },
                 );
             }
-            button(screen, font, rect([193, 289, 100, 25]), "Random", false);
+            button(screen, font, rect([193, 289, 100, 25]), "Randomise", false);
         }
         if self.page != 0 {
             button(screen, font, rect([47, 289, 100, 25]), "Back", false);

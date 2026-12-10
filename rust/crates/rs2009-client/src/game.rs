@@ -75,6 +75,8 @@ pub enum Command {
 /// Events produced by the network session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
+    PlayerSequence(u16),
+    OpenBank,
     Intro {
         step: Option<u8>,
         design: Option<CharacterDesign>,
@@ -723,7 +725,11 @@ impl EntityAnim {
             }
         }
         let seq_id = self.seq_id?;
-        let seq = seqs.seq(seq_id)?;
+        let Some(seq) = seqs.seq(seq_id) else {
+            self.state = AnimState::Idle;
+            self.seq_id = None;
+            return None;
+        };
         if !self.finished {
             // advance in 20 ms cycles, spanning multiple frames per tick
             let mut cycles = delta_ms / 20.0;
@@ -1031,6 +1037,7 @@ impl GameState {
     /// Applies a network event to the state.
     pub fn handle_event(&mut self, event: SessionEvent) {
         match event {
+            SessionEvent::PlayerSequence(sequence) => self.player_anim.play_action(sequence),
             SessionEvent::Intro { step, design } => {
                 self.tutorial_step = step;
                 self.design = design;
@@ -1093,6 +1100,7 @@ impl GameState {
             SessionEvent::Equipment(items) => {
                 self.equipment = items;
             }
+            SessionEvent::OpenBank => self.bank_open = true,
             SessionEvent::Bank(items) => {
                 self.bank = items;
             }

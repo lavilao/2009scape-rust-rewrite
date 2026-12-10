@@ -97,7 +97,7 @@ jobs:
           if [ "$ok" -eq 1 ] && [ -s "$CACHE_DIR/main_file_cache.dat2" ]; then
             echo "cache downloaded: $(du -sh "$CACHE_DIR" | cut -f1)"
           else
-            rm -f "$CACHE_DIR"/*.part
+            rm -f "$CACHE_DIR"/*.part "$CACHE_DIR"/main_file_cache.dat2 "$CACHE_DIR"/main_file_cache.idx*
             echo "no cache this run; keeping the zips lean"
           fi
 
@@ -108,6 +108,21 @@ jobs:
           base=https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60
           curl -fLsS --retry 3 -o rust/game/data/soundfont.sf2 "$base/GeneralUser-GS.sf2"
           curl -fLsS --retry 3 -o rust/game/data/soundfont-LICENSE.txt "$base/documentation/LICENSE.txt"
+
+      - name: Verify onboarding, animation, and music with the shipped cache (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          export RS2009_CACHE="$PWD/game/data/cache"
+          export RS2009_SOUNDFONT="$PWD/game/data/soundfont.sf2"
+          if [[ ! -s "$RS2009_CACHE/main_file_cache.dat2" || ! -s "$RS2009_CACHE/main_file_cache.idx255" ]]; then
+            echo '::warning::530 cache unavailable; skipping asset-backed checks'
+            exit 0
+          fi
+          cargo test --locked --release -p rs2009-client -p rs2009-server --lib real_cache_native_ -- --ignored
+          cargo test --locked --release -p rs2009-client --lib renders_a_real_track_offline -- --ignored
 
       - name: Package (Windows)
         if: runner.os == 'Windows'

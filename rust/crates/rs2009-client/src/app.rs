@@ -54,7 +54,7 @@ pub struct LoginState {
     pub password: String,
     pub focus_password: bool,
     pub form_open: bool,
-    new_user: bool,
+    pub(crate) new_user: bool,
     pub status: String,
 }
 
@@ -132,47 +132,11 @@ pub struct App {
     /// Last seen skill levels (level-up jingle detection).
     skill_levels: std::collections::HashMap<u8, u8>,
     /// Master volume before M toggles mute.
-    muted: bool,
+    volume: u32,
 }
 
 /// Nearest-neighbour sprite draw with a float scale (the title background
 /// covers windows of any size; 1.0 draws 1:1).
-fn draw_sprite_scaled(
-    s: &mut Screen,
-    pack: &rs2009_protocol::cache::SpritePack,
-    child: usize,
-    x: i32,
-    y: i32,
-    scale: f64,
-) {
-    let Some(c) = pack.children.get(child) else {
-        return;
-    };
-    let (w, h) = (c.width as usize, c.height as usize);
-    let (dw, dh) = ((w as f64 * scale) as usize, (h as f64 * scale) as usize);
-    for dy in 0..dh {
-        let py = y + dy as i32;
-        if py < 0 || py >= s.height as i32 {
-            continue;
-        }
-        let sy = ((dy as f64 / scale) as usize).min(h - 1);
-        for dx in 0..dw {
-            let px = x + dx as i32;
-            if px < 0 || px >= s.width as i32 {
-                continue;
-            }
-            let sx = ((dx as f64 / scale) as usize).min(w - 1);
-            let idx = c.pixels[sy * w + sx] as usize;
-            if idx == 0 {
-                continue;
-            }
-            let Some(rgb) = pack.palette.get(idx) else {
-                continue;
-            };
-            s.buf[py as usize * s.width + px as usize] = 0xFF_00_00_00 | (rgb & 0xFF_FF_FF);
-        }
-    }
-}
 
 impl App {
     pub fn new(
@@ -233,7 +197,7 @@ impl App {
             sprites,
             music_area: u16::MAX,
             skill_levels: Default::default(),
-            muted: mute,
+            volume: if mute { 0 } else { 70 },
         }
     }
 
@@ -431,118 +395,47 @@ impl App {
     }
 
     fn draw_login(&mut self) {
-        use crate::sprites::{SpriteCache, LOGO_NAME, TITLE_BG_GROUP};
-        let screen = &mut self.screen;
-        let font = &mut self.font;
-        let [x, y, w, h] = title_panel(screen.width, screen.height);
-        let cx = screen.width as i32 / 2;
-        screen.clear(DARK);
-        if let Some(pack) = self.sprites.pack(TITLE_BG_GROUP) {
-            let scale = (screen.width as f64 / 956.0).max(screen.height as f64 / 503.0);
-            let bx = ((screen.width as f64 - 956.0 * scale) * 0.5) as i32;
-            let by = ((screen.height as f64 - 503.0 * scale) * 0.5) as i32;
-            draw_sprite_scaled(screen, &pack, 0, bx, by, scale);
-        }
-        if let Some(logo) = self.sprites.pack_named(LOGO_NAME) {
-            if let Some(child) = logo.children.first() {
-                SpriteCache::draw(screen, &logo, 0, cx - child.width as i32 / 2, y - 92);
-            }
-        } else {
-            draw_centered(screen, font, cx, y - 65, 42, GOLD, "2009Scape");
-        }
-        draw_stone_panel(screen, [x, y, w, h]);
-        let title = match self.state {
-            ClientState::Connecting => "Connecting to server...",
-            _ if !self.login.form_open => "Welcome to 2009Scape",
-            _ if self.login.new_user => "Create a new character",
-            _ => "Log in to your account",
-        };
-        draw_centered(screen, font, cx, y + 18, 20, GOLD, title);
-        if self.login.form_open {
-            let fields = [title_field(x, y, false), title_field(x, y, true)];
-            let password = self.login.masked_password();
-            for (i, (field, label, value)) in [
-                (fields[0], "Username", self.login.username.as_str()),
-                (fields[1], "Password", password.as_str()),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let [fx, fy, fw, fh] = field;
-                let focus = self.login.focus_password == (i == 1);
-                screen.fill_rect(fx, fy, fw, fh, pack(32, 26, 19));
-                screen.rect_outline(fx, fy, fw, fh, if focus { GOLD } else { GRAY });
-                font.draw(screen, fx - 91, fy + 4, 14, WHITE, true, label);
-                let value = font.fit_prefix(14, false, value, fw - 14);
-                font.draw(screen, fx + 7, fy + 4, 14, WHITE, false, value);
-            }
-            draw_title_button(
-                screen,
-                font,
-                &mut self.sprites,
-                title_button(x, y, false),
-                "Login",
-            );
-            draw_title_button(
-                screen,
-                font,
-                &mut self.sprites,
-                title_button(x, y, true),
-                "Cancel",
-            );
-        } else {
-            draw_centered(
-                screen,
-                font,
-                cx,
-                y + 66,
-                15,
-                WHITE,
-                "Choose how you want to start.",
-            );
-            draw_title_button(
-                screen,
-                font,
-                &mut self.sprites,
-                title_button(x, y, false),
-                "New User",
-            );
-            draw_title_button(
-                screen,
-                font,
-                &mut self.sprites,
-                title_button(x, y, true),
-                "Existing User",
-            );
-        }
-        if !self.login.status.is_empty() {
-            let status = font.fit_prefix(13, false, &self.login.status, w - 24);
-            draw_centered(screen, font, cx, y + h - 24, 13, WHITE, status);
-        }
+        crate::title::draw(
+            &mut self.screen,
+            &mut self.font,
+            &mut self.sprites,
+            &self.login,
+            self.state == ClientState::Connecting,
+            self.volume,
+            self.mouse,
+        );
     }
 
     fn click_title(&mut self, event_loop: &ActiveEventLoop) {
+        use crate::title::Action;
         if self.state != ClientState::Login {
             return;
         }
-        let [x, y, ..] = title_panel(self.screen.width, self.screen.height);
-        let left = hit_rect(title_button(x, y, false), self.mouse);
-        let right = hit_rect(title_button(x, y, true), self.mouse);
-        if !self.login.form_open {
-            if left || right {
+        let action = crate::title::click(
+            self.screen.width,
+            self.screen.height,
+            self.login.form_open,
+            self.mouse,
+        );
+        match action {
+            Some(Action::Open { new_user }) => {
                 self.login.form_open = true;
-                self.login.new_user = left;
+                self.login.new_user = new_user;
+                self.login.focus_password = false;
             }
-        } else if left && self.login.ready() {
-            self.connect(event_loop);
-        } else if right {
-            self.login.form_open = false;
-            self.login.password.clear();
-            self.login.status.clear();
-        } else if hit_rect(title_field(x, y, false), self.mouse) {
-            self.login.focus_password = false;
-        } else if hit_rect(title_field(x, y, true), self.mouse) {
-            self.login.focus_password = true;
+            Some(Action::Focus { password }) => self.login.focus_password = password,
+            Some(Action::Submit) if self.login.ready() => self.connect(event_loop),
+            Some(Action::Back) => {
+                self.login.form_open = false;
+                self.login.password.clear();
+                self.login.status.clear();
+            }
+            Some(Action::Volume(volume)) => {
+                self.volume = volume;
+                self.music.set_volume(volume);
+            }
+            Some(Action::Quit) => event_loop.exit(),
+            _ => {}
         }
     }
 
@@ -681,10 +574,10 @@ impl App {
                         game.notes_open = !game.notes_open;
                     }
                     KeyCode::KeyM if !game.chat_open => {
-                        self.muted = !self.muted;
-                        self.music.set_volume(u32::from(!self.muted) * 70);
+                        self.volume = if self.volume == 0 { 70 } else { 0 };
+                        self.music.set_volume(self.volume);
                         if let Some(game) = &mut self.game {
-                            game.push_chat(if self.muted {
+                            game.push_chat(if self.volume == 0 {
                                 "Music muted.".into()
                             } else {
                                 "Music unmuted.".into()
@@ -1102,18 +995,6 @@ impl ApplicationHandler for App {
     }
 }
 
-fn title_panel(w: usize, h: usize) -> [i32; 4] {
-    [w as i32 / 2 - 192, (h as i32 / 2 - 68).max(100), 384, 218]
-}
-
-fn title_button(x: i32, y: i32, right: bool) -> [i32; 4] {
-    [x + if right { 201 } else { 35 }, y + 142, 148, 40]
-}
-
-fn title_field(x: i32, y: i32, password: bool) -> [i32; 4] {
-    [x + 126, y + if password { 97 } else { 58 }, 218, 27]
-}
-
 pub(crate) fn hit_rect([x, y, w, h]: [i32; 4], (sx, sy): (f32, f32)) -> bool {
     let (sx, sy) = (sx as i32, sy as i32);
     (x..x + w).contains(&sx) && (y..y + h).contains(&sy)
@@ -1137,22 +1018,6 @@ pub(crate) fn draw_stone_panel(screen: &mut Screen, [x, y, w, h]: [i32; 4]) {
     screen.rect_outline(x, y, w, h, pack(34, 26, 19));
     screen.rect_outline(x + 2, y + 2, w - 4, h - 4, pack(131, 109, 79));
     screen.rect_outline(x + 6, y + 6, w - 12, h - 12, pack(88, 71, 53));
-}
-
-fn draw_title_button(
-    screen: &mut Screen,
-    font: &mut Font,
-    sprites: &mut crate::sprites::SpriteCache,
-    rect: [i32; 4],
-    name: &str,
-) {
-    let [x, y, w, h] = rect;
-    if let Some(sprite) = sprites.pack_named(crate::sprites::TITLE_BUTTON_NAME) {
-        crate::sprites::SpriteCache::draw(screen, &sprite, 0, x, y);
-    } else {
-        draw_stone_panel(screen, rect);
-    }
-    draw_centered(screen, font, x + w / 2, y + (h - 15) / 2, 15, GOLD, name);
 }
 
 #[cfg(test)]
