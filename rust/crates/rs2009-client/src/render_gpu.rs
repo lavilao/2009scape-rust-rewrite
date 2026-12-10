@@ -24,6 +24,13 @@ pub const SKY: [f32; 4] = [0.52, 0.71, 0.93, 1.0];
 /// the pass has no depth attachment).
 pub const DEPTH_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 
+fn is_srgb_surface_format(format: wgpu::TextureFormat) -> bool {
+    matches!(
+        format,
+        wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
+    )
+}
+
 /// Depth state for the HUD pipeline: it shares the frame's depth pass, so it
 /// declares [`DEPTH_FORMAT`], but it draws last and never writes or tests
 /// depth.
@@ -175,7 +182,7 @@ impl Hud {
             multiview_mask: None,
             cache: None,
         });
-        let format = if target_format.is_srgb() {
+        let format = if is_srgb_surface_format(target_format) {
             wgpu::TextureFormat::Rgba8UnormSrgb
         } else {
             wgpu::TextureFormat::Rgba8Unorm
@@ -327,12 +334,12 @@ impl GpuRenderer {
             })?;
         // Prefer sRGB so the swapchain can encode the linear blend result.
         let caps = surface.get_capabilities(&adapter);
-        if let Some(srgb) = caps.formats.iter().copied().find(|f| {
-            matches!(
-                f,
-                wgpu::TextureFormat::Bgra8UnormSrgb | wgpu::TextureFormat::Rgba8UnormSrgb
-            )
-        }) {
+        if let Some(srgb) = caps
+            .formats
+            .iter()
+            .copied()
+            .find(|&f| is_srgb_surface_format(f))
+        {
             config.format = srgb;
         }
         surface.configure(&device, &config);
@@ -397,7 +404,11 @@ impl GpuRenderer {
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &[(
                         "srgb_target",
-                        if config.format.is_srgb() { 1.0 } else { 0.0 },
+                        if is_srgb_surface_format(config.format) {
+                            1.0
+                        } else {
+                            0.0
+                        },
                     )],
                     ..Default::default()
                 },
@@ -741,7 +752,7 @@ mod tests {
         });
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         recv.recv().unwrap().unwrap();
-        let mapped = slice.get_mapped_range();
+        let mapped = slice.get_mapped_range().expect("readback is mapped");
         for (i, pixel) in pixels.into_iter().enumerate() {
             let [_, r, g, b] = pixel.to_be_bytes();
             let (x, y) = (i % size.width as usize, i / size.width as usize);
