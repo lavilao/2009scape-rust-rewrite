@@ -76,12 +76,13 @@ pub fn look_at(eye: [f32; 3], target: [f32; 3]) -> Mat4 {
     ]
 }
 
-/// WebGPU-style perspective: NDC y points down (screen space), z in [0, 1].
+/// WebGPU-style perspective: NDC Y points up, z is in [0, 1]. The viewport
+/// maps positive NDC Y to the top of the framebuffer.
 pub fn perspective(fov_y: f32, aspect: f32, near: f32, far: f32) -> Mat4 {
     let f = 1.0 / (fov_y / 2.0).tan();
     [
         [f / aspect, 0.0, 0.0, 0.0],
-        [0.0, -f, 0.0, 0.0],
+        [0.0, f, 0.0, 0.0],
         [0.0, 0.0, far / (near - far), -1.0],
         [0.0, 0.0, (far * near) / (near - far), 0.0],
     ]
@@ -191,7 +192,7 @@ impl Camera3 {
             // on-screen only; callers fall back to edge clamping
             return None;
         }
-        Some(((ndc_x + 1.0) * 0.5 * w, (ndc_y + 1.0) * 0.5 * h))
+        Some(((ndc_x + 1.0) * 0.5 * w, (1.0 - ndc_y) * 0.5 * h))
     }
 
     /// Casts the ray through a screen pixel and intersects it with the
@@ -208,7 +209,7 @@ impl Camera3 {
         let aspect = w / h;
         let inv = mat_invert(&self.view_proj(aspect));
         let ndc_x = 2.0 * sx / w - 1.0;
-        let ndc_y = 2.0 * sy / h - 1.0;
+        let ndc_y = 1.0 - 2.0 * sy / h;
         // far-plane corner and eye in world space define the picking ray
         let far_pt = mul_point(&inv, [ndc_x, ndc_y, 1.0]);
         let eye = self.eye();
