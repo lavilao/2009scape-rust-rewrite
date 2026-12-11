@@ -2,6 +2,7 @@
 //! that draws the world + HUD into the screen buffer.
 
 use crate::camera3::Camera3;
+use crate::hud_icons::{self, Orb};
 use crate::itemdata::WornBonuses;
 use crate::mesh;
 use crate::models::{push_model, Animation, ModelCache};
@@ -1954,11 +1955,11 @@ impl GameState {
         self.tab_available(id).then_some(label)
     }
 
-    fn draw_tabs(&mut self, screen: &mut Screen) {
+    fn draw_tabs(&mut self, screen: &mut Screen, font: &mut Font) {
         let [x, y, _, _] = Self::tab_strip_rect(screen.width as i32, screen.height as i32);
         for (i, &(label, id, icon)) in crate::sprites::HUD_TABS.iter().enumerate() {
             let cx = x + i as i32 * Self::TAB_W;
-            if !self.sprites.draw_named(screen, "graphic_1128", 0, cx, y) {
+            if !self.sprites.draw_pack(screen, 1128, 0, cx, y) {
                 crate::app::draw_stone_panel(screen, [cx, y, Self::TAB_W, Self::TAB_STRIP_H]);
             }
             if !self.tab_available(id) {
@@ -1978,10 +1979,7 @@ impl GameState {
                     .and_then(rs2009_protocol::tutorial::flashing_tab)
                     == Some(id)
             {
-                if !self
-                    .sprites
-                    .draw_named(screen, "side_stone_highlights", 4, cx, y)
-                {
+                if !self.sprites.draw_pack(screen, 1030, 0, cx, y) {
                     screen.rect_outline(
                         cx + 1,
                         y + 1,
@@ -1991,14 +1989,9 @@ impl GameState {
                     );
                 }
             }
-            if !self.sprites.draw_named(screen, "side_icons", icon, cx, y) && i > 0 {
-                self.sprites.draw_pack(
-                    screen,
-                    crate::sprites::TAB_ICONS[i - 1].1,
-                    0,
-                    cx + 5,
-                    y + 4,
-                );
+            if !self.sprites.draw_pack(screen, icon, 0, cx, y) {
+                // Cache-less worlds still expose their enabled actions.
+                font.draw(screen, cx + 7, y + 9, 12, GOLD, false, &label[..3]);
             }
         }
     }
@@ -3615,55 +3608,83 @@ impl GameState {
                 && (col - half).pow(2) + (row - half).pow(2) < (half - 1).pow(2))
             .then_some((mx + col * MINIMAP_SCALE + 1, my + row * MINIMAP_SCALE + 1))
         };
-        // Dots: yellow NPCs, red drops.
+        // Original mapdots children 0 (item) and 1 (NPC). Match the map's
+        // tile centers, not the top-left corner of the four-pixel cell.
         for npc in self.npcs.values().filter(|npc| npc.plane == plane) {
             if let Some((sx, sy)) = dot_origin(npc.x, npc.y) {
-                screen.fill_rect(sx, sy, 2, 2, GOLD);
+                if !self
+                    .sprites
+                    .draw_centered_named(screen, "mapdots", 1, sx + 1, sy + 1)
+                {
+                    screen.fill_rect(sx, sy, 2, 2, GOLD);
+                }
             }
         }
         for item in self.ground_items.iter().filter(|item| item.plane == plane) {
             if let Some((sx, sy)) = dot_origin(item.x, item.y) {
-                screen.fill_rect(sx, sy, 2, 2, RED);
+                if !self
+                    .sprites
+                    .draw_centered_named(screen, "mapdots", 0, sx + 1, sy + 1)
+                {
+                    screen.fill_rect(sx, sy, 2, 2, RED);
+                }
             }
         }
         screen.fill_rect(
-            mx + MINIMAP_SIZE / 2 - 2,
-            my + MINIMAP_SIZE / 2 - 2,
-            4,
-            4,
+            mx + MINIMAP_SIZE / 2 - 1,
+            my + MINIMAP_SIZE / 2 - 1,
+            3,
+            3,
             WHITE,
         );
-        self.sprites
-            .draw_named(screen, "map_ring", 0, screen.width as i32 - 164, 0);
-        self.sprites
-            .draw_named(screen, "compass_ring", 0, screen.width as i32 - 169, 0);
-        self.sprites
-            .draw_named(screen, "graphic_1186", 0, screen.width as i32 - 164, 5);
-        let [run_x, run_y, run_w, run_h] = Self::run_orb(screen.width as i32);
-        crate::app::draw_stone_panel(screen, [run_x, 43, run_w, run_h]);
-        crate::app::draw_centered(
+        hud_icons::draw_map_frame(&mut self.sprites, screen);
+        use rs2009_protocol::packets::skill_id;
+        let prayer = self.skills[skill_id::PRAYER].level;
+        let summoning = self.skills[skill_id::SUMMONING].level;
+        let hp = self.player.hitpoints_level;
+        hud_icons::draw_orb(&mut self.sprites, screen, font, Orb::Health, hp, 100, false);
+        hud_icons::draw_orb(
+            &mut self.sprites,
             screen,
             font,
-            run_x + run_w / 2,
-            48,
-            11,
-            GOLD,
-            &format!("HP {}", self.player.hitpoints_level),
+            Orb::Prayer,
+            prayer,
+            100,
+            false,
         );
-        crate::app::draw_stone_panel(screen, [run_x, run_y, run_w, run_h]);
-        crate::app::draw_centered(
+        hud_icons::draw_orb(
+            &mut self.sprites,
             screen,
             font,
-            run_x + run_w / 2,
-            run_y + 5,
-            11,
-            if self.run_enabled { GOLD } else { WHITE },
-            &format!("Run {}", self.run_energy),
+            Orb::Run,
+            self.run_energy,
+            self.run_energy,
+            self.run_enabled,
         );
+        if self.tab_available(48) {
+            hud_icons::draw_orb(
+                &mut self.sprites,
+                screen,
+                font,
+                Orb::Summoning,
+                summoning,
+                100,
+                false,
+            );
+        }
     }
 
     pub(crate) fn run_orb(w: i32) -> [i32; 4] {
-        [w - 208, 112, 49, 24]
+        Orb::Run.bounds(w)
+    }
+
+    pub(crate) fn status_orb_hit(&self, width: i32, mouse: (f32, f32)) -> bool {
+        [Orb::Health, Orb::Prayer, Orb::Summoning]
+            .into_iter()
+            .any(|orb| {
+                (orb != Orb::Summoning || self.tab_available(48))
+                    && crate::app::hit_rect(orb.bounds(width), mouse)
+            })
     }
 
     pub(crate) fn tutorial_chat_rect(w: i32, h: i32) -> [i32; 4] {
@@ -3738,7 +3759,7 @@ impl GameState {
             false,
             prompt,
         );
-        self.draw_tabs(screen);
+        self.draw_tabs(screen, font);
     }
 
     /// Renders a real interface group's frame at `origin` — sprites, text
@@ -4948,6 +4969,62 @@ mod tests {
                     && y > ground + 0.5
             }),
             "the bookcase should keep its original projected wood texture"
+        );
+    }
+
+    #[test]
+    #[ignore = "needs the original 530 cache packaged by the release workflow"]
+    fn real_cache_native_hud_draws_the_compass_orbs_and_correct_tab_icons() {
+        let cache = std::env::var_os("RS2009_CACHE").expect("RS2009_CACHE");
+        let mut game = GameState::new(
+            Some(std::path::Path::new(&cache)),
+            "Test".into(),
+            "tester".into(),
+        );
+        let mut screen = Screen::new(765, 503);
+        let mut font = Font::embedded();
+        let [tab_x, tab_y, _, _] = GameState::tab_strip_rect(765, 503);
+        let pixel =
+            |screen: &Screen, x: i32, y: i32| screen.buf[y as usize * screen.width + x as usize];
+        let settings_x = tab_x + 11 * GameState::TAB_W + 16;
+        game.tutorial_step = Some(0);
+        game.draw_tabs(&mut screen, &mut font);
+        let locked_pixel = pixel(&screen, settings_x, tab_y + 18);
+        assert_eq!(
+            game.tab_hit(765, 503, settings_x as f32, (tab_y + 18) as f32),
+            None
+        );
+        game.tutorial_step = Some(1);
+        game.draw_tabs(&mut screen, &mut font);
+        assert_eq!(
+            game.tab_hit(765, 503, settings_x as f32, (tab_y + 18) as f32),
+            Some("Settings")
+        );
+        assert_ne!(locked_pixel, 0xff1c1c1c);
+        assert_eq!(
+            pixel(&screen, settings_x, tab_y + 18),
+            0xff1c1c1c,
+            "the original wrench, not the inventory icon"
+        );
+
+        game.draw_minimap(&mut screen, &mut font);
+        assert_eq!(
+            pixel(&screen, 617, 21),
+            0xfff6f5f1,
+            "compass needle over the compass stencil"
+        );
+        let [x, y, _, _] = Orb::Health.bounds(765);
+        assert_eq!(pixel(&screen, x + 17, y + 17), 0xffc02c02);
+        let [x, y, _, _] = Orb::Prayer.bounds(765);
+        assert_eq!(pixel(&screen, x + 17, y + 17), 0xffcbe4cf);
+        let [x, y, _, _] = GameState::run_orb(765);
+        let walking = pixel(&screen, x + 21, y + 19);
+        game.run_enabled = true;
+        game.draw_minimap(&mut screen, &mut font);
+        assert_ne!(
+            pixel(&screen, x + 21, y + 19),
+            walking,
+            "run toggle changes the orb art"
         );
     }
 }

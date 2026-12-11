@@ -1783,15 +1783,17 @@ mod tests {
 //   header (read from the tail): u16 childCount, u16 maxWidth, u16 maxHeight,
 //   u8 paletteSize-1, then childCount x u16 offsetX/offsetY/width/height.
 
-/// One sub-sprite of a pack: palette indices (0 = transparent).
+/// One sub-sprite of a pack: palette indices with optional per-pixel alpha.
 #[derive(Debug, Clone)]
 pub struct SpriteChild {
     pub offset_x: u16,
     pub offset_y: u16,
     pub width: u16,
     pub height: u16,
-    /// `width * height` palette indices; index 0 is transparent.
+    /// `width * height` palette indices; index 0 is transparent without alpha.
     pub pixels: Vec<u8>,
+    /// Optional row-major alpha plane from the 530 sprite archive.
+    pub alpha: Option<Vec<u8>>,
 }
 
 /// A decoded sprite pack (index 8 group).
@@ -1906,28 +1908,46 @@ pub fn decode_sprite_pack(data: &[u8]) -> Result<SpritePack, &'static str> {
         if w > 4096 || h > 4096 || area > 4 * 1024 * 1024 {
             return Err("child too large");
         }
-        let order = *data.get(pos).ok_or("short order byte")?;
+        let flags = *data
+            .get(pos)
+            .filter(|_| pos < palette_start)
+            .ok_or("short sprite flags")?;
         pos += 1;
-        let mut pixels = vec![0u8; area];
-        let src = data.get(pos..pos + area).ok_or("short pixel block")?;
-        pos += area;
-        if order == 0 {
-            // row-major
-            pixels.copy_from_slice(src);
-        } else {
-            // column-major: for each x, walk the column
-            for x in 0..w {
-                for (yi, b) in src[x * h..x * h + h].iter().enumerate() {
-                    pixels[w * yi + x] = *b;
+        // Bit 0 controls layout for both planes; bit 1 means alpha follows.
+        let mut read_plane = || -> Result<Vec<u8>, &'static str> {
+            let end = pos
+                .checked_add(area)
+                .filter(|&end| end <= palette_start)
+                .ok_or("short sprite plane")?;
+            let src = &data[pos..end];
+            pos = end;
+            if flags & 1 == 0 {
+                Ok(src.to_vec())
+            } else {
+                let mut out = vec![0; area];
+                for x in 0..w {
+                    for y in 0..h {
+                        out[y * w + x] = src[x * h + y];
+                    }
                 }
+                Ok(out)
             }
-        }
+        };
+        let pixels = read_plane()?;
+        let alpha = if flags & 2 == 0 {
+            None
+        } else {
+            let alpha = read_plane()?;
+            // RT4 switches back to the indexed path for an all-opaque plane.
+            alpha.iter().any(|&a| a != 255).then_some(alpha)
+        };
         children.push(SpriteChild {
             offset_x: offset_x[c],
             offset_y: offset_y[c],
             width: widths[c],
             height: heights[c],
             pixels,
+            alpha,
         });
     }
     Ok(SpritePack {
@@ -1936,4 +1956,39 @@ pub fn decode_sprite_pack(data: &[u8]) -> Result<SpritePack, &'static str> {
         palette,
         children,
     })
+}
+
+#[cfg(test)]
+mod sprite_alpha_tests {
+    use super::decode_sprite_pack;
+
+    #[test]
+    fn sprite_flags_control_layout_and_alpha_independently() {
+        let bytes = [
+            2, 1, 0, 1, 1, 10, 20, 30, 40, // rows of indices and alpha
+            255, 0, 0, // palette entry 1
+            0, 2, 0, 2, 1, // canvas and palette size
+            0, 0, 0, 0, 0, 2, 0, 2, // sprite offsets and dimensions
+            0, 1, // child count
+        ];
+        let rows = decode_sprite_pack(&bytes).unwrap();
+        assert_eq!(rows.children[0].pixels, [1, 0, 1, 1]);
+        assert_eq!(
+            rows.children[0].alpha.as_deref(),
+            Some(&[10, 20, 30, 40][..])
+        );
+        let mut columns = bytes;
+        columns[0] = 3;
+        let columns = decode_sprite_pack(&columns).unwrap();
+        assert_eq!(columns.children[0].pixels, [1, 1, 0, 1]);
+        assert_eq!(
+            columns.children[0].alpha.as_deref(),
+            Some(&[10, 30, 20, 40][..])
+        );
+        let mut opaque = bytes;
+        opaque[5..9].fill(255);
+        assert!(decode_sprite_pack(&opaque).unwrap().children[0]
+            .alpha
+            .is_none());
+    }
 }
