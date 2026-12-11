@@ -1,11 +1,12 @@
 //! Game state: local player, NPCs, chat, camera — and the software renderer
 //! that draws the world + HUD into the screen buffer.
 
+use crate::actor_heading::{ActorHeading, Stride};
 use crate::camera3::Camera3;
 use crate::hud_icons::{self, Orb};
 use crate::itemdata::WornBonuses;
 use crate::mesh;
-use crate::models::{push_model, Animation, ModelCache};
+use crate::models::{push_model, push_model_yaw, Animation, ModelCache};
 use crate::render::{pack, Font, Screen, BLACK, CYAN, DARK, GOLD, GRAY, GREEN, RED, WHITE};
 use crate::skills::{SkillState, SKILLS};
 use crate::world::{Camera, WorldMap};
@@ -503,26 +504,6 @@ pub struct LocalPlayer {
     pub hitpoints_level: u8,
 }
 
-/// Facing quarter (0-3) from a movement delta (dx east, dy south, like
-/// the map coordinates). Model rotation turns the model about the up
-/// axis in 90 degree steps matching the upstream loc rotations.
-fn facing_quarter(dx: i32, dy: i32) -> u8 {
-    if dx == 0 && dy == 0 {
-        return 0;
-    }
-    // angle in degrees, 0 = east, growing clockwise (south = +90)
-    let angle = (dy as f32).atan2(dx as f32).to_degrees();
-    let angle = if angle < 0.0 { angle + 360.0 } else { angle };
-    // east 0-44/315-360 => 0 (default facing), south 45-134 => 1,
-    // west 135-224 => 2, north 225-314 => 3
-    match angle as u32 {
-        45..=134 => 1,
-        135..=224 => 2,
-        225..=314 => 3,
-        _ => 0,
-    }
-}
-
 impl Default for LocalPlayer {
     fn default() -> Self {
         Self {
@@ -541,6 +522,7 @@ impl Default for LocalPlayer {
 pub enum AnimState {
     Idle,
     Walk,
+    Run,
     Attack,
     Dead,
 }
@@ -669,17 +651,22 @@ pub struct EntityAnim {
     frame: usize,
     frame_cycles: f32,
     finished: bool,
-    /// Last observed tile (movement detection for idle/walk).
-    last_pos: Option<(u16, u16)>,
+    /// Last accepted movement update. The native server sends each step,
+    /// even when two running steps arrive in the same redraw.
+    last_pos: Option<(u16, u16, u8)>,
     walk_ms: f32,
-    facing: u8,
+    running: bool,
+    /// Only the native player uses the human BAS 1 directional sequence set.
+    player_bas: bool,
+    heading: ActorHeading,
 }
 
 impl EntityAnim {
-    /// The local player: the classic human set (idle 808, walk 819,
-    /// attack 422, death 836 — all verified in the real cache).
+    /// The native human player's stance and walk are from RT4 BAS 1.
     pub fn player() -> Self {
-        Self::new(Some(808), Some(819), Some(422), Some(836))
+        let mut anim = Self::new(Some(808), Some(819), Some(422), Some(836));
+        anim.player_bas = true;
+        anim
     }
 
     fn for_npc(npc_id: u16) -> Self {
@@ -700,27 +687,69 @@ impl EntityAnim {
             finished: false,
             last_pos: None,
             walk_ms: 0.0,
-            facing: 0,
+            running: false,
+            player_bas: false,
+            heading: ActorHeading::default(),
         }
     }
 
-    fn observe_position(&mut self, x: u16, y: u16, elapsed_ms: f32) -> bool {
-        self.walk_ms = (self.walk_ms - elapsed_ms).max(0.0);
-        if let Some((ox, oy)) = self.last_pos.replace((x, y)) {
-            let dx = i32::from(x) - i32::from(ox);
-            let dy = i32::from(y) - i32::from(oy);
-            match dx.abs().max(dy.abs()) {
-                0 => {}
-                1..=2 => {
-                    // One movement update per 600 ms server tick. Do not
-                    // switch back to idle on the very next rendered frame.
-                    self.walk_ms = 600.0;
-                    self.facing = facing_quarter(dx, dy);
-                }
-                _ => self.walk_ms = 0.0, // teleport rather than a stride
-            }
+    fn reset_position(&mut self, x: u16, y: u16, plane: u8) {
+        self.last_pos = Some((x, y, plane));
+        self.walk_ms = 0.0;
+        self.running = false;
+        self.heading.stop_turning();
+    }
+
+    fn record_position(&mut self, x: u16, y: u16, plane: u8, running: bool) {
+        let Some((ox, oy, old_plane)) = self.last_pos.replace((x, y, plane)) else {
+            return;
+        };
+        let dx = i32::from(x) - i32::from(ox);
+        let dy = i32::from(y) - i32::from(oy);
+        let steps = dx.abs().max(dy.abs());
+        if old_plane != plane || steps > 2 {
+            // A region/plane change or teleport is not a walking direction.
+            self.reset_position(x, y, plane);
+        } else if steps != 0 {
+            self.heading.follow_step(dx, dy);
+            self.running = running;
+            self.walk_ms = 600.0;
         }
+    }
+
+    fn observe_position(&mut self, x: u16, y: u16, plane: u8, elapsed_ms: f32) -> bool {
+        self.walk_ms = (self.walk_ms - elapsed_ms).max(0.0);
+        // Normally redundant with the packet handler; keeps standalone
+        // mesh draws in sync if their caller sets a position directly.
+        self.record_position(x, y, plane, false);
         self.walk_ms > 0.0
+    }
+
+    fn movement_sequence(&mut self, moving: bool) -> Option<u16> {
+        if moving {
+            // NpcList.processMovement slows a turning actor to a walk first.
+            if self.player_bas && self.running && self.heading.aligned() {
+                self.state = AnimState::Run;
+                return Some(824);
+            }
+            self.state = AnimState::Walk;
+            return if self.player_bas {
+                match self.heading.stride() {
+                    Stride::Forward => self.walk,
+                    Stride::Backward => Some(820),
+                    Stride::Counterclockwise => Some(821),
+                    Stride::Clockwise => Some(822),
+                }
+            } else {
+                self.walk
+            };
+        }
+        self.state = AnimState::Idle;
+        if self.player_bas && !self.heading.aligned() {
+            Some(823)
+        } else {
+            self.idle
+        }
     }
 
     /// Starts the attack animation (one-shot, then back to movement).
@@ -750,13 +779,7 @@ impl EntityAnim {
     ) -> Option<(u16, u16)> {
         let one_shot = matches!(self.state, AnimState::Attack | AnimState::Dead);
         if !one_shot {
-            let want = if pos_changed {
-                self.state = AnimState::Walk;
-                self.walk
-            } else {
-                self.state = AnimState::Idle;
-                self.idle
-            };
+            let want = self.movement_sequence(pos_changed);
             if want != self.seq_id {
                 self.seq_id = want;
                 self.frame = 0;
@@ -764,6 +787,7 @@ impl EntityAnim {
                 self.finished = false;
             }
         }
+        self.heading.advance(delta_ms);
         let seq_id = self.seq_id?;
         let Some(seq) = seqs.seq(seq_id) else {
             self.state = AnimState::Idle;
@@ -1104,6 +1128,7 @@ impl GameState {
                 }
             }
             SessionEvent::Region { x, y, plane } => {
+                self.player_anim.reset_position(x, y, plane);
                 self.player.x = x;
                 self.player.y = y;
                 self.player.plane = plane;
@@ -1111,14 +1136,47 @@ impl GameState {
                 self.camera.center_y = y as f32;
             }
             SessionEvent::PlayerPos { x, y, plane } => {
+                self.player_anim.record_position(
+                    x,
+                    y,
+                    plane,
+                    self.run_enabled && self.run_energy > 0,
+                );
                 self.player.x = x;
                 self.player.y = y;
                 self.player.plane = plane;
             }
             SessionEvent::NpcList(npcs) => {
+                self.npc_anims
+                    .retain(|index, _| npcs.iter().any(|npc| npc.index == *index));
+                for npc in &npcs {
+                    match self.npcs.get(&npc.index) {
+                        Some(old) if old.npc_id == npc.npc_id => {
+                            let anim = self
+                                .npc_anims
+                                .entry(npc.index)
+                                .or_insert_with(|| EntityAnim::for_npc(npc.npc_id));
+                            anim.record_position(npc.x, npc.y, npc.plane, false);
+                        }
+                        _ => {
+                            self.npc_anims.remove(&npc.index);
+                        }
+                    }
+                }
                 self.npcs = npcs.iter().map(|n| (n.index, *n)).collect();
             }
             SessionEvent::NpcUpdate(npc) => {
+                if self
+                    .npcs
+                    .get(&npc.index)
+                    .is_some_and(|old| old.npc_id != npc.npc_id)
+                {
+                    self.npc_anims.remove(&npc.index);
+                }
+                self.npc_anims
+                    .entry(npc.index)
+                    .or_insert_with(|| EntityAnim::for_npc(npc.npc_id))
+                    .record_position(npc.x, npc.y, npc.plane, false);
                 self.npcs.insert(npc.index, npc);
             }
             SessionEvent::NpcRemove(index) => {
@@ -2853,7 +2911,7 @@ impl GameState {
                 .npc_anims
                 .entry(npc.index)
                 .or_insert_with(|| EntityAnim::for_npc(npc.npc_id));
-            let moved = anim.observe_position(npc.x, npc.y, delta);
+            let moved = anim.observe_position(npc.x, npc.y, npc.plane, delta);
             let keyframe = anim.update(moved, delta, &mut self.models);
             let ground = self.map.corner_height(npc.x, npc.y, plane);
             if let Some(composite) = self.models.npc_mesh(npc.npc_id) {
@@ -2862,14 +2920,14 @@ impl GameState {
                     Some(crate::models::animate_mesh(&composite, &skel, frame_idx))
                 });
                 let verts: &[[f32; 3]] = verts.as_deref().unwrap_or(&composite.mesh.verts);
-                push_model(
+                push_model_yaw(
                     b,
                     verts,
                     &composite.mesh,
-                    npc.x as f32,
-                    npc.y as f32,
+                    f32::from(npc.x) + 0.5,
+                    f32::from(npc.y) + 0.5,
                     ground,
-                    anim.facing,
+                    anim.heading.yaw(),
                     1.0,
                     [0.0; 3],
                     0.0,
@@ -2885,7 +2943,7 @@ impl GameState {
         // facing the direction of the last move
         {
             let (px, py) = (self.player.x, self.player.y);
-            let moved = self.player_anim.observe_position(px, py, delta);
+            let moved = self.player_anim.observe_position(px, py, plane, delta);
             let keyframe = self.player_anim.update(moved, delta, &mut self.models);
             let ground = self.map.corner_height(px, py, plane);
             let design = if self.tutorial_step == Some(0) {
@@ -2899,14 +2957,14 @@ impl GameState {
                     Some(crate::models::animate_mesh(&composite, &skel, frame_idx))
                 });
                 let verts: &[[f32; 3]] = verts.as_deref().unwrap_or(&composite.mesh.verts);
-                push_model(
+                push_model_yaw(
                     b,
                     verts,
                     &composite.mesh,
-                    px as f32,
-                    py as f32,
+                    f32::from(px) + 0.5,
+                    f32::from(py) + 0.5,
                     ground,
-                    self.player_anim.facing,
+                    self.player_anim.heading.yaw(),
                     1.0,
                     [0.0; 3],
                     0.0,
@@ -4114,14 +4172,18 @@ mod tests {
     }
 
     #[test]
-    fn walking_pose_outlives_a_single_redraw() {
+    fn walking_pose_outlives_a_single_redraw_and_teleports_do_not_turn() {
         let mut anim = EntityAnim::player();
-        assert!(!anim.observe_position(3000, 3000, 16.0));
-        assert!(anim.observe_position(3000, 3001, 16.0));
-        assert!(anim.observe_position(3000, 3001, 16.0));
-        assert_eq!(anim.facing, 1);
-        assert!(!anim.observe_position(3000, 3001, 600.0));
-        assert!(!anim.observe_position(3200, 3200, 16.0));
+        assert!(!anim.observe_position(3000, 3000, 0, 16.0));
+        assert!(anim.observe_position(3000, 3001, 0, 16.0));
+        assert!(anim.observe_position(3000, 3001, 0, 16.0));
+        anim.heading.advance(640.0);
+        assert_eq!(anim.heading.yaw(), 1024, "north in RT4 angle space");
+        assert!(!anim.observe_position(3000, 3001, 0, 600.0));
+        assert!(!anim.observe_position(3200, 3200, 0, 16.0));
+        assert!(!anim.observe_position(3200, 3201, 1, 16.0));
+        anim.heading.advance(1000.0);
+        assert_eq!(anim.heading.yaw(), 1024, "teleports keep the previous yaw");
     }
 
     #[test]
@@ -4664,13 +4726,89 @@ mod tests {
     }
 
     #[test]
-    fn facing_quarters_follow_the_map_axes() {
-        assert_eq!(facing_quarter(1, 0), 0, "east");
-        assert_eq!(facing_quarter(0, 1), 1, "south (+y)");
-        assert_eq!(facing_quarter(-1, 0), 2, "west");
-        assert_eq!(facing_quarter(0, -1), 3, "north");
-        assert_eq!(facing_quarter(0, 0), 0, "no move keeps facing");
-        assert_eq!(facing_quarter(5, 5), 1, "diagonal south-east -> south-ish");
+    fn same_redraw_running_steps_follow_the_actual_corner() {
+        let mut game = state();
+        game.run_enabled = true;
+        game.handle_event(SessionEvent::Region {
+            x: 3094,
+            y: 3107,
+            plane: 0,
+        });
+        game.handle_event(SessionEvent::PlayerPos {
+            x: 3095,
+            y: 3107,
+            plane: 0,
+        });
+        game.handle_event(SessionEvent::PlayerPos {
+            x: 3095,
+            y: 3108,
+            plane: 0,
+        });
+        let anim = &mut game.player_anim;
+        assert!(anim.observe_position(3095, 3108, 0, 16.0));
+        assert_eq!(
+            anim.movement_sequence(true),
+            Some(820),
+            "backward stride while turning from south"
+        );
+        anim.heading.advance(640.0);
+        assert_eq!(
+            anim.heading.yaw(),
+            1024,
+            "last step is north, not north-east"
+        );
+        assert_eq!(anim.movement_sequence(true), Some(824));
+        assert_eq!(anim.movement_sequence(false), Some(808));
+    }
+
+    #[test]
+    #[ignore = "needs the real 530 cache packaged by the release workflow"]
+    fn real_cache_native_player_turns_and_uses_original_locomotion_sequences() {
+        let path = std::env::var_os("RS2009_CACHE").expect("RS2009_CACHE");
+        let path = std::path::Path::new(&path);
+        let cache = rs2009_protocol::cache::DiskCache::open(path).unwrap();
+        // BAS 1: stationary turns (38–39), side/back strides (40–42),
+        // running (6), and the idle/forward walk pair (1).
+        assert_eq!(
+            cache.group_file(2, 32, 1).unwrap().unwrap(),
+            [
+                38, 3, 55, 39, 3, 55, 40, 3, 52, 41, 3, 53, 42, 3, 54, 6, 3, 56, 1, 3, 40, 3, 51,
+                0,
+            ]
+        );
+        let mut game = GameState::new(Some(path), "Test".into(), "tester".into());
+        game.handle_event(SessionEvent::Region {
+            x: 3094,
+            y: 3107,
+            plane: 0,
+        });
+        game.run_enabled = true;
+        game.handle_event(SessionEvent::PlayerPos {
+            x: 3095,
+            y: 3107,
+            plane: 0,
+        });
+        game.frame_delta_ms = 20.0;
+        let mut mesh = game.marker_mesh();
+        assert!(
+            mesh.verts.len() > 6,
+            "the real animated player model reached the mesh"
+        );
+        assert_eq!(
+            game.player_anim.heading.yaw(),
+            2016,
+            "first turn tick uses the shortest arc"
+        );
+        assert_eq!(
+            game.player_anim.seq_id,
+            Some(821),
+            "counterclockwise stride while turning east"
+        );
+        for _ in 0..16 {
+            game.build_markers(&mut mesh);
+        }
+        assert_eq!(game.player_anim.heading.yaw(), 1536);
+        assert_eq!(game.player_anim.seq_id, Some(824), "run once aligned east");
     }
 
     /// Real-cache object/entity meshes for the Lumbridge spawn area (run

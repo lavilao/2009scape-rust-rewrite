@@ -497,12 +497,42 @@ pub fn push_model(
     tint: [f32; 3],
     tint_amount: f32,
 ) {
+    push_model_yaw(
+        builder,
+        verts,
+        mesh,
+        x,
+        y,
+        ground,
+        u16::from(rotation & 3) * 512,
+        scale,
+        tint,
+        tint_amount,
+    );
+}
+
+/// Places a pose at the actual RT4 angle (2048 units per revolution), not
+/// the quarter turns used by static map locations.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn push_model_yaw(
+    builder: &mut MeshBuilder,
+    verts: &[[f32; 3]],
+    mesh: &ModelMesh,
+    x: f32,
+    y: f32,
+    ground: f32,
+    yaw: u16,
+    scale: f32,
+    tint: [f32; 3],
+    tint_amount: f32,
+) {
     let s = scale / 128.0;
-    let (sin, cos) = match rotation & 3 {
+    let (sin, cos) = match yaw & 2047 {
         0 => (0.0f32, 1.0f32),
-        1 => (1.0, 0.0),
-        2 => (0.0, -1.0),
-        _ => (-1.0, 0.0),
+        512 => (1.0, 0.0),
+        1024 => (0.0, -1.0),
+        1536 => (-1.0, 0.0),
+        yaw => (f32::from(yaw) * (std::f32::consts::TAU / 2048.0)).sin_cos(),
     };
     let color_of = |c: [f32; 3]| {
         [
@@ -702,11 +732,11 @@ mod tests {
         assert_eq!(b.verts.len(), 3, "one vertex per triangle corner");
         assert_eq!(b.idx.len(), 3);
         // rotation 1 (upstream method813): x' = z, z' = -x, so +X east
-        // becomes one tile north
+        // becomes one tile south
         assert!((b.verts[0].pos[0] - 10.0).abs() < 1e-4);
         assert!(
             (b.verts[0].pos[2] - 19.0).abs() < 1e-4,
-            "x+128 lands one tile north"
+            "x+128 lands one tile south"
         );
         // model y=-64 (above the origin) renders half a tile above ground
         assert!(
@@ -715,8 +745,47 @@ mod tests {
         );
         assert!(
             (b.verts[2].pos[0] - 11.0).abs() < 1e-4,
-            "+Z south stays south"
+            "model +Z rotates to world +X"
         );
+    }
+
+    #[test]
+    fn actor_forward_axis_points_along_the_step_for_cardinal_and_diagonal_yaws() {
+        let mesh = ModelMesh {
+            verts: vec![[0.0, 0.0, -128.0], [0.0; 3], [0.0, -64.0, 0.0]],
+            tri: vec![[0, 1, 2]],
+            colors: vec![[1.0; 3]],
+            ..ModelMesh::default()
+        };
+        let d = std::f32::consts::FRAC_1_SQRT_2;
+        for (yaw, east, north) in [
+            (0, 0.0, -1.0),
+            (256, -d, -d),
+            (512, -1.0, 0.0),
+            (768, -d, d),
+            (1024, 0.0, 1.0),
+            (1280, d, d),
+            (1536, 1.0, 0.0),
+            (1792, d, -d),
+        ] {
+            let mut b = MeshBuilder::new();
+            push_model_yaw(
+                &mut b,
+                &mesh.verts,
+                &mesh,
+                10.5,
+                20.5,
+                2.0,
+                yaw,
+                1.0,
+                [0.0; 3],
+                0.0,
+            );
+            let [x, height, z] = b.verts[0].pos;
+            assert!((x - (10.5 + east)).abs() < 1e-5, "yaw {yaw} east");
+            assert!((z - (20.5 + north)).abs() < 1e-5, "yaw {yaw} north");
+            assert_eq!(height, 2.0);
+        }
     }
 
     #[test]
