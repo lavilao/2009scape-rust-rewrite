@@ -40,7 +40,7 @@ pub struct ModelMesh {
 
 impl ModelMesh {
     /// Builds the mesh from raw model data. Skip hidden faces, apply
-    /// overrides, and use the cache's average color for textured faces.
+    /// overrides, and keep the original face tint for sampled textures.
     pub fn from_model(
         model: &ModelData,
         recolors: &[(u16, u16)],
@@ -65,14 +65,24 @@ impl ModelMesh {
                 let mut mapped = None;
                 let color = match material {
                     FaceMaterial::Hidden => return None,
-                    FaceMaterial::Color => base,
+                    FaceMaterial::Color => rs_hsl_to_rgb(base),
                     FaceMaterial::Texture(id) => {
                         let id = replace(id, retextures);
                         mapped = model.tri_uv.get(i).copied().flatten().map(|uv| (id, uv));
-                        texture_colors.get(id).unwrap_or(base)
+                        if mapped.is_some() {
+                            // GL_MODULATE uses the face's HSL tint. The texture
+                            // alone is often grayscale (e.g. plaster and rugs).
+                            let (brightness, gain) = texture_colors.shading(id);
+                            let white = f32::from(brightness) / 256.0;
+                            let gain = 1.0 + f32::from(gain) / 256.0;
+                            rs_hsl_to_rgb(base)
+                                .map(|c| ((c * (1.0 - white) + white) * gain).min(1.0))
+                        } else {
+                            rs_hsl_to_rgb(texture_colors.get(id).unwrap_or(base))
+                        }
                     }
                 };
-                Some((triangle, rs_hsl_to_rgb(color), mapped))
+                Some((triangle, color, mapped))
             })
             .collect();
         let mut tri = Vec::with_capacity(faces.len());

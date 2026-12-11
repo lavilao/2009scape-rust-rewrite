@@ -1548,17 +1548,28 @@ fn render_graph(
 
 /// RGBA pixels for cache texture `id`, at the original 64 or 128 px size.
 pub fn render_texture(cache: &DiskCache, id: u16, size: usize) -> Option<Vec<u8>> {
+    render_texture_with_flags(cache, id, size).map(|(rgba, _)| rgba)
+}
+
+/// RGBA pixels and the sampler/combine flags from the same texture graph.
+pub fn render_texture_with_flags(
+    cache: &DiskCache,
+    id: u16,
+    size: usize,
+) -> Option<(Vec<u8>, GlFlags)> {
     if !matches!(size, 64 | 128) {
         return None;
     }
-    render(
-        cache,
-        id,
+    let graph = Graph::decode(&cache.read_data(9, id).ok()?)?;
+    let rgba = render_graph(
+        Some(cache),
+        &graph,
         size,
         size == 64,
         PixelMode::Rgba,
-        &mut Vec::new(),
-    )
+        &mut vec![id],
+    )?;
+    Some((rgba, graph.flags))
 }
 
 /// The GL texture header flags (wrap mode, mirroring, scroll) for `id`.

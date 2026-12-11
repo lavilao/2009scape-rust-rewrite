@@ -53,7 +53,7 @@ impl Projector {
         let speed = f32::from(speed) / 256.0;
         let [u_offset, v_offset] = translation.map(|v| f32::from(v) / 256.0);
         let transform = |v| self.matrix.map(|row| dot(v, row));
-        let rotate = |[u, v]| match direction {
+        let rotate = |[u, v]: [f32; 2]| match direction {
             1 => [-v, u],
             2 => [-u, -v],
             3 => [v, -u],

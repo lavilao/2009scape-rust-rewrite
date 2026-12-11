@@ -4931,6 +4931,16 @@ mod tests {
         }
         assert!(
             room.verts.iter().any(|v| {
+                let [x, _, z] = v.pos;
+                v.material == 107
+                    && (3092.0..3097.0).contains(&x)
+                    && (3105.0..3109.0).contains(&z)
+                    && v.color[2] > v.color[0] + 0.08
+            }),
+            "the grayscale carpet texture must retain its authored blue face tint"
+        );
+        assert!(
+            room.verts.iter().any(|v| {
                 let [x, y, z] = v.pos;
                 v.material == 111 + 1
                     && (3095.0..3096.0).contains(&x)
