@@ -157,6 +157,45 @@ fn heights_interference_and_fractal_render_nontrivial_pixels() {
     assert_eq!(sample(&fractal, 64, 32, 0), [12, 12, 12, 0]);
 }
 
+fn fingerprint(pixels: &[u8]) -> u64 {
+    pixels.iter().fold(0xcbf29ce484222325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3)
+    })
+}
+
+#[test]
+fn new_operators_match_java_reference_pixels() {
+    // These graphs were rendered by the original RT4 Texture.generateRgbaBytes
+    // at both sizes. Shape rasterization includes a clipped line and circle,
+    // a cubic curve, a bordered rectangle, and an ellipse.
+    let fixtures = [
+        // Brickwork
+        (4, "030002ff000004ff05000701050203110514000705660000ff000102000101010000000000", [0x0be5fec419cc0558, 0x24284886ce4dd202]),
+        // Bark pattern
+        (28, "030002ff00001cff0400250102660209990406660000ff000102000101010000000000", [0x46a4e7a2570d9c63, 0x535e79da9b83d0a6]),
+        // Shape rasterizer
+        (29, "030002ff00001dff02000600ff00030011000900010203010102000e0004000a000c0010000e000c002848a00102ff8001000680080012345645678902030b00070004800300e04010fad02003030c000d000300030042e01a00909902030f000300030003003456781267890201000000ff000102000101010000000000", [0xe048ed25d8949e43, 0x9c462398343aad8a]),
+        // Mandelbrot
+        (31, "030002ff00001fff020005550100160000ff000102000101010000000000", [0x76770bdc011eb3f2, 0xb0ec50e7bd54c035]),
+        // Normal map
+        (33, "030002ff000021ff01002000000000ff000102000101010000000000", [0x0296c65d012c2c25, 0x2e4bfe5ec801a725]),
+        // Emboss
+        (35, "030002ff000023ff01004000000000ff000102000101010000000000", [0x69e29e5649216d25, 0x19033e96581f5325]),
+        // Wave interference
+        (37, "030002ff000025ff01050c000000ff000102000101010000000000", [0x601bc103bc22201d, 0xc30c83f9e9c5bfad]),
+        // Line scatter
+        (38, "030002ff000026ff0400090100ad02090407550000ff000102000101010000000000", [0x3673f2995c869fc2, 0xe2ac5160be247b80]),
+    ];
+    for (kind, encoded, expected) in fixtures {
+        let graph = Graph::decode(&hex::decode(encoded).unwrap()).unwrap();
+        for (size, hash) in [64, 128].into_iter().zip(expected) {
+            let pixels = render_graph(None, &graph, size, size == 64, PixelMode::Rgba, &mut vec![])
+                .unwrap_or_else(|| panic!("failed to render operator {kind} at {size}px"));
+            assert_eq!(fingerprint(&pixels), hash, "operator {kind} at {size}px");
+        }
+    }
+}
+
 #[test]
 fn detects_graph_cycles() {
     let graph = graph(&[&[0, 22, 1, 0, 0]], 0, 0, false);

@@ -216,7 +216,8 @@ impl Canvas {
     }
 
     fn rectangle(&mut self, [[left, top], [right, bottom]]: [Point; 2], paint: Paint) {
-        let clamp = |p: i32| p.clamp(0, self.n - 1);
+        let max = self.n - 1;
+        let clamp = |p: i32| p.clamp(0, max);
         let (top_end, bottom_start) = (clamp(top + paint.width), clamp(bottom - paint.width));
         for y in clamp(top)..top_end {
             self.span(y, left, right, paint.outline);
