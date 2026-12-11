@@ -104,6 +104,8 @@ enum Node {
     Texture(u16),
     /// 39 / 18: a sprite from cache index 8, optionally tiled.
     Sprite { id: u16, tiled: bool },
+    /// 10
+    ColorGradient { colors: Vec<[i32; 3]> },
     /// 13: hashed noise, no inputs at all.
     Noise,
     /// 26: two level threshold.
@@ -682,10 +684,27 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
             (10, 0) => {
                 // A preset gradient carries its table in the client; only an
                 // explicit sample list stores bytes.
-                if u8(c)? == 0 {
+                let preset = usize::from(u8(c)?);
+                let samples = if preset == 0 {
                     let n = usize::from(u8(c)?);
-                    c.skip(5 * n)?;
-                }
+                    let mut samples = Vec::with_capacity(n);
+                    for _ in 0..n {
+                        let position = i32::from(c.u16()?);
+                        let r = i32::from(u8(c)?) << 4;
+                        let g = i32::from(u8(c)?) << 4;
+                        let b = i32::from(u8(c)?) << 4;
+                        samples.push([position, r, g, b]);
+                    }
+                    samples
+                } else {
+                    COLOR_GRADIENT_PRESETS
+                        .get(preset)
+                        .map(|preset| preset.to_vec())
+                        .unwrap_or_default()
+                };
+                node = Node::ColorGradient {
+                    colors: gradient_colors(&samples),
+                };
             }
             (12, 0) => {
                 if let Node::Waveform { shape, .. } = &mut node {
@@ -1521,6 +1540,12 @@ impl Evaluator<'_> {
                     children[0][my * n + mx]
                 })
                 .collect(),
+            Node::ColorGradient { colors } => (0..n * n)
+                .map(|i| {
+                    let index = (Self::px(children, 0, i, 0) >> 4).clamp(0, 256) as usize;
+                    colors[index]
+                })
+                .collect(),
             Node::Unsupported(_) => return None,
         };
         Some(Arc::new(pixels))
@@ -2012,4 +2037,59 @@ impl Node {
         }
         Node::BumpMap { strength, light }
     }
+}
+/// The presets `TextureOpColorGradient.setPreset` installs: `[position, red, green, blue]`.
+const COLOR_GRADIENT_PRESETS: [&[[i32; 4]]; 7] = [
+    &[],
+    &[[0, 0, 0, 0], [4096, 4096, 4096, 4096]],
+    &[[0, 2650, 2602, 2361], [2867, 2313, 1799, 1558], [3072, 2618, 1734, 1413], [3276, 2296, 1220, 947], [3481, 2072, 963, 722], [3686, 2730, 2152, 1766], [3891, 2232, 1060, 915], [4096, 1686, 1413, 1140]],
+    &[[0, 0, 0, 4096], [663, 0, 4096, 4096], [1363, 0, 4096, 0], [2048, 4096, 4096, 0], [2727, 4096, 0, 0], [3411, 4096, 0, 4096], [4096, 0, 0, 4096]],
+    &[[0, 0, 0, 0], [1843, 0, 0, 1493], [2457, 0, 0, 2939], [2781, 0, 1124, 3565], [3481, 546, 3084, 4031], [4096, 4096, 4096, 4096]],
+    &[[0, 80, 192, 321], [155, 321, 449, 562], [389, 578, 690, 803], [671, 947, 995, 1140], [897, 1285, 1397, 1509], [1175, 1525, 1429, 1413], [1368, 1734, 1461, 1333], [1507, 1413, 1525, 1702], [1736, 1108, 1590, 2056], [2088, 1766, 2056, 2666], [2355, 2409, 2586, 3276], [2691, 3116, 3148, 3228], [3031, 3806, 3710, 3196], [3522, 3437, 3421, 3019], [3727, 3116, 3148, 3228], [4096, 2377, 2505, 2746]],
+    &[[2048, 0, 4096, 0], [2867, 4096, 4096, 0], [3276, 4096, 4096, 0], [4096, 4096, 0, 0]],
+];
+
+/// `TextureOpColorGradient.interpolate`, pre-scaled to 0..4096.
+fn gradient_colors(samples: &[[i32; 4]]) -> Vec<[i32; 3]> {
+    let mut colors = vec![[0; 3]; 257];
+    let count = samples.len();
+    if count == 0 {
+        return colors;
+    }
+    for (i, color) in colors.iter_mut().enumerate() {
+        let value = (i as i32) << 4;
+        let mut sample_idx = 0;
+        while sample_idx < count && value >= samples[sample_idx][0] {
+            sample_idx += 1;
+        }
+        let (r, g, b) = if count > sample_idx {
+            let sample = samples[sample_idx];
+            if sample_idx > 0 {
+                let prev = samples[sample_idx - 1];
+                let span = sample[0] - prev[0];
+                let t = if span == 0 {
+                    0
+                } else {
+                    (value - prev[0] << 12) / span
+                };
+                let inv_t = 4096 - t;
+                (
+                    inv_t * prev[1] + t * sample[1] >> 12,
+                    inv_t * prev[2] + t * sample[2] >> 12,
+                    prev[3] * inv_t + sample[3] * t >> 12,
+                )
+            } else {
+                (sample[1], sample[2], sample[3])
+            }
+        } else {
+            let last = samples[count - 1];
+            (last[1], last[2], last[3])
+        };
+        *color = [
+            (r >> 4).clamp(0, 255) * 16,
+            (g >> 4).clamp(0, 255) * 16,
+            (b >> 4).clamp(0, 255) * 16,
+        ];
+    }
+    colors
 }
