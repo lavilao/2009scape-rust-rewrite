@@ -1964,26 +1964,27 @@ fn hash_noise(x: i32, y: i32) -> i32 {
 
 /// `TextureOpKaleidoscope.mapPolarSector`.
 fn polar_sector(col: usize, row: usize, n: usize, fractions: &[i32]) -> (usize, usize) {
-    let x = fractions[col];
-    let y = fractions[row];
-    let angle = f64::from(x - 2048).atan2(f64::from(y - 2048));
-    let (c, r) = (col as i32, row as i32);
-    let n = n as i32;
-    let (mx, my) = if angle >= -3.141_592_653_589_793 && angle <= -2.356_194_490_192_345 {
+    const FRAC_PI_4: f64 = std::f64::consts::FRAC_PI_4;
+    const FRAC_PI_2: f64 = std::f64::consts::FRAC_PI_2;
+    const PI: f64 = std::f64::consts::PI;
+    const THREE_FRAC_PI_4: f64 = 3.0 * FRAC_PI_4;
+    let angle = f64::from(fractions[col] - 2048).atan2(f64::from(fractions[row] - 2048));
+    let (c, r, n) = (col as i32, row as i32, n as i32);
+    let (mx, my) = if (-PI..=-THREE_FRAC_PI_4).contains(&angle) {
         (r, c)
-    } else if angle <= -1.570_796_326_794_896_6 && angle >= -2.356_194_490_192_345 {
+    } else if (-THREE_FRAC_PI_4..=-FRAC_PI_2).contains(&angle) {
         (c, r)
-    } else if angle <= -0.785_398_163_397_448_3 && angle >= -1.570_796_326_794_896_6 {
+    } else if (-FRAC_PI_2..=-FRAC_PI_4).contains(&angle) {
         (n - r, c)
-    } else if angle <= 0.0 && angle >= -0.785_398_163_397_448_3 {
+    } else if (-FRAC_PI_4..=0.0).contains(&angle) {
         (c, n - r)
-    } else if angle >= 0.0 && angle <= 0.785_398_163_397_448_3 {
+    } else if (0.0..=FRAC_PI_4).contains(&angle) {
         (n - c, n - r)
-    } else if angle >= 0.785_398_163_397_448_3 && angle <= 1.570_796_326_794_896_6 {
+    } else if (FRAC_PI_4..=FRAC_PI_2).contains(&angle) {
         (n - r, n - c)
-    } else if angle >= 1.570_796_326_794_896_6 && angle <= 2.356_194_490_192_345 {
+    } else if (FRAC_PI_2..=THREE_FRAC_PI_4).contains(&angle) {
         (r, n - c)
-    } else if angle >= 2.356_194_490_192_345 && angle <= 3.141_592_653_589_793 {
+    } else if (THREE_FRAC_PI_4..=PI).contains(&angle) {
         (n - c, r)
     } else {
         (c, r)
