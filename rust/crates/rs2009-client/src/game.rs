@@ -3678,6 +3678,15 @@ impl GameState {
         Orb::Run.bounds(w)
     }
 
+    pub(crate) fn status_orb_hit(&self, width: i32, mouse: (f32, f32)) -> bool {
+        [Orb::Health, Orb::Prayer, Orb::Summoning]
+            .into_iter()
+            .any(|orb| {
+                (orb != Orb::Summoning || self.tab_available(48))
+                    && crate::app::hit_rect(orb.bounds(width), mouse)
+            })
+    }
+
     pub(crate) fn tutorial_chat_rect(w: i32, h: i32) -> [i32; 4] {
         [4, h - 167, (w - 212).min(519), 128]
     }
@@ -4973,7 +4982,7 @@ mod tests {
             "tester".into(),
         );
         let mut screen = Screen::new(765, 503);
-        let mut font = Font::default();
+        let mut font = Font::embedded();
         let [tab_x, tab_y, _, _] = GameState::tab_strip_rect(765, 503);
         let pixel =
             |screen: &Screen, x: i32, y: i32| screen.buf[y as usize * screen.width + x as usize];

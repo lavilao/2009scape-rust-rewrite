@@ -807,6 +807,9 @@ impl ApplicationHandler for App {
                                 }
                                 return;
                             }
+                            if game.status_orb_hit(w as i32, self.mouse) {
+                                return;
+                            }
                             let (hit, cmd) = game.click_extra_tab(w as i32, h as i32, self.mouse);
                             if hit {
                                 if let Some(cmd) = cmd {

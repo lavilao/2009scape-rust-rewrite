@@ -66,6 +66,7 @@ pub(crate) fn draw_orb(
     let [x, y, w, h] = orb.bounds(screen.width as i32);
     // Interfaces 747–750 use one run graphic and three layered orbs.
     let shown = if orb == Orb::Run {
+        // CS2 script 1741 swaps these two run-button graphics.
         let art = if enabled { 1457 } else { 423 };
         sprites.draw_pack(screen, art, 0, x, y)
     } else {
