@@ -1546,7 +1546,7 @@ fn render_graph(
     size: usize,
     stack: &mut Vec<u16>,
 ) -> Option<Vec<u8>> {
-    let (sine, _) = sine_cosine();
+    let (sine, cosine) = sine_cosine();
     let fractions = fractions(size);
     let mut evaluator = Evaluator {
         cache,
