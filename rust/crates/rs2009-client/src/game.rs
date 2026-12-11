@@ -19,6 +19,38 @@ const MINIMAP_TOP: i32 = 5;
 const MINIMAP_SIZE: i32 = 152;
 const MINIMAP_SCALE: i32 = 4;
 
+fn loc_size(width: u8, length: u8, shape: u8, angle: u8) -> [u16; 2] {
+    let (width, length) = (u16::from(width.max(1)), u16::from(length.max(1)));
+    match shape {
+        10 | 11 if angle & 1 != 0 => [length, width],
+        10 | 11 => [width, length],
+        _ => [1, 1],
+    }
+}
+
+fn loc_origin(
+    map: &mut WorldMap,
+    x: u16,
+    y: u16,
+    plane: u8,
+    [width, length]: [u16; 2],
+) -> [f32; 3] {
+    let west = x.saturating_add(width / 2);
+    let east = x.saturating_add(width.div_ceil(2));
+    let south = y.saturating_add(length / 2);
+    let north = y.saturating_add(length.div_ceil(2));
+    let height = (map.corner_height(west, south, plane)
+        + map.corner_height(east, south, plane)
+        + map.corner_height(west, north, plane)
+        + map.corner_height(east, north, plane))
+        / 4.0;
+    [
+        f32::from(x) + f32::from(width) / 2.0,
+        height,
+        f32::from(y) + f32::from(length) / 2.0,
+    ]
+}
+
 /// Commands the UI wants the session to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -2596,7 +2628,7 @@ impl GameState {
     // ---- rendering --------------------------------------------------------
 
     /// Terrain mesh around the player, anchored to the 16-tile region block
-    /// (see [`GameState::terrain_anchor`]).
+    /// (see [`GameState::current_anchor`]).
     pub fn terrain_mesh(&mut self) -> mesh::MeshBuilder {
         let ax = (self.player.x as i32 / 16) * 16;
         let ay = (self.player.y as i32 / 16) * 16;
@@ -2632,14 +2664,18 @@ impl GameState {
                 let Some(locs) = self.map.locs_chunk(crx, cry) else {
                     continue;
                 };
+                let walls: HashMap<_, _> = locs
+                    .iter()
+                    .filter(|loc| loc.plane == plane && loc.loc_type <= 3)
+                    .map(|loc| ((loc.x, loc.y), loc.obj_id))
+                    .collect();
                 for loc in locs.iter() {
                     if loc.plane != plane {
                         continue;
                     }
-                    // walls (0-3), wall decoration (9) and scenery (10);
-                    // floor decorations (22) are already implied by the
-                    // terrain palette and skipped for vertex budget
-                    if loc.loc_type > 10 {
+                    // Upper-plane roofs remain hidden; include ground decorations
+                    // (e.g. tile-by-tile carpets) and both scenery orientations.
+                    if !matches!(loc.loc_type, 0..=11 | 22) {
                         continue;
                     }
                     let wx = crx * 64 + loc.x as i32;
@@ -2658,24 +2694,60 @@ impl GameState {
                     if (wx - ax).abs() > radius || (wy - ay).abs() > radius {
                         continue;
                     }
-                    let Some(model) = self.models.loc_model(loc.obj_id, loc.loc_type) else {
+                    let Some(def) = self.models.loc_def(loc.obj_id) else {
                         continue;
                     };
-                    let ground = self.map.corner_height(wx as u16, wy as u16, plane);
-                    // place at the tile's south-west corner (the model
-                    // geometry carries the real offsets)
-                    push_model(
-                        &mut b,
-                        &model.verts,
-                        &model,
-                        wx as f32,
-                        wy as f32,
-                        ground,
-                        loc.rotation,
-                        1.0,
-                        [0.0; 3],
-                        0.0,
-                    );
+                    let (x, y) = (wx as u16, wy as u16);
+                    let size = loc_size(def.size_x, def.size_y, loc.loc_type, loc.rotation);
+                    let [mut center_x, ground, mut center_y] =
+                        loc_origin(&mut self.map, x, y, plane, size);
+                    let angle = loc.rotation;
+                    let other_side = (angle + 2) & 3;
+                    let (shape, angles) = match loc.loc_type {
+                        2 => (2, [Some(angle + 4), Some((angle + 1) & 3)]),
+                        5 | 6 | 8 => {
+                            let wall_size = walls
+                                .get(&(loc.x, loc.y))
+                                .and_then(|&id| self.models.loc_def(id))
+                                .map_or(16, |wall| wall.wall_offset);
+                            let [dx, dy] = if loc.loc_type == 5 {
+                                [[1, 0], [0, -1], [-1, 0], [0, 1]][usize::from(angle)]
+                            } else {
+                                [[1, -1], [-1, -1], [-1, 1], [1, 1]][usize::from(angle)]
+                            };
+                            let distance = f32::from(if loc.loc_type == 5 {
+                                wall_size
+                            } else {
+                                wall_size / 2
+                            }) / 128.0;
+                            center_x += dx as f32 * distance;
+                            center_y += dy as f32 * distance;
+                            match loc.loc_type {
+                                5 => (4, [Some(angle), None]),
+                                6 => (4, [Some(angle + 4), None]),
+                                _ => (4, [Some(angle + 4), Some(other_side + 4)]),
+                            }
+                        }
+                        7 => (4, [Some(other_side + 4), None]),
+                        11 => (10, [Some(angle + 4), None]),
+                        shape => (shape, [Some(angle), None]),
+                    };
+                    for angle in angles.into_iter().flatten() {
+                        if let Some(model) = self.models.loc_model(loc.obj_id, shape, angle) {
+                            push_model(
+                                &mut b,
+                                &model.verts,
+                                &model,
+                                center_x,
+                                center_y,
+                                ground,
+                                0,
+                                1.0,
+                                [0.0; 3],
+                                0.0,
+                            );
+                        }
+                    }
                 }
             }
         }
@@ -2729,34 +2801,38 @@ impl GameState {
             } else {
                 (obj.obj_id, false)
             };
-            // doors render from the wall loc type (0) so they sit on the
-            // wall plane; when open, rotate a quarter like RSPS replacements
+            // Use the map orientation for an interactive door so replacing
+            // its static copy does not move it to a different wall.
+            let map_angle = if is_door {
+                self.map
+                    .locs_chunk(i32::from(obj.x / 64), i32::from(obj.y / 64))
+                    .and_then(|locs| {
+                        locs.iter()
+                            .find(|loc| {
+                                loc.obj_id == obj.obj_id
+                                    && loc.plane == obj.plane
+                                    && u16::from(loc.x) == obj.x % 64
+                                    && u16::from(loc.y) == obj.y % 64
+                            })
+                            .map(|loc| loc.rotation)
+                    })
+                    .unwrap_or(0)
+            } else {
+                0
+            };
             let model_type = if is_door { 0 } else { 10 };
-            let Some(model) = self.models.loc_model(draw_id, model_type) else {
+            let angle = (map_angle + u8::from(is_door && depleted)) & 3;
+            let Some(model) = self.models.loc_model(draw_id, model_type, angle) else {
                 let y = self.map.corner_height(obj.x, obj.y, plane);
                 b.ground_marker(obj.x, obj.y, y, [0.2, 0.2, 0.2], 0.85);
                 continue;
             };
-            let ground = self.map.corner_height(obj.x, obj.y, plane);
-            let rotation = if is_door && depleted { 1 } else { 0 };
-            if is_door {
-                // doors: real scale, opened doors swing a quarter
-                push_model(
-                    b,
-                    &model.verts,
-                    &model,
-                    obj.x as f32,
-                    obj.y as f32,
-                    ground,
-                    rotation,
-                    1.0,
-                    [0.0; 3],
-                    0.0,
-                );
-                continue;
-            }
+            let size = self.models.loc_def(draw_id).map_or([1, 1], |def| {
+                loc_size(def.size_x, def.size_y, model_type, angle)
+            });
+            let [center_x, ground, center_y] = loc_origin(&mut self.map, obj.x, obj.y, plane, size);
             // depleted rocks/fishing spots render darker and smaller
-            let (tint, amount, scale) = if depleted {
+            let (tint, amount, scale) = if depleted && !is_door {
                 ([0.25, 0.25, 0.25], 0.55, 0.9)
             } else {
                 ([0.0; 3], 0.0, 1.0)
@@ -2765,8 +2841,8 @@ impl GameState {
                 b,
                 &model.verts,
                 &model,
-                obj.x as f32,
-                obj.y as f32,
+                center_x,
+                center_y,
                 ground,
                 0,
                 scale,
@@ -4813,5 +4889,65 @@ mod tests {
         );
         // outside the map: nothing
         assert_eq!(s.minimap_click(640, 10.0, 10.0), None);
+    }
+
+    #[test]
+    #[ignore = "needs the real 530 cache packaged by the release workflow"]
+    fn real_cache_native_tutorial_room_has_textured_walls_and_rug() {
+        let cache = std::env::var_os("RS2009_CACHE").expect("RS2009_CACHE");
+        let mut game = GameState::new(
+            Some(std::path::Path::new(&cache)),
+            "Test".into(),
+            "tester".into(),
+        );
+        game.player.x = 3094;
+        game.player.y = 3107;
+        game.player.plane = 0;
+        let ground = game.map.corner_height(3094, 3107, 0);
+        let room = game.objects_mesh();
+        // Window wall loc 33525 is flush with the west edge of (3098,3106).
+        assert!(
+            room.verts.iter().any(|v| {
+                let [x, y, z] = v.pos;
+                v.material == 83 + 1
+                    && (x - 3098.0).abs() < 0.01
+                    && (3106.0..=3107.0).contains(&z)
+                    && y > ground + 1.5
+            }),
+            "the room's window wall should have its plaster texture at the tile edge"
+        );
+        // The inner carpet and its border use different projections.
+        for material in [106, 475, 478] {
+            assert!(
+                room.verts.iter().any(|v| {
+                    let [x, y, z] = v.pos;
+                    v.material == material + 1
+                        && (3091.0..3098.0).contains(&x)
+                        && (3104.0..3110.0).contains(&z)
+                        && (y - ground - 3.0 / 128.0).abs() < 0.001
+                }),
+                "missing carpet material {material}"
+            );
+        }
+        assert!(
+            room.verts.iter().any(|v| {
+                let [x, _, z] = v.pos;
+                v.material == 107
+                    && (3092.0..3097.0).contains(&x)
+                    && (3105.0..3109.0).contains(&z)
+                    && v.color[2] > v.color[0] + 0.08
+            }),
+            "the grayscale carpet texture must retain its authored blue face tint"
+        );
+        assert!(
+            room.verts.iter().any(|v| {
+                let [x, y, z] = v.pos;
+                v.material == 111 + 1
+                    && (3095.0..3096.0).contains(&x)
+                    && (3111.0..3113.0).contains(&z)
+                    && y > ground + 0.5
+            }),
+            "the bookcase should keep its original projected wood texture"
+        );
     }
 }

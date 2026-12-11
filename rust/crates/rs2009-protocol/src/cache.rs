@@ -1050,10 +1050,16 @@ pub fn decode_terrain(data: &[u8]) -> Result<(TerrainChunk, usize), CacheError> 
     Ok((chunk, trailing))
 }
 
-/// Average texture colors (packed HSL) from index 26, group 0 of the 530
-/// cache. Useful for drawing textured materials as flat colors.
+/// Material color fields from index 26, group 0 of the 530 cache.
 #[derive(Debug, Default)]
-pub struct TextureColors(Vec<Option<u16>>);
+pub struct TextureColors(Vec<Option<TextureColor>>);
+
+#[derive(Clone, Copy, Debug)]
+struct TextureColor {
+    average: u16,
+    brightness: u8,
+    gain: u8,
+}
 
 impl TextureColors {
     pub fn load(cache: &DiskCache) -> Self {
@@ -1072,13 +1078,20 @@ impl TextureColors {
         // Each field is a column with an entry only for defined textures.
         // Eight one-byte fields precede the two-byte average HSL column.
         let mut colors = columns.get(8 * defined..10 * defined)?.chunks_exact(2);
+        let mut ordinal = 0;
         Some(Self(
             present
                 .iter()
                 .map(|&flag| {
                     (flag == 1).then(|| {
                         let c = colors.next().expect("one color per defined texture");
-                        u16::from_be_bytes([c[0], c[1]])
+                        let color = TextureColor {
+                            average: u16::from_be_bytes([c[0], c[1]]),
+                            brightness: columns[5 * defined + ordinal],
+                            gain: columns[4 * defined + ordinal],
+                        };
+                        ordinal += 1;
+                        color
                     })
                 })
                 .collect(),
@@ -1086,7 +1099,16 @@ impl TextureColors {
     }
 
     pub fn get(&self, id: u16) -> Option<u16> {
-        self.0.get(id as usize).copied().flatten()
+        self.0.get(usize::from(id))?.map(|c| c.average)
+    }
+
+    /// Blend-to-white and RGB gain parameters used by RT4's GlModel colors.
+    pub fn shading(&self, id: u16) -> (u8, u8) {
+        self.0
+            .get(usize::from(id))
+            .copied()
+            .flatten()
+            .map_or((0, 0), |c| (c.brightness, c.gain))
     }
 }
 

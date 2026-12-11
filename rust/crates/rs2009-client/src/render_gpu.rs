@@ -12,6 +12,7 @@
 //! adapter is available the caller falls back to `softbuffer` (`--renderer sw`).
 
 use crate::camera3::Mat4;
+use rs2009_protocol::texture::{render_texture_with_flags, GlFlags};
 use wgpu::util::DeviceExt;
 
 /// World-space sun direction (normalized on upload), RS-ish warm noon light.
@@ -86,6 +87,9 @@ struct Uniforms {
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
 @group(0) @binding(1) var atlas: texture_2d<f32>;
+// 1024 slot flags packed four per vector to respect uniform buffer alignment.
+struct Materials { slots: array<vec4<u32>, 256>, };
+@group(0) @binding(2) var<uniform> materials: Materials;
 override srgb_target: bool = true;
 
 struct VsIn {
@@ -113,6 +117,22 @@ fn vs_main(in: VsIn) -> VsOut {
     return out;
 }
 
+fn material_texel(origin: vec2<i32>, coord: vec2<i32>, flags: u32) -> vec4<f32> {
+    let x = select(clamp(coord.x, 0, 63), coord.x & 63, (flags & 2u) != 0u);
+    let y = select(clamp(coord.y, 0, 63), coord.y & 63, (flags & 4u) != 0u);
+    return textureLoad(atlas, origin + vec2<i32>(x, y), 0);
+}
+
+fn sample_material(index: u32, uv: vec2<f32>, flags: u32) -> vec4<f32> {
+    let origin = vec2<i32>(i32(index % 16u), i32(index / 16u)) * 64;
+    let p = uv * 64.0 - vec2<f32>(0.5);
+    let ij = vec2<i32>(floor(p));
+    let f = fract(p);
+    let a = mix(material_texel(origin, ij, flags), material_texel(origin, ij + vec2<i32>(1, 0), flags), f.x);
+    let b = mix(material_texel(origin, ij + vec2<i32>(0, 1), flags), material_texel(origin, ij + vec2<i32>(1, 1), flags), f.x);
+    return mix(a, b, f.y);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     // flat facet normal in world space (RS-style per-face lighting)
@@ -123,13 +143,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     var base = in.color;
     if in.material > 0u && in.material <= 1024u {
         let index = in.material - 1u;
-        let origin = vec2<i32>(i32(index % 16u), i32(index / 16u)) * 64;
-        let pixel = vec2<i32>(fract(in.uv) * 64.0);
-        let rgba = textureLoad(atlas, origin + pixel, 0);
-        // Alpha 0 marks unavailable slots; 1/255 is an authored cutout.
-        if rgba.a > 0.0 {
-            if rgba.a < 1.5 / 255.0 { discard; }
-            base = rgba.rgb;
+        let flags = materials.slots[index / 4u][index % 4u];
+        if (flags & 1u) != 0u {
+            let rgba = sample_material(index, in.uv, flags);
+            if rgba.a <= 0.0 { discard; }
+            switch (flags >> 3u) {
+                case 2u: { base = clamp(rgba.rgb + in.color, vec3<f32>(0.0), vec3<f32>(1.0)); }
+                case 3u: { base = max(rgba.rgb - in.color, vec3<f32>(0.0)); }
+                case 4u: { base = clamp(rgba.rgb + in.color - vec3<f32>(0.5), vec3<f32>(0.0), vec3<f32>(1.0)); }
+                default: { base = rgba.rgb * in.color; }
+            }
         }
     }
     var rgb = base * shade;
@@ -296,17 +319,14 @@ pub enum GpuFrameError {
     Lost,
 }
 
-/// A live wgpu renderer bound to a window. `None` from [`GpuRenderer::new`]
-/// means "no adapter / no surface" and the caller must use software.
-/// World atlas: one slot per cache texture id, populated on first use.
-/// The original low-detail texture size is 64x64; unsupported graphs stay
-/// empty so the shader uses the material's average HSL color.
+/// World atlas: one 64x64 slot per cache texture, populated on first use.
 const TILE_PIXELS: u32 = 64;
 const ATLAS_COLS: u32 = 16;
 const ATLAS_SLOTS: usize = 1024;
 
 struct WorldAtlas {
     image: wgpu::Texture,
+    flags: wgpu::Buffer,
     cache: Option<rs2009_protocol::cache::DiskCache>,
     attempted: [bool; ATLAS_SLOTS],
 }
@@ -328,8 +348,15 @@ impl WorldAtlas {
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
+        let flags = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("530 material flags"),
+            size: ATLAS_SLOTS as u64 * 4,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
         Self {
             image,
+            flags,
             cache: cache_dir.and_then(rs2009_protocol::cache::DiskCache::open_optional),
             attempted: [false; ATLAS_SLOTS],
         }
@@ -349,21 +376,23 @@ impl WorldAtlas {
             if std::mem::replace(once, true) {
                 continue;
             }
-            if let Some(rgba) =
-                rs2009_protocol::texture::render_texture(cache, id as u16, TILE_PIXELS as usize)
+            if let Some((rgba, flags)) =
+                render_texture_with_flags(cache, id as u16, TILE_PIXELS as usize)
             {
-                self.upload(queue, id, rgba);
+                self.upload(queue, id, &rgba, flags);
             }
         }
     }
 
-    fn upload(&self, queue: &wgpu::Queue, id: usize, mut rgba: Vec<u8>) {
+    fn upload(&self, queue: &wgpu::Queue, id: usize, rgba: &[u8], flags: GlFlags) {
         if id >= ATLAS_SLOTS || rgba.len() != (TILE_PIXELS * TILE_PIXELS * 4) as usize {
             return;
         }
-        for pixel in rgba.chunks_exact_mut(4) {
-            pixel[3] = if pixel[3] == 0 { 1 } else { pixel[3].max(2) };
-        }
+        let mode = 1
+            | (u32::from(flags.wrap_s) << 1)
+            | (u32::from(flags.wrap_t) << 2)
+            | (u32::from(flags.blend_mode) << 3);
+        queue.write_buffer(&self.flags, id as u64 * 4, bytemuck::bytes_of(&mode));
         let id = id as u32;
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
@@ -376,7 +405,7 @@ impl WorldAtlas {
                 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &rgba,
+            rgba,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(TILE_PIXELS * 4),
@@ -427,6 +456,16 @@ fn world_pipeline(
                     multisampled: false,
                 },
             },
+            wgpu::BindGroupLayoutEntry {
+                binding: 2,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                count: None,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: std::num::NonZeroU64::new(ATLAS_SLOTS as u64 * 4),
+                },
+            },
         ],
     });
     let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -448,6 +487,10 @@ fn world_pipeline(
             wgpu::BindGroupEntry {
                 binding: 1,
                 resource: wgpu::BindingResource::TextureView(&atlas_view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 2,
+                resource: atlas.flags.as_entire_binding(),
             },
         ],
     });
@@ -1001,7 +1044,7 @@ mod tests {
                 });
             }
         }
-        atlas.upload(&queue, 6, rgba);
+        atlas.upload(&queue, 6, &rgba, GlFlags::default());
         let test_uniform = Uniforms {
             view_proj: [
                 [1., 0., 0., 0.],
@@ -1014,7 +1057,7 @@ mod tests {
         queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&test_uniform));
         let vertex = |x, y, u, v| GpuVertex {
             pos: [x, y, 0.5],
-            color: [0., 0., 1.],
+            color: [1., 1., 0.],
             uv: [u, v],
             material: 7,
         };
