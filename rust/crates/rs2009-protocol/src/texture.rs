@@ -357,7 +357,7 @@ fn curve_table(mode: u8, markers: &[(i32, i32)]) -> Option<Vec<i16>> {
                     + ((result - t) * frac >> 12)
             }
             1 => {
-                let weight = 4096 - (cosine[frac >> 5 & 0xFF] >> 1);
+                let weight = 4096 - (cosine[(frac >> 5 & 0xFF) as usize] >> 1);
                 weight * cur.1 + prev.1 * (4096 - weight) >> 12
             }
             _ => cur.1 * frac + (4096 - frac) * prev.1 >> 12,
@@ -1265,9 +1265,9 @@ impl Evaluator<'_> {
                             .copied()
                             .unwrap_or(0);
                         [
-                            i32::from(color >> 12 & 4080),
-                            i32::from(color >> 4 & 4080),
-                            i32::from((color & 255) << 4),
+                            (color >> 12 & 4080) as i32,
+                            (color >> 4 & 4080) as i32,
+                            ((color & 255) << 4) as i32,
                         ]
                     })
                     .collect()
