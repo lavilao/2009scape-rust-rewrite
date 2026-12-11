@@ -252,11 +252,10 @@ impl ModelData {
                 2 => {
                     // 2048-unit angles (see the sine tables); (v - pivot),
                     // rotate about Z, X then Y, restore the pivot.
-                    let (az, ax, ay) = (
-                        ((dx & 0xFF) as i32) * 8,
-                        ((dy & 0xFF) as i32) * 8,
-                        ((dz & 0xFF) as i32) * 8,
-                    );
+                    // AnimFrame packs the low eight angle bits separately
+                    // from the three fine bits; SoftwareModel applies Z, X,
+                    // then Y using the matching transform component.
+                    let (az, ax, ay) = (bone_angle(dz), bone_angle(dx), bone_angle(dy));
                     let (sz, cz) = trig(az);
                     let (sx, cx) = trig(ax);
                     let (sy, cy) = trig(ay);
@@ -270,18 +269,18 @@ impl ModelData {
                                     self.vz[v] - pivot_z,
                                 );
                                 if az != 0 {
-                                    let nx = (y * sz + x * cz) >> 16;
-                                    y = (y * cz - x * sz) >> 16;
+                                    let nx = (y * sz + x * cz + 32767) >> 16;
+                                    y = (y * cz - x * sz + 32767) >> 16;
                                     x = nx;
                                 }
                                 if ax != 0 {
-                                    let ny = (y * cx - z * sx) >> 16;
-                                    z = (y * sx + z * cx) >> 16;
+                                    let ny = (y * cx - z * sx + 32767) >> 16;
+                                    z = (y * sx + z * cx + 32767) >> 16;
                                     y = ny;
                                 }
                                 if ay != 0 {
-                                    let nx = (z * sy + x * cy) >> 16;
-                                    z = (z * cy - x * sy) >> 16;
+                                    let nx = (z * sy + x * cy + 32767) >> 16;
+                                    z = (z * cy - x * sy + 32767) >> 16;
                                     x = nx;
                                 }
                                 self.vx[v] = x + pivot_x;
@@ -315,6 +314,11 @@ impl ModelData {
 
 /// Fixed-point sine/cosine in 16.16 units for a 2048-unit angle, matching
 /// the client's `SINE`/`COSINE` tables.
+/// The 11-bit angle unpacking from rt4-client's AnimFrame.java.
+fn bone_angle(packed: i32) -> i32 {
+    ((packed & 0xFF) << 3) + ((packed >> 8) & 0x7)
+}
+
 fn trig(angle: i32) -> (i32, i32) {
     const TAU: f64 = std::f64::consts::TAU;
     let radians = (angle & 0x7FF) as f64 * TAU / 2048.0;
@@ -1584,7 +1588,7 @@ mod tests {
             tri_alpha: None,
         };
         // pivot label 0 covers both vertices (implicit, translation 0);
-        // rotate label 1 (same bones) 256 angle units = 45 degrees about up
+        // rotate label 1 (same bones) 90 degrees about the Y axis
         let map = Framemap {
             types: vec![0, 2],
             maps: vec![vec![0], vec![0]],
@@ -1592,17 +1596,49 @@ mod tests {
         let frame = FrameDef {
             index_frame_ids: vec![0, 1],
             tx: vec![0, 0],
-            ty: vec![0, 256],
+            ty: vec![0, 64],
             tz: vec![0, 0],
         };
         let groups = m.vertex_groups().unwrap();
         m.apply_frame(&groups, &frame, &map);
-        // both vertices stay 64 units from the pivot (64, 0, 0)
-        for v in 0..2 {
-            let dx = m.vx[v] - 64;
-            let dz = m.vz[v];
-            assert_eq!(dx * dx + dz * dz, 64 * 64, "distance preserved");
+        assert_eq!(m.vx, vec![64, 64]);
+        assert_eq!(m.vy, vec![0, 0]);
+        assert_eq!(m.vz, vec![64, -64]);
+    }
+
+    #[test]
+    fn rt4_rotation_components_use_matching_axes() {
+        let cases = [
+            ([0, 128, 0], [64, 0, 0], [0, 0, 128]),
+            ([128, 0, 0], [0, 64, 0], [0, 0, -128]),
+            ([128, 0, 0], [0, 0, 64], [0, -128, 0]),
+        ];
+        let base = Framemap {
+            types: vec![2],
+            maps: vec![vec![0]],
+        };
+        for ([x, y, z], [rx, ry, rz], expected) in cases {
+            let mut model = ModelData {
+                vx: vec![x],
+                vy: vec![y],
+                vz: vec![z],
+                skins: None,
+                tri: vec![],
+                tri_color: vec![],
+                tri_material: vec![],
+                tri_alpha: None,
+            };
+            let frame = FrameDef {
+                index_frame_ids: vec![0],
+                tx: vec![rx],
+                ty: vec![ry],
+                tz: vec![rz],
+            };
+            model.apply_frame(&[vec![0]], &frame, &base);
+            assert_eq!([model.vx[0], model.vy[0], model.vz[0]], expected);
         }
+        assert_eq!(bone_angle(0x100), 1, "fine angle is not discarded");
+        assert_eq!(bone_angle(0x740), 519);
     }
 
     #[test]
