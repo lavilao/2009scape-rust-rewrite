@@ -1,13 +1,13 @@
 //! Cache index 9 texture graphs: a direct port of RT4 `Texture.java`,
 //! `GlTexture.java` and the `TextureOp*.java` operator classes.
 //!
-//! Screen blend of fixed-point RGB uses 4096 = 1.0, exactly as the original.
-//! Operator parameters and the per-operator maths below follow the Java
-//! sources one for one; where a Java class is not ported yet the operator
-//! decodes to `Node::Unsupported` and the whole graph is reported as
-//! unrenderable, so callers keep the cache's average material color instead of
-//! drawing a fabricated pattern.
+//! Operator inputs, outputs and arithmetic use 12-bit fixed point (4096 = 1.0).
 
+mod patterns;
+mod shapes;
+
+use self::patterns::{BarkPattern, Brickwork, LineScatter, WaveInterference};
+use self::shapes::Shape;
 use crate::cache::DiskCache;
 use std::sync::Arc;
 
@@ -22,7 +22,7 @@ const BRIGHTNESS: f64 = 0.7;
 /// Operator input arity, from each `TextureOp*` constructor's `super(n, mono)`.
 const ARITY: [u8; 40] = [
     0, 0, 0, 0, 0, 1, 1, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 3, 1, 3, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0,
-    1, 1, 0, 1, 0, 1, 0, 0,
+    1, 1, 0, 1, 0, 0, 0, 0,
 ];
 
 /// `super(n, true)` operators: they produce a monochrome output.
@@ -47,12 +47,12 @@ fn is_mono(kind: u8) -> bool {
             | 32
             | 34
             | 35
+            | 37
             | 38
     )
 }
 
 #[derive(Clone)]
-#[allow(dead_code)]
 enum Node {
     /// 0: fill every channel with `(g1 << 12) / 255`.
     Fill(i32),
@@ -101,9 +101,9 @@ enum Node {
     /// 21
     Interpolate,
     /// 36: another cache texture, rendered recursively.
-    Texture(u16),
+    Texture(Option<u16>),
     /// 39 / 18: a sprite from cache index 8, optionally tiled.
-    Sprite { id: u16, tiled: bool },
+    Sprite { id: Option<u16>, tiled: bool },
     /// 10
     ColorGradient { colors: Vec<[i32; 3]> },
     /// 13: hashed noise, no inputs at all.
@@ -143,8 +143,27 @@ enum Node {
         frequencies: Vec<i16>,
         permutation: Arc<[u8; 512]>,
     },
-    /// Ported decoder, maths still missing.
-    Unsupported(u8),
+    /// 4
+    Brickwork(Brickwork),
+    /// 28
+    BarkPattern(BarkPattern),
+    /// 29
+    Shapes(Vec<Shape>),
+    /// 31
+    Mandelbrot {
+        zoom: i32,
+        iterations: i32,
+        offset_x: i32,
+        offset_y: i32,
+    },
+    /// 33
+    NormalMap { strength: i32, biased: bool },
+    /// 35
+    Emboss(i32),
+    /// 37
+    WaveInterference(WaveInterference),
+    /// 38
+    LineScatter(LineScatter),
 }
 
 #[derive(Clone)]
@@ -152,138 +171,6 @@ struct Op {
     node: Node,
     mono: bool,
     inputs: Vec<usize>,
-}
-
-/// Which operator parameter lengths depend on earlier bytes of the same
-/// operator (or on defaults), so they cannot be a static table.
-#[derive(Clone, Copy, PartialEq)]
-#[allow(dead_code)]
-#[allow(dead_code)]
-enum Width {
-    Bytes(usize),
-    Curve,
-    Gradient,
-    Perlin,
-    Shapes,
-    Invalid,
-}
-
-/// `(kind, opcode) -> payload width`, from the `decode(...)` bodies.
-/// Unlisted pairs consume nothing: Java's `decode` ignores unknown opcodes.
-#[allow(dead_code)]
-#[allow(dead_code)]
-fn width(kind: u8, opcode: u8) -> Width {
-    let b = |n| Width::Bytes(n);
-    match (kind, opcode) {
-        (0, 0) => b(1),
-        (1, 0) => b(3),
-        (4, 0) => b(1),
-        (4, 1) => b(1),
-        (4, 2) => b(2),
-        (4, 3) => b(2),
-        (4, 4) => b(2),
-        (4, 5) => b(2),
-        (4, 6) => b(2),
-        (4, 7) => b(2),
-        (5, 0) => b(1),
-        (5, 1) => b(1),
-        (5, 2) => b(1),
-        (6, 0) => b(2),
-        (6, 1) => b(2),
-        (6, 2) => b(1),
-        (7, 0) => b(1),
-        (7, 1) => b(1),
-        (8, 0) => Width::Curve,
-        (9, 0) => b(1),
-        (9, 1) => b(1),
-        (9, 2) => b(1),
-        (10, 0) => Width::Gradient,
-        (11, 0) => b(2),
-        (11, 1) => b(2),
-        (11, 2) => b(2),
-        (12, 0) => b(1),
-        (12, 1) => b(1),
-        (12, 3) => b(1),
-        (14, 0) => b(2),
-        (15, 0) => b(1),
-        (15, 1) => b(1),
-        (15, 2) => b(2),
-        (15, 3) => b(1),
-        (15, 4) => b(1),
-        (15, 5) => b(1),
-        (15, 6) => b(1),
-        (16, 0) => b(1),
-        (16, 1) => b(1),
-        (16, 2) => b(2),
-        (17, 0) => b(2),
-        (17, 1) => b(1),
-        (17, 2) => b(1),
-        (18, 0) => b(2),
-        (19, 0) => b(2),
-        (19, 1) => b(1),
-        (20, 0) => b(1),
-        (20, 1) => b(1),
-        (21, 0) => b(1),
-        (22, 0) => b(1),
-        (23, 0) => b(1),
-        (24, 0) => b(1),
-        (25, 0) => b(2),
-        (25, 1) => b(2),
-        (25, 2) => b(2),
-        (25, 3) => b(2),
-        (25, 4) => b(3),
-        (26, 0) => b(2),
-        (26, 1) => b(2),
-        (27, 0) => b(1),
-        (27, 1) => b(2),
-        (27, 2) => b(1),
-        (28, 0) => b(1),
-        (28, 1) => b(2),
-        (28, 2) => b(2),
-        (28, 3) => b(2),
-        (28, 4) => b(2),
-        (28, 5) => b(2),
-        (28, 6) => b(1),
-        (28, 7) => b(2),
-        (28, 8) => b(2),
-        (29, 0) => Width::Shapes,
-        (29, 1) => b(1),
-        (30, 0) => b(2),
-        (30, 1) => b(2),
-        (30, 2) => b(1),
-        (31, 0) => b(2),
-        (31, 1) => b(2),
-        (31, 2) => b(2),
-        (31, 3) => b(2),
-        (32, 0) => b(2),
-        (32, 1) => b(2),
-        (32, 2) => b(2),
-        (33, 0) => b(2),
-        (33, 1) => b(1),
-        (34, 0) => b(1),
-        (34, 1) => b(1),
-        (34, 2) => Width::Perlin,
-        (34, 3) => b(1),
-        (34, 4) => b(1),
-        (34, 5) => b(1),
-        (34, 6) => b(1),
-        (35, 0) => b(2),
-        (36, 0) => b(2),
-        (37, 0) => b(2),
-        (37, 1) => b(2),
-        (37, 2) => b(2),
-        (37, 3) => b(2),
-        (37, 4) => b(2),
-        (37, 5) => b(2),
-        (37, 6) => b(2),
-        (38, 0) => b(1),
-        (38, 1) => b(2),
-        (38, 2) => b(1),
-        (38, 3) => b(2),
-        (38, 4) => b(2),
-        (39, 0) => b(2),
-        _ => Width::Invalid,
-    }
 }
 
 /// Byte cursor mirroring RT4's `Buffer` accessors.
@@ -310,15 +197,11 @@ impl<'a> Cur<'a> {
     fn i16(&mut self) -> Option<i16> {
         Some(i16::from_be_bytes([self.u8()?, self.u8()?]))
     }
-    fn skip(&mut self, n: usize) -> Option<()> {
-        if self.d.len() < self.p + n {
-            return None;
-        }
-        self.p += n;
-        Some(())
+    fn uint(&mut self) -> Option<i32> {
+        self.u16().map(i32::from)
     }
-    fn done(&self) -> bool {
-        self.p >= self.d.len()
+    fn rgb(&mut self) -> Option<i32> {
+        Some(i32::from_be_bytes([0, self.u8()?, self.u8()?, self.u8()?]))
     }
 }
 
@@ -386,7 +269,7 @@ fn curve_table(mode: u8, markers: &[(i32, i32)]) -> Option<Vec<i16>> {
                     + ((result - t) * frac >> 12)
             }
             1 => {
-                let weight = 4096 - (cosine[(frac >> 5 & 0xFF) as usize] >> 1);
+                let weight = (4096 - cosine[(frac >> 5 & 0xFF) as usize]) >> 1;
                 weight * cur.1 + prev.1 * (4096 - weight) >> 12
             }
             _ => cur.1 * frac + (4096 - frac) * prev.1 >> 12,
@@ -465,6 +348,7 @@ impl Graph {
             mipmap_mode: 0,
         };
         let mipmap = u8(&mut c)?;
+        c.u8()?; // reserved byte following the mipmap flags
         if color >= count || alpha >= count {
             return None;
         }
@@ -501,443 +385,296 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
         1 => Node::ColorFill([0; 3]),
         2 => Node::HGradient,
         3 => Node::VGradient,
+        4 => Node::Brickwork(Brickwork::default()),
         5 => Node::BoxBlur { rx: 1, ry: 1 },
         6 => Node::Clamp { lo: 0, hi: ONE },
-        7 => Node::Combine { func: 0 },
-        8 => Node::Curve(vec![0; 257]),
-        9 => Node::Flip { h: false, v: false },
-        17 => Node::HslAdjust {
-            hue: 0,
-            sat: 0,
-            light: 0,
-        },
-        22 => Node::Invert,
-        24 => Node::Monochrome,
-        30 => Node::Range {
-            min: 1024,
-            span: 2048,
-        },
-        27 => Node::Stripes {
-            starts: Vec::new(),
-            ends: Vec::new(),
-            direction: 0,
+        7 => Node::Combine { func: 6 },
+        8 => Node::Curve(Vec::new()),
+        9 => Node::Flip { h: true, v: true },
+        10 => Node::ColorGradient { colors: Vec::new() },
+        11 => Node::ColorMultiply {
+            multipliers: [ONE; 3],
         },
         12 => Node::Waveform {
             shape: 0,
             waveform: 0,
             frequency: 1,
         },
-        14 => Node::Diamond(0),
-        16 => Node::SquareGrid {
-            rx: 0,
-            ry: 0,
-            border: 0,
+        13 => Node::Noise,
+        14 => Node::Diamond(585),
+        15 => Node::Voronoi {
+            permutation: Arc::new([0; 512]),
+            offsets: Vec::new(),
+            cell_x: 5,
+            cell_y: 5,
+            output_type: 2,
+            distance_metric: 1,
         },
-        20 => Node::Tile { h: 1, v: 1 },
+        16 => Node::SquareGrid {
+            rx: 1,
+            ry: 1,
+            border: 204,
+        },
+        17 => Node::HslAdjust {
+            hue: 0,
+            sat: 0,
+            light: 0,
+        },
+        18 => Node::Sprite {
+            id: None,
+            tiled: true,
+        },
+        19 => Node::PolarDistort { amplitude: 32768 },
+        20 => Node::Tile { h: 4, v: 4 },
         21 => Node::Interpolate,
-        36 => Node::Texture(0),
-        18 => Node::Sprite { id: 0, tiled: true },
+        22 => Node::Invert,
+        23 => Node::Kaleidoscope,
+        24 => Node::Monochrome,
+        25 => Node::ColorReplace {
+            tolerance: 409,
+            multipliers: [ONE; 3],
+            target: [0; 3],
+        },
+        26 => Node::Binary { min: 0, max: ONE },
+        27 => Node::Stripes {
+            starts: Vec::new(),
+            ends: Vec::new(),
+            direction: 0,
+        },
+        28 => Node::BarkPattern(BarkPattern::default()),
+        29 => Node::Shapes(Vec::new()),
+        30 => Node::Range {
+            min: 1024,
+            span: 2048,
+        },
+        31 => Node::Mandelbrot {
+            zoom: 1365,
+            iterations: 20,
+            offset_x: 0,
+            offset_y: 0,
+        },
+        32 => Node::BumpMap {
+            strength: ONE,
+            light: [0; 3],
+        },
+        33 => Node::NormalMap {
+            strength: ONE,
+            biased: true,
+        },
+        34 => Node::Perlin {
+            normalize: true,
+            octaves: 4,
+            freq_x: 4,
+            freq_y: 4,
+            amplitudes: Vec::new(),
+            frequencies: Vec::new(),
+            permutation: Arc::new([0; 512]),
+        },
+        35 => Node::Emboss(ONE),
+        36 => Node::Texture(None),
+        37 => Node::WaveInterference(WaveInterference::default()),
+        38 => Node::LineScatter(LineScatter::default()),
         39 => Node::Sprite {
-            id: 0,
+            id: None,
             tiled: false,
         },
-        other => Node::Unsupported(other),
+        _ => return None,
     };
-    let mut curve_mode = 0u8;
-    let mut markers: Vec<(i32, i32)> = Vec::new();
-    let mut perlin_octaves = 4i32;
-    let mut perlin_normalize = true;
-    let mut perlin_persistence = 1638i32;
-    let mut perlin_amplitudes: Vec<i16> = Vec::new();
-    let mut perlin_freq_x = 4i32;
-    let mut perlin_freq_y = 4i32;
-    let mut perlin_seed = 0i32;
-    let mut bump_strength = 4096i32;
-    let mut bump_azimuth = 3216i32;
-    let mut bump_elevation = 3216i32;
-    let mut voronoi_cells = (5i32, 5i32);
-    let mut voronoi_seed = 0i32;
-    let mut voronoi_jitter = 2048i32;
-    let mut voronoi_output = 2i32;
-    let mut voronoi_metric = 1i32;
-    let mut stripe_count = 0i32;
-    let mut stripe_width = 0i32;
-    let mut range_min = 1024i32;
-    let mut range_max = 3072i32;
-    for _ in 0..u8(c)? {
-        let opcode = u8(c)?;
-        // Every arm consumes exactly the bytes the matching Java `decode` case
-        // reads. Opcodes a class does not handle consume nothing, as in the
-        // original.
-        match (kind, opcode) {
-            (0, 0) => {
-                if let Node::Fill(v) = &mut node {
-                    *v = i32::from(u8(c)?) * ONE / 255;
-                }
+    let mut mono = is_mono(kind);
+    let mut curve_mode = 0;
+    let mut markers = vec![(0, 0), (ONE, ONE)];
+    let mut perlin_persistence = 1638;
+    let mut perlin_seed = 0;
+    let (mut bump_azimuth, mut bump_elevation) = (3216, 3216);
+    let (mut voronoi_seed, mut voronoi_jitter) = (0, 2048);
+    let (mut stripe_count, mut stripe_width) = (10, 2048);
+    let mut range_max = 3072;
+    for _ in 0..c.u8()? {
+        let opcode = c.u8()?;
+        // Unknown opcodes have no payload in the original decoder.
+        if matches!(
+            (kind, opcode),
+            (5 | 6 | 9 | 30, 2) | (7 | 19 | 29, 1) | (21..=23, 0)
+        ) {
+            mono = c.u8()? == 1;
+            continue;
+        }
+        match (&mut node, opcode) {
+            (Node::Fill(value), 0) => *value = i32::from(c.u8()?) * ONE / 255,
+            (Node::ColorFill(rgb), 0) => *rgb = unpack_rgb(c.rgb()?),
+            (Node::Brickwork(op), _) => op.decode(opcode, c)?,
+            (Node::BoxBlur { rx, .. }, 0) => *rx = c.u8()?.into(),
+            (Node::BoxBlur { ry, .. }, 1) => *ry = c.u8()?.into(),
+            (Node::Clamp { lo, .. }, 0) => *lo = c.uint()?,
+            (Node::Clamp { hi, .. }, 1) => *hi = c.uint()?,
+            (Node::Combine { func }, 0) => *func = c.u8()?,
+            (Node::Curve(_), 0) => {
+                curve_mode = c.u8()?;
+                markers = (0..c.u8()?)
+                    .map(|_| Some((c.uint()?, c.uint()?)))
+                    .collect::<Option<_>>()?;
             }
-            (1, 0) => {
-                if let Node::ColorFill(rgb) = &mut node {
-                    for channel in rgb.iter_mut() {
-                        *channel = i32::from(u8(c)?) << 4;
-                    }
-                }
-            }
-            (4, 0)
-            | (4, 1)
-            | (5, 2)
-            | (6, 2)
-            | (7, 1)
-            | (9, 2)
-            | (19, 1)
-            | (21, 0)
-            | (22, 0)
-            | (23, 0)
-            | (24, 0)
-            | (28, 0)
-            | (28, 6)
-            | (29, 1)
-            | (30, 2)
-            | (33, 1)
-            | (38, 0)
-            | (38, 2) => {
-                c.skip(1)?;
-            }
-            (4, 2)
-            | (4, 3)
-            | (4, 4)
-            | (4, 5)
-            | (4, 6)
-            | (4, 7)
-            | (11, 0)
-            | (11, 1)
-            | (11, 2)
-            | (15, 2)
-            | (19, 0)
-            | (25, 0)
-            | (25, 1)
-            | (25, 2)
-            | (25, 3)
-            | (26, 0)
-            | (26, 1)
-            | (28, 1)
-            | (28, 2)
-            | (28, 3)
-            | (28, 4)
-            | (28, 5)
-            | (28, 7)
-            | (28, 8)
-            | (31, 0)
-            | (31, 1)
-            | (31, 2)
-            | (31, 3)
-            | (32, 0)
-            | (32, 1)
-            | (32, 2)
-            | (33, 0)
-            | (35, 0)
-            | (37, 0)
-            | (37, 1)
-            | (37, 2)
-            | (37, 3)
-            | (37, 4)
-            | (37, 5)
-            | (37, 6)
-            | (38, 1)
-            | (38, 3)
-            | (38, 4) => {
-                c.skip(2)?;
-            }
-            (5, 0) => {
-                if let Node::BoxBlur { rx, .. } = &mut node {
-                    *rx = i32::from(u8(c)?);
-                }
-            }
-            (5, 1) => {
-                if let Node::BoxBlur { ry, .. } = &mut node {
-                    *ry = i32::from(u8(c)?);
-                }
-            }
-            (6, 0) => {
-                if let Node::Clamp { lo, .. } = &mut node {
-                    *lo = i32::from(c.u16()?);
-                }
-            }
-            (6, 1) => {
-                if let Node::Clamp { hi, .. } = &mut node {
-                    *hi = i32::from(c.u16()?);
-                }
-            }
-            (7, 0) => {
-                if let Node::Combine { func } = &mut node {
-                    *func = u8(c)?;
-                }
-            }
-            (8, 0) => {
-                curve_mode = u8(c)?;
-                let n = usize::from(u8(c)?);
-                for _ in 0..n {
-                    markers.push((i32::from(c.u16()?), i32::from(c.u16()?)));
-                }
-            }
-            (9, 0) => {
-                if let Node::Flip { h, .. } = &mut node {
-                    *h = u8(c)? == 1;
-                }
-            }
-            (9, 1) => {
-                if let Node::Flip { v, .. } = &mut node {
-                    *v = u8(c)? == 1;
-                }
-            }
-            (10, 0) => {
-                // A preset gradient carries its table in the client; only an
-                // explicit sample list stores bytes.
-                let preset = usize::from(u8(c)?);
-                let samples = if preset == 0 {
-                    let n = usize::from(u8(c)?);
-                    let mut samples = Vec::with_capacity(n);
-                    for _ in 0..n {
-                        let position = i32::from(c.u16()?);
-                        let r = i32::from(u8(c)?) << 4;
-                        let g = i32::from(u8(c)?) << 4;
-                        let b = i32::from(u8(c)?) << 4;
-                        samples.push([position, r, g, b]);
-                    }
-                    samples
+            (Node::Flip { h, .. }, 0) => *h = c.u8()? == 1,
+            (Node::Flip { v, .. }, 1) => *v = c.u8()? == 1,
+            (Node::ColorGradient { colors }, 0) => {
+                let preset = usize::from(c.u8()?);
+                *colors = if preset == 0 {
+                    let samples = (0..c.u8()?)
+                        .map(|_| {
+                            let position = c.uint()?;
+                            let [r, g, b] = unpack_rgb(c.rgb()?);
+                            Some([position, r, g, b])
+                        })
+                        .collect::<Option<Vec<_>>>()?;
+                    gradient_colors(&samples)
                 } else {
-                    COLOR_GRADIENT_PRESETS
-                        .get(preset)
-                        .map(|preset| preset.to_vec())
-                        .unwrap_or_default()
-                };
-                node = Node::ColorGradient {
-                    colors: gradient_colors(&samples),
+                    gradient_colors(COLOR_GRADIENT_PRESETS.get(preset)?)
                 };
             }
-            (12, 0) => {
-                if let Node::Waveform { shape, .. } = &mut node {
-                    *shape = u8(c)?;
-                }
+            (Node::ColorMultiply { multipliers }, index @ 0..=2) => {
+                multipliers[usize::from(index)] = c.uint()?
             }
-            (12, 1) => {
-                if let Node::Waveform { waveform, .. } = &mut node {
-                    *waveform = u8(c)?;
-                }
+            (Node::Waveform { shape, .. }, 0) => *shape = c.u8()?,
+            (Node::Waveform { waveform, .. }, 1) => *waveform = c.u8()?,
+            (Node::Waveform { frequency, .. }, 3) => *frequency = c.u8()?.into(),
+            (Node::Diamond(border), 0) | (Node::SquareGrid { border, .. }, 2) => {
+                *border = c.uint()?
             }
-            (12, 3) => {
-                if let Node::Waveform { frequency, .. } = &mut node {
-                    *frequency = i32::from(u8(c)?);
-                }
+            (Node::Voronoi { cell_x, cell_y, .. }, 0) => {
+                *cell_x = c.u8()?.into();
+                *cell_y = *cell_x;
             }
-            (14, 0) | (16, 2) => {
-                let value = i32::from(c.u16()?);
-                match &mut node {
-                    Node::Diamond(border) | Node::SquareGrid { border, .. } => *border = value,
-                    _ => {}
-                }
+            (Node::Voronoi { .. }, 1) => voronoi_seed = c.u8()?.into(),
+            (Node::Voronoi { .. }, 2) => voronoi_jitter = c.uint()?,
+            (Node::Voronoi { output_type, .. }, 3) => *output_type = c.u8()?.into(),
+            (
+                Node::Voronoi {
+                    distance_metric, ..
+                },
+                4,
+            ) => *distance_metric = c.u8()?.into(),
+            (Node::Voronoi { cell_x, .. }, 5) => *cell_x = c.u8()?.into(),
+            (Node::Voronoi { cell_y, .. }, 6) => *cell_y = c.u8()?.into(),
+            (Node::SquareGrid { rx, .. }, 0) => *rx = c.u8()?.into(),
+            (Node::SquareGrid { ry, .. }, 1) => *ry = c.u8()?.into(),
+            (Node::HslAdjust { hue, .. }, 0) => *hue = c.i16()?.into(),
+            (Node::HslAdjust { sat, .. }, 1) => *sat = (i32::from(c.i8()?) << 12) / 100,
+            (Node::HslAdjust { light, .. }, 2) => *light = (i32::from(c.i8()?) << 12) / 100,
+            (Node::Sprite { id, .. } | Node::Texture(id), 0) => *id = Some(c.u16()?),
+            (Node::PolarDistort { amplitude }, 0) => *amplitude = c.uint()? << 4,
+            (Node::Tile { h, .. }, 0) => *h = c.u8()?.into(),
+            (Node::Tile { v, .. }, 1) => *v = c.u8()?.into(),
+            (Node::ColorReplace { tolerance, .. }, 0) => *tolerance = c.uint()?,
+            (Node::ColorReplace { multipliers, .. }, index @ 1..=3) => {
+                multipliers[usize::from(3 - index)] = c.uint()?
             }
-            (16, 0) => {
-                if let Node::SquareGrid { rx, .. } = &mut node {
-                    *rx = i32::from(u8(c)?);
-                }
+            (Node::ColorReplace { target, .. }, 4) => {
+                let packed = c.rgb()?;
+                // Preserve the original red shift and the zero mask for blue.
+                *target = [(packed & 0xFF0000) << 4, (packed >> 4) & 0xFF0, 0];
             }
-            (16, 1) => {
-                if let Node::SquareGrid { ry, .. } = &mut node {
-                    *ry = i32::from(u8(c)?);
-                }
+            (Node::Binary { min, .. }, 0) => *min = c.uint()?,
+            (Node::Binary { max, .. }, 1) => *max = c.uint()?,
+            (Node::Stripes { .. }, 0) => stripe_count = c.u8()?.into(),
+            (Node::Stripes { .. }, 1) => stripe_width = c.uint()?,
+            (Node::Stripes { direction, .. }, 2) => *direction = c.u8()?,
+            (Node::BarkPattern(op), _) => op.decode(opcode, c)?,
+            (Node::Shapes(shapes), 0) => {
+                *shapes = (0..c.u8()?)
+                    .map(|_| Shape::decode(c))
+                    .collect::<Option<_>>()?
             }
-            (17, 0) => {
-                if let Node::HslAdjust { hue, .. } = &mut node {
-                    *hue = i32::from(c.i16()?);
-                }
-            }
-            (17, 1) => {
-                if let Node::HslAdjust { sat, .. } = &mut node {
-                    *sat = (i32::from(c.i8()?) << 12) / 100;
-                }
-            }
-            (17, 2) => {
-                if let Node::HslAdjust { light, .. } = &mut node {
-                    *light = (i32::from(c.i8()?) << 12) / 100;
-                }
-            }
-            (18, 0) | (36, 0) | (39, 0) => {
-                let id = c.u16()?;
-                match &mut node {
-                    Node::Sprite { id: field, .. } | Node::Texture(field) => *field = id,
-                    _ => {}
-                }
-            }
-            (20, 0) => {
-                if let Node::Tile { h, .. } = &mut node {
-                    *h = i32::from(u8(c)?);
-                }
-            }
-            (20, 1) => {
-                if let Node::Tile { v, .. } = &mut node {
-                    *v = i32::from(u8(c)?);
-                }
-            }
-            (27, 0) => stripe_count = i32::from(u8(c)?),
-            (27, 1) => stripe_width = i32::from(c.u16()?),
-            (27, 2) => {
-                if let Node::Stripes { direction, .. } = &mut node {
-                    *direction = u8(c)?;
-                }
-            }
-            (29, 0) => {
-                let n = usize::from(u8(c)?);
-                for _ in 0..n {
-                    match u8(c)? {
-                        0 => c.skip(12)?,
-                        1 => c.skip(20)?,
-                        2 | 3 => c.skip(15)?,
-                        _ => {}
-                    }
-                }
-            }
-            (30, 0) => range_min = i32::from(c.u16()?),
-            (30, 1) => range_max = i32::from(c.u16()?),
-            (11, 0) => {
-                if let Node::ColorMultiply { multipliers } = &mut node {
-                    multipliers[0] = i32::from(c.u16()?);
-                }
-            }
-            (11, 1) => {
-                if let Node::ColorMultiply { multipliers } = &mut node {
-                    multipliers[1] = i32::from(c.u16()?);
-                }
-            }
-            (11, 2) => {
-                if let Node::ColorMultiply { multipliers } = &mut node {
-                    multipliers[2] = i32::from(c.u16()?);
-                }
-            }
-            (15, 0) => {
-                let cells = i32::from(u8(c)?);
-                voronoi_cells = (cells, cells);
-            }
-            (15, 1) => voronoi_seed = i32::from(u8(c)?),
-            (15, 2) => voronoi_jitter = i32::from(c.u16()?),
-            (15, 3) => voronoi_output = i32::from(u8(c)?),
-            (15, 4) => voronoi_metric = i32::from(u8(c)?),
-            (15, 5) => voronoi_cells.0 = i32::from(u8(c)?),
-            (15, 6) => voronoi_cells.1 = i32::from(u8(c)?),
-            (19, 0) => {
-                if let Node::PolarDistort { amplitude } = &mut node {
-                    *amplitude = i32::from(c.u16()?) << 4;
-                }
-            }
-            (25, 0) => {
-                if let Node::ColorReplace { tolerance, .. } = &mut node {
-                    *tolerance = i32::from(c.u16()?);
-                }
-            }
-            (25, 1) => {
-                if let Node::ColorReplace { multipliers, .. } = &mut node {
-                    multipliers[2] = i32::from(c.u16()?);
-                }
-            }
-            (25, 2) => {
-                if let Node::ColorReplace { multipliers, .. } = &mut node {
-                    multipliers[1] = i32::from(c.u16()?);
-                }
-            }
-            (25, 3) => {
-                if let Node::ColorReplace { multipliers, .. } = &mut node {
-                    multipliers[0] = i32::from(c.u16()?);
-                }
-            }
-            (25, 4) => {
-                let packed = i32::from(u8(c)?) << 16 | i32::from(u8(c)?) << 8 | i32::from(u8(c)?);
-                if let Node::ColorReplace { target, .. } = &mut node {
-                    // The original masks the blue channel to zero here.
-                    *target = [(packed & 0xFF0000) << 4, packed >> 4 & 0xFF0, 0];
-                }
-            }
-            (26, 0) => {
-                if let Node::Binary { min, .. } = &mut node {
-                    *min = i32::from(c.u16()?);
-                }
-            }
-            (26, 1) => {
-                if let Node::Binary { max, .. } = &mut node {
-                    *max = i32::from(c.u16()?);
-                }
-            }
-            (32, 0) => bump_strength = i32::from(c.u16()?),
-            (32, 1) => bump_azimuth = i32::from(c.u16()?),
-            (32, 2) => bump_elevation = i32::from(c.u16()?),
-            (34, 0) => perlin_normalize = u8(c)? == 1,
-            (34, 1) => perlin_octaves = i32::from(u8(c)?),
-            (34, 2) => {
-                perlin_persistence = i32::from(c.i16()?);
+            (Node::Range { min, .. }, 0) => *min = c.uint()?,
+            (Node::Range { .. }, 1) => range_max = c.uint()?,
+            (Node::Mandelbrot { zoom, .. }, 0) => *zoom = c.uint()?,
+            (Node::Mandelbrot { iterations, .. }, 1) => *iterations = c.uint()?,
+            (Node::Mandelbrot { offset_x, .. }, 2) => *offset_x = c.uint()?,
+            (Node::Mandelbrot { offset_y, .. }, 3) => *offset_y = c.uint()?,
+            (Node::BumpMap { strength, .. }, 0) => *strength = c.uint()?,
+            (Node::BumpMap { .. }, 1) => bump_azimuth = c.uint()?,
+            (Node::BumpMap { .. }, 2) => bump_elevation = c.uint()?,
+            (Node::NormalMap { strength, .. }, 0) => *strength = c.uint()?,
+            (Node::NormalMap { biased, .. }, 1) => *biased = c.u8()? == 1,
+            (Node::Perlin { normalize, .. }, 0) => *normalize = c.u8()? == 1,
+            (Node::Perlin { octaves, .. }, 1) => *octaves = c.u8()?.into(),
+            (
+                Node::Perlin {
+                    octaves,
+                    amplitudes,
+                    ..
+                },
+                2,
+            ) => {
+                perlin_persistence = c.i16()?.into();
                 if perlin_persistence < 0 {
-                    perlin_amplitudes.clear();
-                    for _ in 0..perlin_octaves.max(0) {
-                        perlin_amplitudes.push(c.i16()?);
-                    }
+                    *amplitudes = (0..*octaves).map(|_| c.i16()).collect::<Option<_>>()?;
                 }
             }
-            (34, 3) => {
-                perlin_freq_x = i32::from(u8(c)?);
-                perlin_freq_y = perlin_freq_x;
+            (Node::Perlin { freq_x, freq_y, .. }, 3) => {
+                *freq_x = c.u8()?.into();
+                *freq_y = *freq_x;
             }
-            (34, 4) => perlin_seed = i32::from(u8(c)?),
-            (34, 5) => perlin_freq_x = i32::from(u8(c)?),
-            (34, 6) => perlin_freq_y = i32::from(u8(c)?),
+            (Node::Perlin { .. }, 4) => perlin_seed = c.u8()?.into(),
+            (Node::Perlin { freq_x, .. }, 5) => *freq_x = c.u8()?.into(),
+            (Node::Perlin { freq_y, .. }, 6) => *freq_y = c.u8()?.into(),
+            (Node::Emboss(strength), 0) => *strength = c.uint()?,
+            (Node::WaveInterference(op), _) => op.decode(opcode, c)?,
+            (Node::LineScatter(op), _) => op.decode(opcode, c)?,
             _ => {}
         }
     }
-    if let Node::Stripes { starts, ends, .. } = &mut node {
-        let built = stripes(stripe_count, stripe_width);
-        *starts = built.0;
-        *ends = built.1;
-    }
-    if let Node::Range { min, span } = &mut node {
-        *min = range_min;
-        *span = range_max - range_min;
-    }
-    if kind == 15 {
-        node = Node::Voronoi {
-            permutation: permutation_table(voronoi_seed),
-            offsets: voronoi_offsets(voronoi_jitter, voronoi_seed),
-            cell_x: voronoi_cells.0,
-            cell_y: voronoi_cells.1,
-            output_type: voronoi_output,
-            distance_metric: voronoi_metric,
-        };
-    }
-    if kind == 32 {
-        node = Node::bump_map(bump_strength, bump_azimuth, bump_elevation);
-    }
-    if kind == 34 {
-        node = Node::perlin(
-            perlin_normalize,
-            perlin_octaves,
-            perlin_persistence,
-            perlin_amplitudes,
-            perlin_freq_x,
-            perlin_freq_y,
-            perlin_seed,
-        );
-    }
-    if let Node::Curve(table) = &mut node {
-        if markers.is_empty() {
-            markers = vec![(0, 0), (4096, 4096)];
+    match &mut node {
+        Node::Curve(table) => *table = curve_table(curve_mode, &markers)?,
+        Node::ColorGradient { colors } if colors.is_empty() => {
+            *colors = gradient_colors(COLOR_GRADIENT_PRESETS[1])
         }
-        *table = curve_table(curve_mode, &markers)?;
+        Node::Range { min, span } => *span = range_max - *min,
+        Node::Stripes { starts, ends, .. } => {
+            (*starts, *ends) = stripes(stripe_count, stripe_width)
+        }
+        Node::Voronoi {
+            permutation,
+            offsets,
+            ..
+        } => {
+            *permutation = permutation_table(voronoi_seed);
+            *offsets = voronoi_offsets(voronoi_jitter, voronoi_seed);
+        }
+        Node::BumpMap { strength, .. } => {
+            node = Node::bump_map(*strength, bump_azimuth, bump_elevation)
+        }
+        Node::Perlin {
+            normalize,
+            octaves,
+            amplitudes,
+            freq_x,
+            freq_y,
+            ..
+        } => {
+            node = Node::perlin(
+                *normalize,
+                *octaves,
+                perlin_persistence,
+                std::mem::take(amplitudes),
+                *freq_x,
+                *freq_y,
+                perlin_seed,
+            );
+        }
+        _ => {}
     }
-    let arity = usize::from(ARITY[usize::from(kind)]);
-    let mut inputs = Vec::with_capacity(arity);
-    for _ in 0..arity {
-        inputs.push(usize::from(u8(c)?));
-    }
-    Some(Op {
-        node,
-        mono: is_mono(kind),
-        inputs,
-    })
+    let inputs = (0..ARITY[usize::from(kind)])
+        .map(|_| c.u8().map(usize::from))
+        .collect::<Option<_>>()?;
+    Some(Op { node, mono, inputs })
+}
+
+fn unpack_rgb(packed: i32) -> [i32; 3] {
+    [
+        (packed >> 12) & 0xFF0,
+        (packed >> 4) & 0xFF0,
+        (packed & 255) << 4,
+    ]
 }
 
 /// `Texture.setBrightness(0.7)`: `brightnessMap[i] = (i / 255) ^ 0.7 * 255`.
@@ -951,52 +688,51 @@ fn brightness_map() -> [u8; 256] {
 }
 
 fn mul(a: i32, b: i32) -> i32 {
-    ((i64::from(a) * i64::from(b)) >> 12) as i32
+    a.wrapping_mul(b) >> 12
 }
 fn div(a: i32, b: i32) -> i32 {
     if b == 0 {
         ONE
     } else {
-        ((i64::from(a) << 12) / i64::from(b)) as i32
+        (a << 12).wrapping_div(b)
     }
 }
 
 /// `TextureOpCombine`'s function table.
 fn blend(func: u8, a: i32, b: i32) -> i32 {
     match func {
-        1 => a + b,
-        2 => a - b,
+        1 => a.wrapping_add(b),
+        2 => a.wrapping_sub(b),
         3 => mul(a, b),
         4 => div(a, b),
-        5 => ONE - mul(ONE - a, ONE - b),
+        5 => ONE.wrapping_sub(mul(ONE.wrapping_sub(a), ONE.wrapping_sub(b))),
         6 => {
             if b < ONE / 2 {
-                mul(a * 2, b)
+                a.wrapping_mul(b) >> 11
             } else {
-                ONE - mul((ONE - a) * 2, ONE - b)
+                ONE - (ONE.wrapping_sub(a).wrapping_mul(ONE.wrapping_sub(b)) >> 11)
             }
         }
         7 => {
             if a == ONE {
                 ONE
             } else {
-                div(b, ONE - a)
+                div(b, ONE.wrapping_sub(a))
             }
         }
         8 => {
             if a == 0 {
                 0
             } else {
-                ONE - div(ONE - b, a)
+                ONE.wrapping_sub(div(ONE.wrapping_sub(b), a))
             }
         }
         9 => a.min(b),
         10 => a.max(b),
-        11 => (a - b).abs(),
-        12 => a + b - mul(a * 2, b),
+        11 => a.max(b).wrapping_sub(a.min(b)),
+        12 => a.wrapping_add(b).wrapping_sub(a.wrapping_mul(b) >> 11),
         _ => 0,
     }
-    .clamp(-65536, 65536)
 }
 
 /// `Texture.widthFractions[row]` / `heightFractions[row]`.
@@ -1008,7 +744,9 @@ fn fractions(size: usize) -> Vec<i32> {
 }
 
 struct Evaluator<'a> {
-    cache: &'a DiskCache,
+    cache: Option<&'a DiskCache>,
+    loaded_reference: bool,
+    low_detail: bool,
     graph: &'a Graph,
     size: usize,
     width_fractions: Vec<i32>,
@@ -1049,7 +787,7 @@ impl Evaluator<'_> {
 
     fn draw(&mut self, op: &Op, children: &[Image]) -> Option<Image> {
         let n = self.size;
-        let pixels: Vec<[i32; 3]> = match &op.node {
+        let mut pixels: Vec<[i32; 3]> = match &op.node {
             Node::Fill(value) => vec![[*value; 3]; n * n],
             Node::ColorFill(rgb) => vec![*rgb; n * n],
             Node::HGradient => (0..n * n)
@@ -1102,7 +840,9 @@ impl Evaluator<'_> {
                 .collect(),
             Node::Range { min, span } => (0..n * n)
                 .map(|i| {
-                    std::array::from_fn(|c| *min + (Self::px(children, 0, i, c) * *span >> 12))
+                    std::array::from_fn(|c| {
+                        min.wrapping_add(mul(Self::px(children, 0, i, c), *span))
+                    })
                 })
                 .collect(),
             Node::Stripes {
@@ -1165,6 +905,9 @@ impl Evaluator<'_> {
                 .collect(),
             Node::Diamond(border) => {
                 let border = *border;
+                if border == 2048 {
+                    return None;
+                }
                 (0..n * n)
                     .map(|i| {
                         let (x, y) = (self.width_fractions[i % n], self.height_fractions[i / n]);
@@ -1238,26 +981,26 @@ impl Evaluator<'_> {
                 }
                 let tile_width = (n as i32 / *h) as usize;
                 let tile_height = (n as i32 / *v) as usize;
-                if tile_width == 0 || tile_height == 0 {
-                    let first = children[0][0];
-                    return Some(Arc::new(vec![first; n * n]));
-                }
                 (0..n * n)
                     .map(|i| {
                         let (x, y) = (i % n, i / n);
-                        let src_x = (x % tile_width) * n / tile_width;
-                        let src_y = (y % tile_height) * n / tile_height;
+                        let src_x = if tile_width == 0 {
+                            0
+                        } else {
+                            x % tile_width * n / tile_width
+                        };
+                        let src_y = if tile_height == 0 {
+                            0
+                        } else {
+                            y % tile_height * n / tile_height
+                        };
                         children[0][src_y * n + src_x]
                     })
                     .collect()
             }
             Node::Interpolate => (0..n * n)
                 .map(|i| {
-                    let mask = if op.mono {
-                        Self::px(children, 2, i, 0)
-                    } else {
-                        Self::px(children, 2, i, 0)
-                    };
+                    let mask = Self::px(children, 2, i, 0);
                     if mask == ONE {
                         children[0][i]
                     } else if mask == 0 {
@@ -1273,9 +1016,7 @@ impl Evaluator<'_> {
                 .collect(),
             Node::HslAdjust { hue, sat, light } => {
                 let mut pixels = Vec::with_capacity(n * n);
-                let mut h = 0;
-                let mut s = 0;
-                let mut l = 0;
+                let mut output = [0; 3];
                 for i in 0..n * n {
                     let (r, g, b) = (
                         Self::px(children, 0, i, 0),
@@ -1288,11 +1029,11 @@ impl Evaluator<'_> {
                     let rg_min = r.min(g);
                     let min = b.min(rg_min);
                     let delta = max - min;
-                    if delta > 0 {
+                    let mut h = if delta > 0 {
                         let dg = (max - g << 12) / delta;
                         let dr = (max - r << 12) / delta;
                         let db = (max - b << 12) / delta;
-                        h = if r == max {
+                        let hue = if r == max {
                             if min == g {
                                 db + 20480
                             } else {
@@ -1309,12 +1050,12 @@ impl Evaluator<'_> {
                         } else {
                             -dr + 20480
                         };
-                        h /= 6;
+                        hue / 6
                     } else {
-                        h = 0;
-                    }
-                    l = (min + max) / 2;
-                    s = if l > 0 && l < ONE {
+                        0
+                    };
+                    let mut l = (min + max) / 2;
+                    let mut s = if l > 0 && l < ONE {
                         (delta << 12) / if l > 2048 { 8192 - l * 2 } else { l * 2 }
                     } else {
                         0
@@ -1335,7 +1076,8 @@ impl Evaluator<'_> {
                         l + s - mul(l, s)
                     };
                     if q <= 0 {
-                        pixels.push([l; 3]);
+                        output = [l; 3];
+                        pixels.push(output);
                         continue;
                     }
                     let hue6 = h * 6;
@@ -1347,31 +1089,49 @@ impl Evaluator<'_> {
                     let ramp = mul(chroma_scaled, frac);
                     let ascending = ramp + p;
                     let descending = q - ramp;
-                    pixels.push(match sector {
+                    output = match sector {
                         0 => [q, ascending, p],
                         1 => [descending, q, p],
                         2 => [p, q, ascending],
                         3 => [p, descending, q],
                         4 => [ascending, p, q],
-                        _ => [q, p, descending],
-                    });
+                        5 => [q, p, descending],
+                        _ => output,
+                    };
+                    pixels.push(output);
                 }
                 pixels
             }
-            Node::Texture(id) => {
-                let rgba = render(self.cache, *id, n, self.stack)?;
-                rgba.chunks_exact(4)
-                    .map(|p| {
-                        [
-                            i32::from(p[0]) << 4,
-                            i32::from(p[1]) << 4,
-                            i32::from(p[2]) << 4,
-                        ]
+            Node::Texture(None) | Node::Sprite { id: None, .. } => vec![[0; 3]; n * n],
+            Node::Texture(Some(id)) => {
+                let cache = self.cache?;
+                let metadata = cache.read_data(26, 0).ok();
+                let size = if self.low_detail || force_low_detail(metadata.as_deref(), *id) {
+                    64
+                } else {
+                    128
+                };
+                let pixels = render(
+                    cache,
+                    *id,
+                    size,
+                    self.low_detail,
+                    PixelMode::Reference,
+                    self.stack,
+                )?;
+                self.loaded_reference = true;
+                (0..n * n)
+                    .map(|i| {
+                        let src = ((i / n) * size / n) * size + (i % n) * size / n;
+                        std::array::from_fn(|c| i32::from(pixels[src * 4 + c]) << 4)
                     })
                     .collect()
             }
-            Node::Sprite { id, tiled } => {
-                let pack = self.cache.sprite_pack(*id).ok()??;
+            Node::Sprite {
+                id: Some(id),
+                tiled,
+            } => {
+                let pack = self.cache?.sprite_pack(*id).ok()??;
                 let sprite = pack.children.first()?;
                 let (w, h) = (usize::from(pack.max_width), usize::from(pack.max_height));
                 let (sw, sh) = (usize::from(sprite.width), usize::from(sprite.height));
@@ -1383,7 +1143,9 @@ impl Evaluator<'_> {
                     .map(|i| {
                         let (x, y) = (i % n, i / n);
                         let (sx, sy) = if *tiled {
-                            (x % w, y % h)
+                            // TextureOpTiledSprite uses height, not width, as the stride.
+                            let source = (y % h) * h + x % w;
+                            (source % w, source / w)
                         } else {
                             (x * w / n, y * h / n)
                         };
@@ -1454,7 +1216,7 @@ impl Evaluator<'_> {
                 .map(|i| {
                     let x = self.width_fractions[i % n];
                     let y = self.height_fractions[i / n];
-                    [hash_noise(x, y) % 4096; 3]
+                    [hash_noise(y, x) % 4096; 3]
                 })
                 .collect(),
             Node::Binary { min, max } => (0..n * n)
@@ -1561,13 +1323,18 @@ impl Evaluator<'_> {
                     })
                     .collect()
             }
-            Node::Kaleidoscope => (0..n * n)
-                .map(|i| {
-                    let (col, row) = (i % n, i / n);
-                    let (mx, my) = polar_sector(col, row, n, &self.width_fractions);
-                    children[0][my * n + mx]
-                })
-                .collect(),
+            Node::Kaleidoscope => {
+                let mut mapped = (0, 0);
+                (0..n * n)
+                    .map(|i| {
+                        let (col, row) = (i % n, i / n);
+                        if let Some(next) = polar_sector(col, row, n, &self.width_fractions) {
+                            mapped = next;
+                        }
+                        children[0][mapped.1 * n + mapped.0]
+                    })
+                    .collect()
+            }
             Node::ColorGradient { colors } => (0..n * n)
                 .map(|i| {
                     let index = (Self::px(children, 0, i, 0) >> 4).clamp(0, 256) as usize;
@@ -1592,35 +1359,151 @@ impl Evaluator<'_> {
                 &self.height_fractions,
                 n,
             ),
-            Node::Unsupported(_) => return None,
+            Node::Brickwork(op) => op.draw(&self.width_fractions)?,
+            Node::BarkPattern(op) => op.draw(n)?,
+            Node::Shapes(shapes) => shapes::rasterize(shapes, n, op.mono),
+            Node::Mandelbrot {
+                zoom,
+                iterations,
+                offset_x,
+                offset_y,
+            } => {
+                if *zoom == 0 {
+                    return None;
+                }
+                (0..n * n)
+                    .map(|i| {
+                        let cx = *offset_x + (self.width_fractions[i % n] << 12) / zoom;
+                        let cy = *offset_y + (self.height_fractions[i / n] << 12) / zoom;
+                        let (mut x, mut y) = (cx, cy);
+                        let (mut xx, mut yy) = (mul(x, x), mul(y, y));
+                        let mut count = 0;
+                        while xx + yy < 16384 && count < *iterations {
+                            y = mul(x, y) * 2 + cy;
+                            x = xx + cx - yy;
+                            xx = mul(x, x);
+                            yy = mul(y, y);
+                            count += 1;
+                        }
+                        [if count >= *iterations - 1 {
+                            0
+                        } else {
+                            (count << 12) / iterations
+                        }; 3]
+                    })
+                    .collect()
+            }
+            Node::NormalMap { strength, biased } => (0..n * n)
+                .map(|i| {
+                    let (dx, dy, magnitude) = height_normal(&children[0], n, i, *strength);
+                    let normal = if magnitude == 0 {
+                        [0; 3]
+                    } else {
+                        [dx / magnitude, dy / magnitude, (ONE << 12) / magnitude]
+                    };
+                    if *biased {
+                        normal.map(|v| (v >> 1) + 2048)
+                    } else {
+                        normal
+                    }
+                })
+                .collect(),
+            Node::Emboss(strength) => (0..n * n)
+                .map(|i| {
+                    let (_, _, magnitude) = height_normal(&children[0], n, i, *strength);
+                    [ONE - if magnitude == 0 {
+                        0
+                    } else {
+                        (ONE << 12) / magnitude
+                    }; 3]
+                })
+                .collect(),
+            Node::WaveInterference(op) => op.draw(&self.width_fractions, &self.cosine)?,
+            Node::LineScatter(op) => op.draw(n, &self.sine, &self.cosine),
         };
+        if op.mono {
+            for pixel in &mut pixels {
+                *pixel = [pixel[0]; 3];
+            }
+        }
         Some(Arc::new(pixels))
     }
 }
 
-/// `Texture.generateRgbaBytes(size, size, transpose, provider, 0.7, sprites)`.
-fn render(cache: &DiskCache, id: u16, size: usize, stack: &mut Vec<u16>) -> Option<Vec<u8>> {
-    if !matches!(size, 64 | 128) || stack.len() >= 12 || stack.contains(&id) {
+fn height_normal(height: &[[i32; 3]], n: usize, i: usize, strength: i32) -> (i32, i32, i32) {
+    let (x, y) = (i % n, i / n);
+    let mask = n - 1;
+    let dx = (height[y * n + ((x + 1) & mask)][0] - height[y * n + ((x + mask) & mask)][0])
+        .wrapping_mul(strength);
+    let dy = (height[((y + 1) & mask) * n + x][0] - height[((y + mask) & mask) * n + x][0])
+        .wrapping_mul(strength);
+    let (nx, ny) = (dx >> 12, dy >> 12);
+    let square = mul(nx, nx) + mul(ny, ny) + ONE;
+    let magnitude = (f64::from(square as f32 / 4096.0).sqrt() * 4096.0) as i32;
+    (dx, dy, magnitude)
+}
+
+fn force_low_detail(metadata: Option<&[u8]>, id: u16) -> bool {
+    let Some(metadata) = metadata else {
+        return false;
+    };
+    let Some(header) = metadata.first_chunk::<2>() else {
+        return false;
+    };
+    let count = usize::from(u16::from_be_bytes(*header));
+    let id = usize::from(id);
+    let Some(present) = metadata.get(2..2 + count) else {
+        return false;
+    };
+    if present.get(id) != Some(&1) {
+        return false;
+    }
+    // Js5GlTextureProvider reads forceLowDetail after repeating and opaque.
+    let defined = present.iter().filter(|&&flag| flag == 1).count();
+    let ordinal = present[..id].iter().filter(|&&flag| flag == 1).count();
+    metadata.get(2 + count + 2 * defined + ordinal) == Some(&1)
+}
+
+#[derive(Clone, Copy)]
+enum PixelMode {
+    /// GL upload: brightness 0.7, with alpha and the source row read right to left.
+    Rgba,
+    /// `TextureProvider.getPixels`: linear brightness, no flip or alpha graph.
+    Reference,
+}
+
+fn render(
+    cache: &DiskCache,
+    id: u16,
+    size: usize,
+    low_detail: bool,
+    mode: PixelMode,
+    stack: &mut Vec<u16>,
+) -> Option<Vec<u8>> {
+    if stack.len() >= 32 || stack.contains(&id) {
         return None;
     }
-    let bytes = cache.read_data(9, id).ok()?;
-    let graph = Graph::decode(&bytes)?;
+    let graph = Graph::decode(&cache.read_data(9, id).ok()?)?;
     stack.push(id);
-    let rgba = render_graph(cache, &graph, size, stack);
+    let rgba = render_graph(Some(cache), &graph, size, low_detail, mode, stack);
     stack.pop();
     rgba
 }
 
 fn render_graph(
-    cache: &DiskCache,
+    cache: Option<&DiskCache>,
     graph: &Graph,
     size: usize,
+    low_detail: bool,
+    mode: PixelMode,
     stack: &mut Vec<u16>,
 ) -> Option<Vec<u8>> {
     let (sine, cosine) = sine_cosine();
     let fractions = fractions(size);
     let mut evaluator = Evaluator {
         cache,
+        loaded_reference: false,
+        low_detail,
         graph,
         size,
         width_fractions: fractions.clone(),
@@ -1632,27 +1515,30 @@ fn render_graph(
         stack,
     };
     let color = evaluator.image(graph.color)?;
-    let alpha = evaluator.image(graph.alpha)?;
-    let map = brightness_map();
+    let alpha = match mode {
+        PixelMode::Rgba => Some(evaluator.image(graph.alpha)?),
+        PixelMode::Reference => None,
+    };
+    // TextureOpTexture calls generateArgbPixels, which leaves the Java
+    // client's shared brightness table set to 1.0 for the parent graph.
+    let map = if alpha.is_some() && !evaluator.loaded_reference {
+        brightness_map()
+    } else {
+        std::array::from_fn(|i| i as u8)
+    };
     let mut out = vec![0u8; size * size * 4];
     for y in 0..size {
         for x in 0..size {
-            // `generateRgbaBytes` reads each source row right-to-left and
-            // writes the frame transposed when `mirrored` is set.
-            let i = y * size + (size - 1 - x);
+            let i = y * size + if alpha.is_some() { size - 1 - x } else { x };
             let dest = if graph.flags.transpose {
                 x * size + y
             } else {
                 y * size + x
             };
-            let chan = |v: i32| map[(v >> 4).clamp(0, 255) as usize];
-            let r = chan(color[i][0]);
-            let g = chan(color[i][1]);
-            let b = chan(color[i][2]);
-            let a = if r == 0 && g == 0 && b == 0 {
-                0
-            } else {
-                (alpha[i][0] >> 4).clamp(0, 255) as u8
+            let [r, g, b] = color[i].map(|v| map[(v >> 4).clamp(0, 255) as usize]);
+            let a = match &alpha {
+                Some(alpha) if r != 0 || g != 0 || b != 0 => (alpha[i][0] >> 4).clamp(0, 255) as u8,
+                _ => 0,
             };
             out[4 * dest..4 * dest + 4].copy_from_slice(&[r, g, b, a]);
         }
@@ -1662,10 +1548,20 @@ fn render_graph(
 
 /// RGBA pixels for cache texture `id`, at the original 64 or 128 px size.
 pub fn render_texture(cache: &DiskCache, id: u16, size: usize) -> Option<Vec<u8>> {
-    render(cache, id, size, &mut Vec::new())
+    if !matches!(size, 64 | 128) {
+        return None;
+    }
+    render(
+        cache,
+        id,
+        size,
+        size == 64,
+        PixelMode::Rgba,
+        &mut Vec::new(),
+    )
 }
 
-/// The GG texture header flags (wrap mode, mirroring, scroll) for `id`.
+/// The GL texture header flags (wrap mode, mirroring, scroll) for `id`.
 pub fn texture_flags(cache: &DiskCache, id: u16) -> Option<GlFlags> {
     let bytes = cache.read_data(9, id).ok()?;
     Some(Graph::decode(&bytes)?.flags)
@@ -1725,7 +1621,7 @@ impl JavaRandom {
         }
         // `RandomUtils.shuffle`
         let correction = (bound - 1) & (sample >> 31);
-        correction + (sample + (sample >> 31)) % bound
+        correction + (sample + ((sample as u32 >> 31) as i32)) % bound
     }
 }
 
@@ -1907,9 +1803,9 @@ impl Node {
         if count == 1 {
             let amplitude = i32::from(amplitudes[0]);
             let scale = i32::from(frequencies[0]) << 12;
-            let y_pos = scaled_y * scale >> 12;
-            let scaled_freq_x = freq_x * scale >> 12;
-            let scaled_freq_y = scale * freq_y >> 12;
+            let y_pos = mul(scaled_y, scale);
+            let scaled_freq_x = mul(freq_x, scale);
+            let scaled_freq_y = mul(scale, freq_y);
             let cell_y = y_pos >> 12;
             let perm_y = i32::from(perm[(cell_y & 0xFF) as usize]);
             let y_frac = y_pos & 0xFFF;
@@ -1922,7 +1818,7 @@ impl Node {
             for (col, slot) in output.iter_mut().take(width_fractions.len()).enumerate() {
                 let raw_x = freq_x * width_fractions[col];
                 let noise = sample(
-                    scale * raw_x >> 12,
+                    mul(scale, raw_x),
                     perm_y_next,
                     perm_y,
                     scaled_freq_x,
@@ -1941,9 +1837,9 @@ impl Node {
         let amplitude = i32::from(amplitudes[0]);
         if amplitude > 8 || amplitude < -8 {
             let scale = i32::from(frequencies[0]) << 12;
-            let scaled_freq_y = scale * freq_y >> 12;
-            let scaled_freq_x = freq_x * scale >> 12;
-            let y_pos = scaled_y * scale >> 12;
+            let scaled_freq_y = mul(scale, freq_y);
+            let scaled_freq_x = mul(freq_x, scale);
+            let y_pos = mul(scaled_y, scale);
             let cell_y = y_pos >> 12;
             let mut cell_y_next = cell_y + 1;
             let perm_y = i32::from(perm[(cell_y & 0xFF) as usize]);
@@ -1956,7 +1852,7 @@ impl Node {
             for (col, slot) in output.iter_mut().take(width_fractions.len()).enumerate() {
                 let raw_x = width_fractions[col] * freq_x;
                 let noise = sample(
-                    raw_x * scale >> 12,
+                    mul(raw_x, scale),
                     perm_y_next,
                     perm_y,
                     scaled_freq_x,
@@ -1972,14 +1868,14 @@ impl Node {
                 continue;
             }
             let scale = i32::from(frequencies[octave]) << 12;
-            let y_pos = scale * scaled_y >> 12;
+            let y_pos = mul(scale, scaled_y);
             let cell_y = y_pos >> 12;
             let perm_y = i32::from(perm[(cell_y & 0xFF) as usize]);
-            let scaled_freq_x = freq_x * scale >> 12;
+            let scaled_freq_x = mul(freq_x, scale);
             let mut cell_y_next = cell_y + 1;
             let y_frac = y_pos & 0xFFF;
             let smooth_y = lookup[y_frac as usize];
-            let scaled_freq_y = freq_y * scale >> 12;
+            let scaled_freq_y = mul(freq_y, scale);
             if cell_y_next >= scaled_freq_y {
                 cell_y_next = 0;
             }
@@ -1988,7 +1884,7 @@ impl Node {
             for col in 0..width_fractions.len().min(output.len()) {
                 let raw_x = width_fractions[col] * freq_x;
                 let noise = sample(
-                    scale * raw_x >> 12,
+                    mul(scale, raw_x),
                     perm_y_next,
                     perm_y,
                     scaled_freq_x,
@@ -2034,17 +1930,18 @@ fn hash_noise(x: i32, y: i32) -> i32 {
 }
 
 /// `TextureOpKaleidoscope.mapPolarSector`.
-fn polar_sector(col: usize, row: usize, n: usize, fractions: &[i32]) -> (usize, usize) {
+fn polar_sector(col: usize, row: usize, n: usize, fractions: &[i32]) -> Option<(usize, usize)> {
     const FRAC_PI_4: f64 = std::f64::consts::FRAC_PI_4;
     const FRAC_PI_2: f64 = std::f64::consts::FRAC_PI_2;
     const PI: f64 = std::f64::consts::PI;
     const THREE_FRAC_PI_4: f64 = 3.0 * FRAC_PI_4;
-    let angle = f64::from(fractions[col] - 2048).atan2(f64::from(fractions[row] - 2048));
+    let angle =
+        f64::from(f64::from(fractions[col] - 2048).atan2(f64::from(fractions[row] - 2048)) as f32);
     let (c, r, n) = (col as i32, row as i32, n as i32);
     let (mx, my) = if (-PI..=-THREE_FRAC_PI_4).contains(&angle) {
-        (r, c)
-    } else if (-THREE_FRAC_PI_4..=-FRAC_PI_2).contains(&angle) {
         (c, r)
+    } else if (-THREE_FRAC_PI_4..=-FRAC_PI_2).contains(&angle) {
+        (r, c)
     } else if (-FRAC_PI_2..=-FRAC_PI_4).contains(&angle) {
         (n - r, c)
     } else if (-FRAC_PI_4..=0.0).contains(&angle) {
@@ -2058,9 +1955,9 @@ fn polar_sector(col: usize, row: usize, n: usize, fractions: &[i32]) -> (usize, 
     } else if (THREE_FRAC_PI_4..=PI).contains(&angle) {
         (n - c, r)
     } else {
-        (c, r)
+        return None;
     };
-    ((mx & (n - 1)) as usize, (my & (n - 1)) as usize)
+    Some(((mx & (n - 1)) as usize, (my & (n - 1)) as usize))
 }
 
 impl Node {
@@ -2088,11 +1985,57 @@ impl Node {
 const COLOR_GRADIENT_PRESETS: [&[[i32; 4]]; 7] = [
     &[],
     &[[0, 0, 0, 0], [4096, 4096, 4096, 4096]],
-    &[[0, 2650, 2602, 2361], [2867, 2313, 1799, 1558], [3072, 2618, 1734, 1413], [3276, 2296, 1220, 947], [3481, 2072, 963, 722], [3686, 2730, 2152, 1766], [3891, 2232, 1060, 915], [4096, 1686, 1413, 1140]],
-    &[[0, 0, 0, 4096], [663, 0, 4096, 4096], [1363, 0, 4096, 0], [2048, 4096, 4096, 0], [2727, 4096, 0, 0], [3411, 4096, 0, 4096], [4096, 0, 0, 4096]],
-    &[[0, 0, 0, 0], [1843, 0, 0, 1493], [2457, 0, 0, 2939], [2781, 0, 1124, 3565], [3481, 546, 3084, 4031], [4096, 4096, 4096, 4096]],
-    &[[0, 80, 192, 321], [155, 321, 449, 562], [389, 578, 690, 803], [671, 947, 995, 1140], [897, 1285, 1397, 1509], [1175, 1525, 1429, 1413], [1368, 1734, 1461, 1333], [1507, 1413, 1525, 1702], [1736, 1108, 1590, 2056], [2088, 1766, 2056, 2666], [2355, 2409, 2586, 3276], [2691, 3116, 3148, 3228], [3031, 3806, 3710, 3196], [3522, 3437, 3421, 3019], [3727, 3116, 3148, 3228], [4096, 2377, 2505, 2746]],
-    &[[2048, 0, 4096, 0], [2867, 4096, 4096, 0], [3276, 4096, 4096, 0], [4096, 4096, 0, 0]],
+    &[
+        [0, 2650, 2602, 2361],
+        [2867, 2313, 1799, 1558],
+        [3072, 2618, 1734, 1413],
+        [3276, 2296, 1220, 947],
+        [3481, 2072, 963, 722],
+        [3686, 2730, 2152, 1766],
+        [3891, 2232, 1060, 915],
+        [4096, 1686, 1413, 1140],
+    ],
+    &[
+        [0, 0, 0, 4096],
+        [663, 0, 4096, 4096],
+        [1363, 0, 4096, 0],
+        [2048, 4096, 4096, 0],
+        [2727, 4096, 0, 0],
+        [3411, 4096, 0, 4096],
+        [4096, 0, 0, 4096],
+    ],
+    &[
+        [0, 0, 0, 0],
+        [1843, 0, 0, 1493],
+        [2457, 0, 0, 2939],
+        [2781, 0, 1124, 3565],
+        [3481, 546, 3084, 4031],
+        [4096, 4096, 4096, 4096],
+    ],
+    &[
+        [0, 80, 192, 321],
+        [155, 321, 449, 562],
+        [389, 578, 690, 803],
+        [671, 947, 995, 1140],
+        [897, 1285, 1397, 1509],
+        [1175, 1525, 1429, 1413],
+        [1368, 1734, 1461, 1333],
+        [1507, 1413, 1525, 1702],
+        [1736, 1108, 1590, 2056],
+        [2088, 1766, 2056, 2666],
+        [2355, 2409, 2586, 3276],
+        [2691, 3116, 3148, 3228],
+        [3031, 3806, 3710, 3196],
+        [3522, 3437, 3421, 3019],
+        [3727, 3116, 3148, 3228],
+        [4096, 2377, 2505, 2746],
+    ],
+    &[
+        [2048, 0, 4096, 0],
+        [2867, 4096, 4096, 0],
+        [3276, 4096, 4096, 0],
+        [4096, 4096, 0, 0],
+    ],
 ];
 
 /// `TextureOpColorGradient.interpolate`, pre-scaled to 0..4096.
@@ -2237,3 +2180,6 @@ fn voronoi_row(
     }
     out
 }
+
+#[cfg(test)]
+mod tests;

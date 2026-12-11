@@ -118,7 +118,7 @@ jobs:
           curl -fLsS --retry 3 -o rust/game/data/soundfont.sf2 "$base/GeneralUser-GS.sf2"
           curl -fLsS --retry 3 -o rust/game/data/soundfont-LICENSE.txt "$base/documentation/LICENSE.txt"
 
-      - name: Verify onboarding, animation, and music with the shipped cache (Linux)
+      - name: Verify onboarding, animation, textures, and music with the shipped cache (Linux)
         if: runner.os == 'Linux'
         shell: bash
         working-directory: rust
@@ -130,7 +130,7 @@ jobs:
             echo '::warning::530 cache unavailable; skipping asset-backed checks'
             exit 0
           fi
-          cargo test --locked --release --no-fail-fast -p rs2009-client -p rs2009-server --lib real_cache_native_ -- --ignored
+          cargo test --locked --release --no-fail-fast -p rs2009-client -p rs2009-server -p rs2009-protocol --lib real_cache_native_ -- --ignored
           cargo test --locked --release -p rs2009-client --lib renders_a_real_track_offline -- --ignored
 
       - name: Start standalone server and check world list (Linux)

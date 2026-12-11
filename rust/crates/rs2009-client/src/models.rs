@@ -798,7 +798,8 @@ mod real_texture_tests {
                     .map(|(x, y)| sprite.pixels[y * sw + x])
                     .unwrap_or(0);
                 let [_, r, g, b] = original.palette[usize::from(src)].to_be_bytes();
-                assert_eq!(&brick[(y * 64 + x) * 4..][..3], &[r, g, b]);
+                let rgb = [r, g, b].map(|v| ((f64::from(v) / 255.0).powf(0.7) * 255.0) as u8);
+                assert_eq!(&brick[(y * 64 + x) * 4..][..3], &rgb);
                 colors.insert([r, g, b]);
             }
         }

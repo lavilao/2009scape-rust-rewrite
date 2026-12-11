@@ -299,7 +299,7 @@ pub enum GpuFrameError {
 /// A live wgpu renderer bound to a window. `None` from [`GpuRenderer::new`]
 /// means "no adapter / no surface" and the caller must use software.
 /// World atlas: one slot per cache texture id, populated on first use.
-/// The original low-detail texture size is 64x64; unsupported graphs stay
+/// The original low-detail texture size is 64x64; unavailable textures stay
 /// empty so the shader uses the material's average HSL color.
 const TILE_PIXELS: u32 = 64;
 const ATLAS_COLS: u32 = 16;
