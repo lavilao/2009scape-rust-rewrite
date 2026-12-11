@@ -298,7 +298,7 @@ fn sine_cosine() -> ([i32; 256], [i32; 256]) {
     let mut sine = [0; 256];
     let mut cosine = [0; 256];
     for i in 0..256 {
-        let radians = i as f64 / 255.0 * 6.283_185_307_179_586;
+        let radians = i as f64 / 255.0 * std::f64::consts::TAU;
         sine[i] = (radians.sin() * 4096.0) as i32;
         cosine[i] = (radians.cos() * 4096.0) as i32;
     }
@@ -1017,7 +1017,7 @@ impl Evaluator<'_> {
                         let half_col = col_fraction - 2048 >> 1;
                         let dist = (half_col * half_col + half_row * half_row) >> 12;
                         let scaled = ((dist as f64 / 4096.0).sqrt() * 4096.0) as i32;
-                        ((scaled * *frequency) as f64 * 3.141_592_653_589_793) as i32
+                        ((scaled * *frequency) as f64 * std::f64::consts::PI) as i32
                     };
                     value &= 0xFFF;
                     if *waveform == 0 {
