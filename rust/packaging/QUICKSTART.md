@@ -4,7 +4,8 @@
 
 | File | What it is / Qué es |
 | --- | --- |
-| `rs2009-launcher` (`.exe` on Windows) | Game server + launcher (Rust). The only program you need to start. |
+| `rs2009-launcher` (`.exe` on Windows) | Optional all-in-one launcher for singleplayer. |
+| `rs2009-server` (`.exe` on Windows) | Standalone Rust world server; it does not open a client window. |
 | `rs2009-client` (`.exe` on Windows) | The native graphical client (Rust + software renderer, no Java). |
 | `run-windows.cmd` / `run-linux.sh` / `run-macos.sh` | One-click launcher script for your OS. |
 | `game/` | Runtime data: `config.json`, `worldprops/`, item definitions, XTEA keys, the 530 `data/cache/` (when included), and the SQLite database in `game/data/global.db` (created on first run). |
@@ -25,7 +26,7 @@ renders in software. / **Ninguno**: sin Java y sin drivers de GPU.
 ```bash
 unzip 2009scape-rust-*.zip -d 2009scape-rust
 cd 2009scape-rust
-chmod +x run-*.sh rs2009-launcher rs2009-client
+chmod +x run-*.sh rs2009-launcher rs2009-server rs2009-client
 ./run-linux.sh        # or ./run-macos.sh on macOS
 ```
 
@@ -34,6 +35,19 @@ list) and **43593** (JS5), then opens the native client window. Stop with
 `Ctrl+C` (or close the window).
 El launcher arranca el servidor en los puertos **43594 / 5555 / 43593** y
 abre la ventana del cliente nativo. Para con `Ctrl+C`.
+
+## Start each program separately / Ejecutar por separado
+
+Run these in two terminals from the package directory:
+
+```bash
+./rs2009-server --game-dir game
+./rs2009-client --host 127.0.0.1 --port 43594 --cache-dir game/data/cache
+```
+
+Stop the server with Ctrl+C. It listens on loopback and saves to the same
+`game/data/global.db` as the launcher. The two Rust programs can run separately;
+Java/Rust client-server mixing still requires the original RT4 wire protocol.
 
 ## Log in / Entrar al juego
 

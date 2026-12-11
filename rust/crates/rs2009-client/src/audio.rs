@@ -37,6 +37,14 @@ pub const INDEX_MUSIC: u8 = 6;
 /// The cache index of jingles (interludes).
 pub const INDEX_JINGLES: u8 = 11;
 
+fn title_track(cache: &DiskCache) -> u16 {
+    cache
+        .find_archive(INDEX_MUSIC, "scape main")
+        .ok()
+        .flatten()
+        .unwrap_or(track::SCAPE_MAIN)
+}
+
 /// Commands for the audio thread (the pump owns the cache and decodes).
 enum Command {
     /// Play the area track (looping; cached by id).
@@ -86,7 +94,7 @@ impl Shared {
 /// Music track ids (cache index 6) used as defaults — the 2009-era ids.
 pub mod track {
     /// The title-screen theme (login music).
-    pub const SCAPE_MAIN: u16 = 0;
+    pub const SCAPE_MAIN: u16 = crate::music_tracks::SCAPE_MAIN;
 }
 
 /// The client's music player. No-ops when audio is unavailable.
@@ -98,7 +106,8 @@ pub struct MusicEngine {
     area: Mutex<u16>,
     /// Whether the manual (jukebox) override is active.
     manual: Mutex<bool>,
-    _keep: Option<Arc<Shared>>,
+    stream: Option<cpal::Stream>,
+    title: u16,
 }
 
 impl MusicEngine {
@@ -106,9 +115,10 @@ impl MusicEngine {
     /// spawns the audio thread. Soft-disables itself (no-op commands)
     /// when any piece is missing.
     pub fn start(cache_dir: Option<&Path>, mute: bool) -> Self {
-        if mute {
+        let Some(cache) = cache_dir.and_then(|dir| DiskCache::open(dir).ok()) else {
+            tracing::info!("music: no cache found");
             return Self::disabled();
-        }
+        };
         let soundfont = find_soundfont(cache_dir);
         let Some(sf2) = soundfont.as_ref() else {
             tracing::info!("music: no soundfont found (run fetch-cache) — music disabled");
@@ -122,67 +132,46 @@ impl MusicEngine {
             return Self::disabled();
         };
         let font = Arc::new(font);
-        let cache = cache_dir.and_then(|dir| DiskCache::open(dir).ok());
+        let title = title_track(&cache);
+        let cache = Some(cache);
         let (sender, receiver) = mpsc::channel::<Command>();
-        let host = cpal::default_host();
-        let device = host.default_output_device();
-        let Some(device) = device else {
-            tracing::info!("music: no audio device — music disabled");
-            return Self {
-                sender: Some(sender),
-                soundfont: soundfont.clone(),
-                area: Mutex::new(0),
-                manual: Mutex::new(false),
-                _keep: None,
-            };
-        };
-        let config = device
-            .default_output_config()
-            .expect("default output config");
-        let sample_rate = config.sample_rate() as i32;
-        let settings = SynthesizerSettings::new(sample_rate);
-        let Ok(synth) = Synthesizer::new(&font, &settings) else {
+        let Some(device) = cpal::default_host().default_output_device() else {
+            tracing::warn!("music: no audio output device");
             return Self::disabled();
         };
-        let _ = synth; // per-command synthesizers are created fresh
+        let config = match device.default_output_config() {
+            Ok(config) => config,
+            Err(err) => {
+                tracing::warn!(%err, "music: no supported output configuration");
+                return Self::disabled();
+            }
+        };
+        let settings = SynthesizerSettings::new(config.sample_rate() as i32);
         let shared = Arc::new(Shared {
             sequencer: Mutex::new(None),
-            gain: AtomicU32::new(70),
+            gain: AtomicU32::new(if mute { 0 } else { 70 }),
         });
-        let stream_shared = Arc::clone(&shared);
-        let channels = config.channels() as usize;
-        let stream = device
-            .build_output_stream(
-                config.into(),
-                move |data: &mut [f32], _| match channels {
-                    2 => {
-                        let n = data.len() / 2;
-                        let mut left = vec![0f32; n];
-                        let mut right = vec![0f32; n];
-                        stream_shared.render(&mut left, &mut right);
-                        let mut it = left.iter().zip(right.iter());
-                        for dst in data.iter_mut() {
-                            let (l, r) = it.next().unwrap_or((&0.0, &0.0));
-                            *dst = (l + r) * 0.5;
-                        }
-                    }
-                    1 => {
-                        let mut left = vec![0f32; data.len()];
-                        let mut right = vec![0f32; data.len()];
-                        stream_shared.render(&mut left, &mut right);
-                        for (dst, (l, r)) in data.iter_mut().zip(left.iter().zip(right.iter())) {
-                            *dst = (*l + *r) * 0.5;
-                        }
-                    }
-                    _ => data.fill(0.0),
-                },
-                |err| tracing::warn!(%err, "audio stream error"),
-                None,
-            )
-            .expect("build audio stream");
-        stream.play().expect("start audio stream");
-        // keep the stream alive for the process lifetime
-        std::mem::forget(stream);
+        use cpal::SampleFormat::*;
+        let stream = match config.sample_format() {
+            F32 => output_stream::<f32>(&device, config.config(), &shared),
+            F64 => output_stream::<f64>(&device, config.config(), &shared),
+            I16 => output_stream::<i16>(&device, config.config(), &shared),
+            U16 => output_stream::<u16>(&device, config.config(), &shared),
+            I32 => output_stream::<i32>(&device, config.config(), &shared),
+            U32 => output_stream::<u32>(&device, config.config(), &shared),
+            other => Err(format!("unsupported sample format {other:?}")),
+        };
+        let stream = match stream.and_then(|stream| {
+            stream.play().map_err(|err| err.to_string())?;
+            Ok(stream)
+        }) {
+            Ok(stream) => stream,
+            Err(err) => {
+                tracing::warn!(%err, "music: could not start audio");
+                return Self::disabled();
+            }
+        };
+        tracing::info!(soundfont = %sf2.display(), "music: audio output active");
 
         // command pump: decodes tracks, drives the sequencer; after a
         // jingle ends, the area music resumes automatically
@@ -197,7 +186,9 @@ impl MusicEngine {
                              settings: &SynthesizerSettings,
                              midi: &Arc<MidiFile>,
                              play_loop: bool| {
-                    let synth = Synthesizer::new(font, settings).expect("synth");
+                    let Ok(synth) = Synthesizer::new(font, settings) else {
+                        return;
+                    };
                     let seq = MidiFileSequencer::new(synth);
                     let mut guard = shared.sequencer.lock().unwrap();
                     *guard = Some(seq);
@@ -271,7 +262,8 @@ impl MusicEngine {
             soundfont,
             area: Mutex::new(0),
             manual: Mutex::new(false),
-            _keep: Some(Arc::clone(&shared)),
+            stream: Some(stream),
+            title,
         }
     }
 
@@ -281,13 +273,14 @@ impl MusicEngine {
             soundfont: None,
             area: Mutex::new(0),
             manual: Mutex::new(false),
-            _keep: None,
+            stream: None,
+            title: track::SCAPE_MAIN,
         }
     }
 
     /// Whether playback is active (device + soundfont present).
     pub fn active(&self) -> bool {
-        self._keep.is_some()
+        self.stream.is_some()
     }
 
     /// The id of the current area track (0 before the first area set).
@@ -317,6 +310,11 @@ impl MusicEngine {
 
     /// Jukebox: a manual selection that loops until the next area change.
     pub fn play_jukebox(&self, file: u16) -> bool {
+        let file = if file == track::SCAPE_MAIN {
+            self.title
+        } else {
+            file
+        };
         *self.manual.lock().unwrap() = true;
         *self.area.lock().unwrap() = file;
         match &self.sender {
@@ -351,6 +349,50 @@ impl MusicEngine {
     }
 }
 
+fn output_stream<T>(
+    device: &cpal::Device,
+    config: cpal::StreamConfig,
+    shared: &Arc<Shared>,
+) -> Result<cpal::Stream, String>
+where
+    T: cpal::SizedSample + cpal::FromSample<f32>,
+{
+    let shared = Arc::clone(shared);
+    let channels = usize::from(config.channels);
+    let (mut left, mut right) = (Vec::new(), Vec::new());
+    device
+        .build_output_stream(
+            config,
+            move |data: &mut [T], _| {
+                let frames = data.len() / channels;
+                left.resize(frames, 0.0);
+                right.resize(frames, 0.0);
+                shared.render(&mut left, &mut right);
+                interleave(data, channels, &left, &right);
+            },
+            |err| tracing::warn!(%err, "audio stream error"),
+            None,
+        )
+        .map_err(|err| err.to_string())
+}
+
+fn interleave<T: cpal::SizedSample + cpal::FromSample<f32>>(
+    data: &mut [T],
+    channels: usize,
+    left: &[f32],
+    right: &[f32],
+) {
+    data.fill(T::from_sample(0.0));
+    for ((frame, &l), &r) in data.chunks_exact_mut(channels).zip(left).zip(right) {
+        if channels == 1 {
+            frame[0] = T::from_sample(((l + r) * 0.5).clamp(-1.0, 1.0));
+        } else {
+            frame[0] = T::from_sample(l.clamp(-1.0, 1.0));
+            frame[1] = T::from_sample(r.clamp(-1.0, 1.0));
+        }
+    }
+}
+
 /// Parses decoded packed-track bytes into a `rustysynth` MIDI file.
 pub fn midi_bytes_to_midi_file(bytes: &[u8]) -> Option<MidiFile> {
     MidiFile::new(&mut Cursor::new(bytes.to_vec())).ok()
@@ -365,14 +407,24 @@ fn find_soundfont(cache_dir: Option<&Path>) -> Option<PathBuf> {
             return Some(path);
         }
     }
-    let cache_dir = cache_dir?;
-    // the launcher downloads to <game>/data/soundfont.sf2 while the cache
-    // lives at <game>/<cache_path>/ — cover both relative positions
-    let candidates = [
-        cache_dir.join("soundfont.sf2"),
-        cache_dir.join("..").join("soundfont.sf2"),
-    ];
-    candidates.into_iter().find(|p| p.is_file())
+    let local = cache_dir.and_then(|dir| {
+        [
+            dir.join("soundfont.sf2"),
+            dir.join("..").join("soundfont.sf2"),
+        ]
+        .into_iter()
+        .find(|p| p.is_file())
+    });
+    local.or_else(|| {
+        [
+            "/usr/share/sounds/sf2/default-GM.sf2",
+            "/usr/share/sounds/sf2/FluidR3_GM.sf2",
+            "/usr/share/soundfonts/default.sf2",
+        ]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|p| p.is_file())
+    })
 }
 
 /// Renders one cache music file offline to mono f32 PCM (test path; no
@@ -416,6 +468,16 @@ pub fn render_pcm(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn interleaving_fills_every_stereo_frame() {
+        let mut stereo = [99.0f32; 6];
+        super::interleave(&mut stereo, 2, &[0.1, 0.3, 0.5], &[0.2, 0.4, 0.6]);
+        assert_eq!(stereo, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+        let mut mono = [0i16; 2];
+        super::interleave(&mut mono, 1, &[0.25, -0.25], &[0.25, -0.25]);
+        assert!(mono[0] > 0 && mono[1] < 0);
+    }
+
     use super::*;
 
     #[test]
@@ -438,7 +500,7 @@ mod tests {
         let pcm = render_pcm(
             std::path::Path::new(&cache),
             std::path::Path::new(&sf2),
-            track::SCAPE_MAIN,
+            title_track(&DiskCache::open(&cache).unwrap()),
             3.0,
         )
         .expect("render");

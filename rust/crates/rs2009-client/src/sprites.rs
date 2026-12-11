@@ -58,10 +58,14 @@ impl SpriteCache {
                 None => None,
             };
         }
-        let group = self
-            .cache
-            .as_ref()
-            .and_then(|c| c.ref_table(8).ok().and_then(|t| t.find_name(name)));
+        let group = name
+            .strip_prefix("graphic_")
+            .and_then(|id| id.parse::<u16>().ok())
+            .or_else(|| {
+                self.cache
+                    .as_ref()
+                    .and_then(|c| c.ref_table(8).ok().and_then(|t| t.find_name(name)))
+            });
         self.named.insert(name, group);
         match group {
             Some(group) => self.pack(group),
@@ -121,6 +125,72 @@ impl SpriteCache {
         };
         Self::draw(screen, &pack, child, x, y);
         true
+    }
+
+    pub fn draw_named(
+        &mut self,
+        screen: &mut Screen,
+        name: &'static str,
+        child: usize,
+        x: i32,
+        y: i32,
+    ) -> bool {
+        let Some(pack) = self.pack_named(name) else {
+            return false;
+        };
+        Self::draw(screen, &pack, child, x, y).0 != 0
+    }
+
+    /// A tiled widget backing, clipped to the requested destination rectangle.
+    pub fn tile_named(
+        &mut self,
+        screen: &mut Screen,
+        name: &'static str,
+        child: usize,
+        rect: [i32; 4],
+    ) {
+        if let Some(pack) = self.pack_named(name) {
+            self.blit_region(screen, &pack, child, rect, true);
+        }
+    }
+
+    pub fn blit_region(
+        &self,
+        screen: &mut Screen,
+        pack: &SpritePack,
+        child: usize,
+        [x, y, w, h]: [i32; 4],
+        tiled: bool,
+    ) {
+        let Some(sprite) = pack.children.get(child) else {
+            return;
+        };
+        let sw = sprite.width as i32;
+        let sh = sprite.height as i32;
+        if sw == 0 || sh == 0 || w <= 0 || h <= 0 {
+            return;
+        }
+        for dy in y.max(0)..(y + h).min(screen.height as i32) {
+            let sy = if tiled {
+                (dy - y) % sh
+            } else {
+                (dy - y) * sh / h
+            };
+            let dst = dy as usize * screen.width;
+            for dx in x.max(0)..(x + w).min(screen.width as i32) {
+                let sx = if tiled {
+                    (dx - x) % sw
+                } else {
+                    (dx - x) * sw / w
+                };
+                let index = sprite.pixels[(sy * sw + sx) as usize] as usize;
+                if index != 0 {
+                    if let Some(color) = pack.palette.get(index) {
+                        screen.buf[dst + dx as usize] = 0xFF000000 | color;
+                    }
+                }
+            }
+        }
     }
 
     /// The child of a pack, if loaded.
@@ -242,3 +312,22 @@ mod cache_tests {
         );
     }
 }
+
+/// The full-screen/re-sizable frame's tab order (746:41–54, 56–69).
+/// Label, server button id, and child in the `side_icons` pack.
+pub const HUD_TABS: [(&str, u8, usize); 14] = [
+    ("Follower", 48, 15),
+    ("Combat", 41, 0),
+    ("Skills", 42, 1),
+    ("Quests", 43, 2),
+    ("Inventory", 44, 3),
+    ("Equipment", 45, 4),
+    ("Prayer", 46, 5),
+    ("Magic", 47, 6),
+    ("Friends", 49, 7),
+    ("Ignore", 50, 8),
+    ("Clan", 51, 14),
+    ("Settings", 52, 10),
+    ("Emotes", 53, 11),
+    ("Music", 54, 12),
+];

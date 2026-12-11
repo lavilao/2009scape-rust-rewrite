@@ -46,6 +46,33 @@ still runs on the procedural world; get the real map with:
 - Promote later accounts: `rs2009-launcher grant-admin <name>` (after they
   have logged in once).
 
+With the 530 cache installed, a **new** character opens the character designer
+on Tutorial Island. Choose your mouse, gender, head and body, then follow the
+instructors. Skills begin at level 1 except Hitpoints (level 10, as in the
+original). Existing characters keep their saved levels, items and positions.
+The original Skippy is the shortcut to the final instructor. The native tutorial
+uses the original map, stage numbers and objectives, but adapts dialogues and
+interface actions to the Rust client rather than running the original CS2 VM.
+
+### Run the client and server separately
+
+The launcher is optional. From the extracted release directory, use separate
+terminals (on Windows, add `.exe`):
+
+```bash
+./rs2009-server --game-dir game
+./rs2009-client --host 127.0.0.1 --port 43594 --cache-dir game/data/cache
+```
+
+The server binds to loopback. `--game-port`, `--world-list-port`, and
+`--js5-port` override the values from `game/config.json`; pass the matching
+`--port` to the client. Stop the server with Ctrl+C. Don't start it and the
+all-in-one launcher against the same ports and save directory.
+
+**Java interoperability is not yet implemented.** Process separation lets us
+start each side independently; it doesn't replace the Rust-native wire
+protocol with RT4. See [the compatibility notes](docs/rt4-compatibility.md).
+
 ### Controls / Controles
 
 | Input | Action |
@@ -93,10 +120,10 @@ headless machines use).
 | Real models + animations | NPCs and the player are real composite models with recolours, animated with real cache sequences (skeletons + framemaps, upstream label transforms): idle/walk per NPC type, player attack animation and facing | [#42](https://github.com/lavilao/2009scape-rust-rewrite/issues/42) |
 | Real 530 interfaces everywhere | The widget engine decodes the real IF definitions from cache index 3 — 834 groups / 31,622 components parse (IF1 + the 2008-HD IF3 format) — **and the real sprites from index 8** (the 435-series tail-first pack layout; all 1,709 packs decode). The quest journal draws through interface 275; **the bank renders behind the real interface 762 frame** ("Bank of RuneScape" header and stone interior sprites) and **the shop behind interface 60**; **the login screen shows the real 956x503 title artwork and the logo**; **the bottom tab strip shows the 14 real interface-548 sideicons** (combat, skills, quest, inventory, equipment, prayer, magic, friends, ignore, clan, settings, emotes, music, run — the inventory/quest/music tabs toggle their panels); **right-click opens the Java-style context menu** ("Choose Option" header, Attack/Talk-to/Take/Walk here/Cancel with yellow targets). Custom panels remain as the no-cache fallback | [#56](https://github.com/lavilao/2009scape-rust-rewrite/issues/56), [#57](https://github.com/lavilao/2009scape-rust-rewrite/issues/57) |
 | Native client | winit window, wgpu GPU renderer with software fallback, login screen, world render from cache with procedural fallback, HUD (chat, position, energy, FPS), NPC/ground-item/object overlays + labels, inventory panel | [#24](https://github.com/lavilao/2009scape-rust-rewrite/issues/24)–[#28](https://github.com/lavilao/2009scape-rust-rewrite/issues/28) |
-| Launcher | `run / init-db / reset-db / grant-admin / validate-config / sync-cache / fetch-cache`; boots the native client (Java client stays opt-in via `client.jar`) | [#35](https://github.com/lavilao/2009scape-rust-rewrite/issues/35) |
+| Launcher | `run / init-db / reset-db / grant-admin / validate-config / sync-cache / fetch-cache`; boots the native client (the legacy `client.jar` launch option does not imply wire compatibility) | [#35](https://github.com/lavilao/2009scape-rust-rewrite/issues/35) |
 | Database | SQLite port of the MariaDB `global.sql`: bcrypt accounts, saves, 24-skill highscores, GE offers, world rows — no mysqld | [#3](https://github.com/lavilao/2009scape-rust-rewrite/issues/3) |
 | Grand Exchange | Order book (price-time priority, autostock for singleplayer) | [#4](https://github.com/lavilao/2009scape-rust-rewrite/issues/4) |
-| Music | The real 530 soundtrack plays: the packed-MIDI tracks of cache index 6 (668/668 decode — RuneLite TrackLoader format ported to Rust) synthesized through GeneralUser GS (SoundFont) and streamed via cpal; the login screen plays *Scape Main*, `--mute` disables it; `fetch-cache` downloads the soundfont (~31 MB) | [#54](https://github.com/lavilao/2009scape-rust-rewrite/issues/54) |
+| Music | A GeneralUser GS SoundFont is included in the release packages, and the real 530 soundtrack plays: the packed-MIDI tracks of cache index 6 (668/668 decode — RuneLite TrackLoader format ported to Rust) synthesized through GeneralUser GS (SoundFont) and streamed via cpal; the login screen plays *Scape Main*, `--mute` disables it; `fetch-cache` downloads the soundfont (~31 MB) | [#54](https://github.com/lavilao/2009scape-rust-rewrite/issues/54) |
 | Area music + jukebox | Music follows the region (Lumbridge = *Newbie Melody*, the swamp = *Troubled*, the wizards' tower = *The Tower*, east of the river = *Al Kharid*) and swaps as you walk; **J** opens the jukebox (25 named tracks), **M** mutes; the level-up jingle plays from cache index 11 and the area theme resumes after | [#55](https://github.com/lavilao/2009scape-rust-rewrite/issues/55) |
 
 ## What is still ahead
@@ -150,7 +177,7 @@ The e2e test doubles as the feature demo (`rust/crates/rs2009-client/tests/integ
 rust/
 ├── crates/
 │   ├── rs2009-config/    # config.json + worldprops (JSON & INI) parsing
-│   ├── rs2009-protocol/  # RS2 530-family wire protocol: buffers (BE/LE/ME,
+│   ├── rs2009-protocol/  # 530-era data + Rust-native wire protocol: buffers (BE/LE/ME,
 │   │                     #   smart types, bit access), ISAAC (+50 rule),
 │   │                     #   JS5, login blocks, world list, game packets,
 │   │                     #   cache reader (XTEA, terrain, locs, models,

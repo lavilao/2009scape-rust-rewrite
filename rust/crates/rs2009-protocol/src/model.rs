@@ -1283,7 +1283,7 @@ pub struct Framemap {
     pub maps: Vec<Vec<u8>>,
 }
 
-/// Decodes a framemap (index 1 payload).
+/// Decodes the RT4 AnimBase payload (index 1).
 pub fn decode_framemap(data: &[u8]) -> Result<Framemap, CacheError> {
     let mut d = Cursor::new(data, 0);
     let len = d.u8()? as usize;
@@ -1293,6 +1293,15 @@ pub fn decode_framemap(data: &[u8]) -> Result<Framemap, CacheError> {
     };
     for _ in 0..len {
         map.types.push(d.u8()? as u8);
+    }
+    // RT4 stores a shadow flag (u8) and a parts mask (u16) per label,
+    // before the lengths of the bone lists. Skipping these is essential;
+    // interpreting the flags as lengths gives almost all empty groups.
+    for _ in 0..len {
+        d.u8()?;
+    }
+    for _ in 0..len {
+        d.u16()?;
     }
     let mut counts = Vec::with_capacity(len);
     for _ in 0..len {
@@ -1325,39 +1334,40 @@ pub struct FrameDef {
 /// u8][label flags...][transforms...]` — for `map` (upstream
 /// `FrameDefinitionLoader`).
 pub fn decode_frame(data: &[u8], map: &Framemap) -> Result<FrameDef, CacheError> {
-    if data.len() < 4 {
+    let Some(&length) = data.get(2) else {
         return Err(CacheError::CorruptModel("frame too short".into()));
+    };
+    let length = usize::from(length);
+    if length > map.types.len() || length > data.len() - 3 {
+        return Err(CacheError::CorruptModel(
+            "invalid animation label count".into(),
+        ));
     }
-    let length = data[2] as usize;
     let mut flags = Cursor::new(data, 3);
     let mut d = Cursor::new(data, 3 + length);
     let mut frame = FrameDef::default();
-    let mut last_index = -1i64;
+    let mut origin = None;
+    let mut used_origin = None;
     for i in 0..length {
+        let kind = map.types[i];
+        if kind == 0 {
+            origin = Some(i);
+        }
         let flag = flags.u8()? as u32;
         if flag == 0 {
             continue;
         }
-        // a label with a type implies the nearest preceding type-0 label
-        // (its pivot) moves with it
-        if map.types.get(i).copied().unwrap_or(0) != 0 {
-            let mut j = i as i64 - 1;
-            while j > last_index {
-                if map.types.get(j as usize).copied().unwrap_or(0) == 0 {
-                    frame.index_frame_ids.push(j as usize);
-                    frame.tx.push(0);
-                    frame.ty.push(0);
-                    frame.tz.push(0);
-                    break;
-                }
-                j -= 1;
-            }
+        if kind == 0 {
+            used_origin = origin;
         }
-        let default = if map.types.get(i).copied().unwrap_or(0) == 3 {
-            128
-        } else {
-            0
-        };
+        if matches!(kind, 1..=3) && origin > used_origin {
+            frame.index_frame_ids.push(origin.unwrap());
+            frame.tx.push(0);
+            frame.ty.push(0);
+            frame.tz.push(0);
+            used_origin = origin;
+        }
+        let default = if kind == 3 { 128 } else { 0 };
         let tx = if flag & 1 != 0 { d.smart()? } else { default };
         let ty = if flag & 2 != 0 { d.smart()? } else { default };
         let tz = if flag & 4 != 0 { d.smart()? } else { default };
@@ -1365,7 +1375,6 @@ pub fn decode_frame(data: &[u8], map: &Framemap) -> Result<FrameDef, CacheError>
         frame.tx.push(tx);
         frame.ty.push(ty);
         frame.tz.push(tz);
-        last_index = i as i64;
     }
     if d.pos != data.len() {
         return Err(CacheError::CorruptModel(format!(
@@ -1380,11 +1389,15 @@ pub fn decode_frame(data: &[u8], map: &Framemap) -> Result<FrameDef, CacheError>
 /// A decoded skeleton: one animation's frames over one framemap.
 #[derive(Debug, Clone, Default)]
 pub struct Skeleton {
-    pub framemap_id: u16,
-    pub framemap: Framemap,
-    /// Frames indexed by their sub-file id (the `frame_index` half of a
-    /// sequence's frame ids).
-    pub frames: Vec<Option<FrameDef>>,
+    /// A group can refer to more than one AnimBase: index by frame id.
+    frames: Vec<Option<(FrameDef, std::sync::Arc<Framemap>)>>,
+}
+
+impl Skeleton {
+    pub fn frame(&self, index: u16) -> Option<(&FrameDef, &Framemap)> {
+        let (frame, base) = self.frames.get(usize::from(index))?.as_ref()?;
+        Some((frame, base))
+    }
 }
 
 impl DiskCache {
@@ -1420,9 +1433,8 @@ impl DiskCache {
         }
     }
 
-    /// Loads skeleton `id`: every frame in index 0 group `id`, sharing the
-    /// framemap named by the first frame's u16 prefix. `Ok(None)` when the
-    /// group is absent.
+    /// Loads animation frames from index 0 and their bases from index 1.
+    /// Each frame's two-byte prefix identifies its own base (RT4 AnimFrameset).
     pub fn skeleton(&self, id: u16) -> Result<Option<Skeleton>, CacheError> {
         let files = self.group_files(FRAME_INDEX, id)?;
         if files.is_empty() {
@@ -1433,22 +1445,27 @@ impl DiskCache {
             max_sub = max_sub.max(*sub as usize);
         }
         let mut skel = Skeleton {
-            framemap_id: 0,
-            framemap: Framemap::default(),
-            frames: (0..=max_sub).map(|_| None).collect(),
+            frames: vec![None; max_sub + 1],
         };
+        let mut bases: std::collections::HashMap<u16, std::sync::Arc<Framemap>> =
+            std::collections::HashMap::new();
         for (sub, data) in files {
-            if data.len() < 4 {
+            let Some(prefix) = data.get(..2) else {
                 continue;
-            }
-            let framemap_id = u16::from_be_bytes([data[0], data[1]]);
-            if skel.frames.iter().all(|f| f.is_none()) {
-                skel.framemap_id = framemap_id;
-                if let Some(map_data) = self.group_file(FRAMEMAP_INDEX, framemap_id, 0)? {
-                    skel.framemap = decode_framemap(&map_data)?;
+            };
+            let base_id = u16::from_be_bytes([prefix[0], prefix[1]]);
+            let base = match bases.entry(base_id) {
+                std::collections::hash_map::Entry::Occupied(entry) => entry.into_mut(),
+                std::collections::hash_map::Entry::Vacant(entry) => {
+                    let Some(bytes) = self.group_file(FRAMEMAP_INDEX, base_id, 0)? else {
+                        continue;
+                    };
+                    entry.insert(std::sync::Arc::new(decode_framemap(&bytes)?))
                 }
+            };
+            if let Ok(frame) = decode_frame(&data, base) {
+                skel.frames[usize::from(sub)] = Some((frame, base.clone()));
             }
-            skel.frames[sub as usize] = decode_frame(&data, &skel.framemap).ok();
         }
         Ok(Some(skel))
     }
@@ -1637,7 +1654,7 @@ mod tests {
     #[test]
     fn decode_framemap_round_trip() {
         // 2 labels: type 0 with bones [1,2], type 2 with bones [2]
-        let data = [2u8, 0, 2, 2, 1, 1, 2, 2];
+        let data = [2u8, 0, 2, 1, 0, 0xFF, 0xFF, 0x01, 0x00, 2, 1, 1, 2, 2];
         let map = decode_framemap(&data).unwrap();
         assert_eq!(map.types, vec![0, 2]);
         assert_eq!(map.maps, vec![vec![1, 2], vec![2]]);

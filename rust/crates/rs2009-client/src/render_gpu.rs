@@ -142,6 +142,7 @@ struct Hud {
     pipeline: wgpu::RenderPipeline,
     frame: Option<HudFrame>,
     format: wgpu::TextureFormat,
+    #[cfg(target_endian = "big")]
     staging: Vec<u8>,
 }
 
@@ -183,14 +184,15 @@ impl Hud {
             cache: None,
         });
         let format = if is_srgb_surface_format(target_format) {
-            wgpu::TextureFormat::Rgba8UnormSrgb
+            wgpu::TextureFormat::Bgra8UnormSrgb
         } else {
-            wgpu::TextureFormat::Rgba8Unorm
+            wgpu::TextureFormat::Bgra8Unorm
         };
         Self {
             pipeline,
             frame: None,
             format,
+            #[cfg(target_endian = "big")]
             staging: Vec::new(),
         }
     }
@@ -230,16 +232,21 @@ impl Hud {
             });
         }
         let frame = self.frame.as_ref().expect("HUD texture just created");
-        // Software pixels are 0xAARRGGBB; the texture expects RGBA bytes.
-        self.staging.clear();
-        self.staging.reserve(pixels.len() * 4);
-        for &pixel in pixels {
-            let [a, r, g, b] = pixel.to_be_bytes();
-            self.staging.extend_from_slice(&[r, g, b, a]);
-        }
+        // 0xAARRGGBB words are already BGRA bytes on our release platforms.
+        #[cfg(target_endian = "little")]
+        let bytes = bytemuck::cast_slice(pixels);
+        #[cfg(target_endian = "big")]
+        let bytes = {
+            self.staging.clear();
+            self.staging.reserve(pixels.len() * 4);
+            for &pixel in pixels {
+                self.staging.extend_from_slice(&pixel.to_le_bytes());
+            }
+            &self.staging
+        };
         queue.write_texture(
             frame.texture.as_image_copy(),
-            &self.staging,
+            bytes,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
                 bytes_per_row: Some(size.width * 4),
@@ -502,8 +509,41 @@ impl GpuRenderer {
     /// Replaces the per-frame dynamic mesh (entity markers).
     pub fn upload_markers(&mut self, verts: &[GpuVertex], idx: &[u32]) {
         self.marker_len = idx.len() as u32;
-        self.marker_vbuf = self.make_vbuf(verts);
-        self.marker_ibuf = self.make_ibuf(idx);
+        Self::write_dynamic(
+            &self.device,
+            &self.queue,
+            &mut self.marker_vbuf,
+            bytemuck::cast_slice(verts),
+            wgpu::BufferUsages::VERTEX,
+        );
+        Self::write_dynamic(
+            &self.device,
+            &self.queue,
+            &mut self.marker_ibuf,
+            bytemuck::cast_slice(idx),
+            wgpu::BufferUsages::INDEX,
+        );
+    }
+
+    fn write_dynamic(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        buffer: &mut wgpu::Buffer,
+        bytes: &[u8],
+        usage: wgpu::BufferUsages,
+    ) {
+        if bytes.is_empty() {
+            return;
+        }
+        if buffer.size() < bytes.len() as u64 {
+            *buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("dynamic entity mesh"),
+                size: (bytes.len() as u64).next_power_of_two(),
+                usage: usage | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+        }
+        queue.write_buffer(buffer, 0, bytes);
     }
 
     fn make_vbuf(&self, verts: &[GpuVertex]) -> wgpu::Buffer {

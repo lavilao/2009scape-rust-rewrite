@@ -22,6 +22,8 @@ use rs2009_protocol::packets::{self, skill_id, GroundItemView, NpcView};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
+mod tutorial;
+
 /// Handle type shared across tokio tasks.
 pub type WorldStateHandle = std::sync::Arc<tokio::sync::RwLock<WorldState>>;
 
@@ -154,6 +156,15 @@ pub struct NpcDef {
 pub fn npc_def(npc_id: u16) -> NpcDef {
     // npc ids verified against the real 530 cache definitions
     // (rs2009-protocol reads them from index 18)
+    if let Some(name) = tutorial::tutor_name(npc_id) {
+        return NpcDef {
+            name,
+            max_hp: 1,
+            max_hit: 0,
+            xp: 0.0,
+            retaliates: false,
+        };
+    }
     match npc_id {
         0 => NpcDef {
             name: "Hans",
@@ -399,9 +410,10 @@ impl LiveNpc {
 /// attacking. Sheep/cows count too: the server converts their attack click
 /// into shearing / milking when the player carries the tool.
 pub fn is_talkable(npc_id: u16) -> bool {
-    crate::quests::quest_of_npc(npc_id).is_some()
+    tutorial::tutor_name(npc_id).is_some()
+        || crate::quests::quest_of_npc(npc_id).is_some()
         || crate::shops::shop_of_npc(npc_id).is_some()
-        || matches!(npc_id, 42 | 43 | 81 | 955 | 1767) // sheep + cows
+        || matches!(npc_id, 42 | 43 | 81 | 494 | 495 | 952 | 955 | 1767) // sheep + cows
 }
 
 /// Seed NPC spawns around Lumbridge (home area) — an approximation of the
@@ -755,6 +767,7 @@ pub struct WorldState {
     /// Terrain collision when a real 530 cache is available; otherwise the
     /// pass-all map keeps the game playable.
     pub terrain: Option<crate::movement::TerrainMap>,
+    tutorial_enabled: bool,
     /// NPC indices the client of each player already knows about, so we
     /// only stream updates for newly-visible NPCs.
     pub npc_seen: HashMap<String, std::collections::HashSet<u16>>,
@@ -877,6 +890,7 @@ impl WorldState {
                 objects
             },
             terrain: None,
+            tutorial_enabled: false,
             npc_seen: HashMap::new(),
         };
         // Tests (and a cache-less install) can opt into terrain collisions via
@@ -1167,6 +1181,8 @@ impl WorldState {
         let mut player_moves: Vec<(String, Position)> = Vec::new();
         let mut stop_action: Vec<String> = Vec::new();
         let mut panel_updates: Vec<String> = Vec::new();
+        let mut tutorial_gather = Vec::new();
+        let mut animations = Vec::new();
 
         for name in usernames {
             let Some(player) = self.players.get_mut(&name) else {
@@ -1207,6 +1223,12 @@ impl WorldState {
                 continue;
             }
             player.skilling_cooldown = def.roll_ticks;
+            let sequence = match def.tool {
+                crate::skilling::TOOL_AXE => 879,     // SkillingTool.BRONZE_AXE
+                crate::skilling::TOOL_PICKAXE => 625, // SkillingTool.BRONZE_PICKAXE
+                _ => 621,                             // FishingOption.SMALL_NET
+            };
+            animations.push((name.clone(), sequence));
             let level = player.skills.levels()[def.skill];
             let chance = crate::skilling::success_chance(level, def.req_level);
             if !rand::thread_rng().gen_bool(chance) {
@@ -1219,6 +1241,9 @@ impl WorldState {
                 continue;
             }
             chat.push((name.clone(), format!("You get some {}.", def.product_name)));
+            if player.tutorial_step.is_some() {
+                tutorial_gather.push((name.clone(), def.product));
+            }
             xp_gains.push((name.clone(), def.skill, def.xp));
             panel_updates.push(name.clone());
             if def.respawn_ticks > 0 {
@@ -1263,6 +1288,12 @@ impl WorldState {
             }
             self.broadcast(&packets::encode_object_update(&obj.view()));
         }
+        for (name, sequence) in animations {
+            self.play_sequence(&name, sequence);
+        }
+        for (name, id) in tutorial_gather {
+            self.tutorial_event(&name, tutorial::Action::Gather(id));
+        }
         for (name, skill, base_xp) in xp_gains {
             let Some(gain) = self.add_player_xp(&name, skill, base_xp) else {
                 continue;
@@ -1288,13 +1319,21 @@ impl WorldState {
 
     /// Starts a skilling action on the object at a tile (click).
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
+        let Some(plane) = self.players.get(username).map(|p| p.position.plane) else {
+            return false;
+        };
         // ---- interactive quest/skill objects (#44 #45) ----------------------
         let obj_here = self
             .objects
             .iter()
-            .find(|o| o.position.x == x && o.position.y == y && o.ready())
+            .find(|o| {
+                o.position.x == x && o.position.y == y && o.position.plane == plane && o.ready()
+            })
             .map(|o| (o.obj_id, o.position.plane));
         if let Some((obj_id, plane)) = obj_here {
+            if self.tutorial_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             match obj_id {
                 OBJECT_WHEAT => {
                     let Some(player) = self.players.get_mut(username) else {
@@ -1383,6 +1422,20 @@ impl WorldState {
                     return true;
                 }
                 OBJECT_RANGE | OBJECT_FIRE => {
+                    if obj_id == OBJECT_FIRE
+                        && self
+                            .players
+                            .get(username)
+                            .is_some_and(|p| matches!(p.tutorial_step, Some(14 | 15)))
+                    {
+                        if let Some(slot) = self.players[username]
+                            .inventory
+                            .iter()
+                            .position(|i| i.id == 317)
+                        {
+                            return self.cook_from_pack(username, slot as u8);
+                        }
+                    }
                     let outcome = {
                         let Some(player) = self.players.get_mut(username) else {
                             return false;
@@ -1476,7 +1529,7 @@ impl WorldState {
                     );
                     return true;
                 }
-                id if DOOR_IDS.contains(&id) => {
+                id if DOOR_IDS.contains(&id) || tutorial::is_door(id) => {
                     return self.toggle_door(username, x, y, plane);
                 }
                 _ => {}
@@ -1485,11 +1538,9 @@ impl WorldState {
         let Some(player) = self.players.get(username) else {
             return false;
         };
-        let Some(obj) = self
-            .objects
-            .iter()
-            .find(|o| o.position.x == x && o.position.y == y && o.ready())
-        else {
+        let Some(obj) = self.objects.iter().find(|o| {
+            o.position.x == x && o.position.y == y && o.position.plane == plane && o.ready()
+        }) else {
             return false;
         };
         let Some(def) = skill_object_def(obj.obj_id) else {
@@ -1521,6 +1572,7 @@ impl WorldState {
         let Some(player) = self.players.get_mut(username) else {
             return false;
         };
+        let obj_id = obj.obj_id;
         player.skill_action = Some(SkillAction {
             obj_id: obj.obj_id,
             target: obj.position,
@@ -1529,6 +1581,14 @@ impl WorldState {
         player.walk_target = None;
         player.combat_target = None;
         self.message(username, def.verb);
+        self.tutorial_event(
+            username,
+            tutorial::Action::Scenery(if obj_id == crate::skilling::OBJECT_FISHING_SPOT {
+                952
+            } else {
+                obj_id
+            }),
+        );
         true
     }
 
@@ -1686,6 +1746,8 @@ impl WorldState {
         let tick = self.tick_count;
         // player -> npc melee
         let mut npc_updates: Vec<NpcView> = Vec::new();
+        let mut tutorial_kills = Vec::new();
+        let mut animations = Vec::new();
         let mut removals: Vec<u16> = Vec::new();
         let mut chat: Vec<(String, String)> = Vec::new();
         let mut xp_gains: Vec<(String, usize, f64)> = Vec::new();
@@ -1758,7 +1820,7 @@ impl WorldState {
                 }
                 CombatStyle::Magic(sp) => {
                     let level = player.skills.levels()[rs2009_protocol::packets::skill_id::MAGIC];
-                    let max = sp as u32 * 2 + (level as u32 / 20); // 2/4/6/8 + a bit
+                    let max = (sp as u32 + 1) * 2 + (level as u32 / 20); // 2/4/6/8 + a bit
                     (
                         max,
                         rs2009_protocol::packets::skill_id::MAGIC,
@@ -1787,7 +1849,16 @@ impl WorldState {
                 consumed = None;
             }
             if let Some((arrow, count)) = consumed {
-                if player.count_item(arrow) >= count {
+                if let Some(slot) = player
+                    .equipment
+                    .iter()
+                    .position(|s| s.id == arrow && s.amount >= count)
+                {
+                    player.equipment[slot].amount -= count;
+                    if player.equipment[slot].amount == 0 {
+                        player.equipment.remove(slot);
+                    }
+                } else if player.count_item(arrow) >= count {
                     remove_items(player, arrow, count);
                 } else {
                     chat.push((name.clone(), "You have run out of arrows.".to_string()));
@@ -1797,6 +1868,14 @@ impl WorldState {
                     continue;
                 }
             }
+            animations.push((
+                name.clone(),
+                match style {
+                    CombatStyle::Melee => 422,
+                    CombatStyle::Ranged => 426,
+                    CombatStyle::Magic(_) => 711,
+                },
+            ));
             let dmg = if max == 0 {
                 0
             } else {
@@ -1836,6 +1915,14 @@ impl WorldState {
                 chat.push((name.clone(), format!("You miss the {}.", def.name)));
             }
             if npc_died {
+                if player.tutorial_step.is_some() {
+                    let weapon = match style {
+                        CombatStyle::Melee => tutorial::Combat::Melee,
+                        CombatStyle::Ranged => tutorial::Combat::Ranged,
+                        CombatStyle::Magic(_) => tutorial::Combat::Magic,
+                    };
+                    tutorial_kills.push((name.clone(), npc_id, weapon));
+                }
                 let label = crate::SKILL_NAMES[skill];
                 chat.push((
                     name.clone(),
@@ -1950,7 +2037,7 @@ impl WorldState {
             ));
             if player.current_hp <= 0 {
                 player.current_hp = player.max_hp();
-                player.position = SPAWN;
+                player.position = tutorial::respawn(player).unwrap_or(SPAWN);
                 player.walk_target = None;
                 player.combat_target = None;
                 chat.push((target.clone(), "Oh dear, you are dead!".to_string()));
@@ -1966,6 +2053,12 @@ impl WorldState {
 
         for (name, text) in chat {
             self.message(&name, &text);
+        }
+        for (name, sequence) in animations {
+            self.play_sequence(&name, sequence);
+        }
+        for (name, id, style) in tutorial_kills {
+            self.tutorial_event(&name, tutorial::Action::Kill(id, style));
         }
         for (name, skill, base_xp) in xp_gains {
             if let Some(gain) = self.add_player_xp(&name, skill, base_xp) {
@@ -2015,6 +2108,18 @@ impl WorldState {
             let Some(player) = self.players.get_mut(username) else {
                 return false;
             };
+            if player.tutorial_step == Some(0)
+                || player.tutorial_step.is_some()
+                    && !tutorial::on_island(Position {
+                        x,
+                        y,
+                        plane: player.position.plane,
+                    })
+            {
+                return false;
+            }
+            player.tutorial_talking = None;
+            player.tutorial_smithing = false;
             player.combat_target = None; // walking cancels combat
             player.skill_action = None; // ...and any skilling action
             player.skilling_cooldown = 0;
@@ -2083,8 +2188,12 @@ impl WorldState {
                 return true; // handled: no combat without the counter
             }
         }
-        let def = npc_def(npc.npc_id);
-        if def.max_hp == 0 {
+        let npc_id = npc.npc_id;
+        let def = npc_def(npc_id);
+        if def.max_hp == 0
+            || tutorial::tutor_name(npc_id).is_some()
+            || matches!(npc_id, 494 | 495 | 952)
+        {
             let _ = def;
             self.message(username, "You can't attack that.");
             return true; // handled, no combat
@@ -2094,6 +2203,7 @@ impl WorldState {
         };
         player.combat_target = Some(index);
         player.walk_target = None;
+        self.tutorial_event(username, tutorial::Action::Scenery(npc_id));
         true
     }
 
@@ -2683,6 +2793,10 @@ impl WorldState {
     }
 
     /// Grants XP and pushes the skill frame (with the level-up message).
+    fn play_sequence(&self, username: &str, sequence: u16) {
+        self.send_to(username, &packets::encode_player_sequence(sequence));
+    }
+
     fn award_xp(&mut self, username: &str, skill: usize, base_xp: f64) {
         let Some(gain) = self.add_player_xp(username, skill, base_xp) else {
             return;
@@ -2773,6 +2887,25 @@ impl WorldState {
                 player.skills.levels()[skill_id::HERBLORE],
             )
         };
+        if matches!((a, b), (1929, 1933) | (1933, 1929))
+            && self.players[username].tutorial_step == Some(19)
+        {
+            let player = self.players.get_mut(username).unwrap();
+            consume_two(player, used, target);
+            for id in [1925, 1931, 2307] {
+                let _ = player.add_item(id, 1);
+            }
+            self.message(
+                username,
+                "You mix the flour and water to make some bread dough.",
+            );
+            self.send_item_panels(username);
+            self.tutorial_event(username, tutorial::Action::Dough);
+            return true;
+        }
+        if matches!((a, b), (590, 1511) | (1511, 590)) {
+            return self.light_item(username, if a == 1511 { used } else { target });
+        }
         // fletching (#65)
         if let Some(log) = crate::fletching::knife_log(a, b) {
             return self.knife_on_log(username, log);
@@ -3155,11 +3288,13 @@ impl WorldState {
             obj_id: OBJECT_FIRE,
             depleted: 0,
         }));
+        self.play_sequence(username, 733);
         self.message(username, "You light a fire and the logs begin to burn.");
         self.send_item_panels(username);
         self.add_player_xp(username, skill_id::FIREMAKING, 40.0);
         // schedule burnout
         self.fires_started.push((fire_at, self.tick_count + 100));
+        self.tutorial_event(username, tutorial::Action::FinishingFire);
         true
     }
 
@@ -3210,20 +3345,28 @@ impl WorldState {
             ((stop_at - level) as f64 / 33.0 * 0.55).clamp(0.02, 0.55)
         };
         stack_decrement(player, slot);
-        let product = if rand::thread_rng().gen::<f64>() < burn {
-            burnt
+        let tutorial_shrimp = raw == 317 && matches!(player.tutorial_step, Some(14 | 15));
+        let burns = if tutorial_shrimp {
+            player.tutorial_step == Some(14)
         } else {
-            cooked
+            rand::thread_rng().gen::<f64>() < burn
         };
+        let product = if burns { burnt } else { cooked };
         let _ = player.add_item(product, 1);
         let msg = if product == burnt {
             "You accidentally burn the food.".to_string()
         } else {
             "You successfully cook the food.".to_string()
         };
+        self.play_sequence(username, 897);
         self.message(username, &msg);
         self.send_item_panels(username);
-        self.add_player_xp(username, skill_id::COOKING, xp);
+        if !burns || !tutorial_shrimp {
+            self.award_xp(username, skill_id::COOKING, xp);
+        }
+        if tutorial_shrimp {
+            self.tutorial_event(username, tutorial::Action::CookShrimp(!burns));
+        }
         true
     }
 
@@ -3308,6 +3451,7 @@ impl WorldState {
         self.message(username, &format!("You equip the {item_name}."));
         self.send_item_panels(username);
         self.announce_max_hit(username);
+        self.tutorial_event(username, tutorial::Action::Wear(stack.id));
         true
     }
 
@@ -3383,10 +3527,31 @@ impl WorldState {
             return false;
         };
         // reach gate: talk within 2 tiles (or get pulled adjacent below)
-        if chebyshev(&player.position, &npc_pos) > 3 {
+        if player.position.plane != npc_pos.plane || chebyshev(&player.position, &npc_pos) > 3 {
             self.message(username, "You need to get closer to do that.");
             return true;
         }
+        if npc_id == 952 && player.tutorial_step.is_some() {
+            return self.object_action(username, npc_pos.x, npc_pos.y);
+        }
+        if matches!(npc_id, 494 | 495)
+            && player.tutorial_step.is_some_and(|s| s >= 56)
+            && tutorial::on_island(npc_pos)
+        {
+            self.send_bank_panel(username);
+            self.send_to(username, &[packets::OPCODE_OPEN_BANK]);
+            self.tutorial_event(username, tutorial::Action::Bank);
+            return true;
+        }
+        if tutorial::tutor_name(npc_id).is_some() && player.tutorial_step.is_some() {
+            return self.tutorial_talk(username, npc_id, index);
+        }
+        if let Some(player) = self.players.get_mut(username) {
+            player.tutorial_talking = None;
+        }
+        let Some(player) = self.players.get(username) else {
+            return false;
+        };
         // Quest dialogue wins while the quest is still active: several
         // shopkeepers (Aubury, Oziach, Sedridor) also hand out quest steps.
         let quest_pending = crate::quests::quest_of_npc(npc_id)
@@ -3563,6 +3728,9 @@ impl WorldState {
 
     /// Advances the open dialogue by a chosen option (or click-to-continue).
     pub fn dialogue_choice(&mut self, username: &str, option: u8) {
+        if self.tutorial_choice(username, option) || self.tutorial_smith_choice(username, option) {
+            return;
+        }
         // fletching menu (#65): a pending log has no quest dialogue state
         let pending = self
             .players
@@ -4623,6 +4791,17 @@ impl WorldState {
     /// Same as [`teleport_player`] but on an explicit plane (some jewellery
     /// destinations, e.g. the Corporeal Beast lair, sit on plane 2).
     fn teleport_player_plane(&mut self, username: &str, x: u16, y: u16, plane: u8, flavor: &str) {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tutorial_step.is_some())
+        {
+            self.message(
+                username,
+                "Finish or skip Tutorial Island through your instructor before teleporting.",
+            );
+            return;
+        }
         let pos = Position { x, y, plane };
         if let Some(player) = self.players.get_mut(username) {
             player.walk_target = None;
@@ -4721,7 +4900,7 @@ impl WorldState {
                 continue;
             };
             for loc in locs {
-                if DOOR_IDS.contains(&loc.obj_id) {
+                if DOOR_IDS.contains(&loc.obj_id) || tutorial::is_door(loc.obj_id) {
                     let x = chunk_x * 64 + loc.x as i32;
                     let y = chunk_y * 64 + loc.y as i32;
                     if !(0..=u16::MAX as i32).contains(&x) || !(0..=u16::MAX as i32).contains(&y) {
@@ -4927,7 +5106,15 @@ impl WorldState {
         let save =
             match rs2009_db::saves::load_save(&self.db, account.uid).map_err(ServerError::Db)? {
                 Some(save) => save,
-                None => rs2009_db::saves::PlayerSave::default(),
+                None => {
+                    let mut save = rs2009_db::saves::PlayerSave::default();
+                    if self.tutorial_enabled {
+                        save.position = tutorial::START;
+                        save.inventory.clear();
+                        save.tutorial_step = Some(0);
+                    }
+                    save
+                }
             };
         // Singleplayer convenience: noauth_default_admin promotes the first player.
         let rights = match account.rights {
@@ -5024,6 +5211,11 @@ impl WorldState {
             1.0
         };
         let player = self.players.get_mut(username)?;
+        let rate = if player.tutorial_step.is_some() {
+            1.0
+        } else {
+            rate
+        };
         Some(player.skills.add_xp(skill, base_xp, rate))
     }
 
@@ -5377,7 +5569,11 @@ pub fn combat_style(player: &Player, _defs: &ItemDefs) -> CombatStyle {
             841 | 839 | 843 | 845 | 847 | 849 | 851 | 853 | 855 | 857 | 859 | 861
         )
     });
-    if bow && player.count_item(ITEM_BRONZE_ARROW) > 0 {
+    if bow
+        && (player.count_item(ITEM_BRONZE_ARROW) > 0
+            || player.equipment.iter().any(|s| s.id == ITEM_BRONZE_ARROW))
+        && player.spell > 3
+    {
         return CombatStyle::Ranged;
     }
     if player.spell <= 3 {

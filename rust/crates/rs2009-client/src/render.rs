@@ -253,7 +253,7 @@ impl Font {
                 cursor += g.advance;
                 continue;
             }
-            let g = self.glyph(ch, px, bold).clone();
+            let g = self.glyph(ch, px, bold);
             for gy in 0..g.height as i32 {
                 for gx in 0..g.width as i32 {
                     let cov = g.coverage[(gy * g.width as i32 + gx) as usize] as u32;

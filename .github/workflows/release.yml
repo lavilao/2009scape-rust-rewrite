@@ -12,7 +12,8 @@ name: Build binaries
 # fetch it on the player's machine.
 #
 # Zip layout (identical on every platform):
-#   rs2009-launcher(.exe)   server + launcher, entry point
+#   rs2009-launcher(.exe)   optional all-in-one launcher
+#   rs2009-server(.exe)     standalone loopback world server
 #   rs2009-client(.exe)     native graphical client (no Java)
 #   run-windows.cmd / run-linux.sh / run-macos.sh
 #   game/config.json, game/worldprops/, game/data/
@@ -77,6 +78,14 @@ jobs:
         run: cargo build --release --workspace
         working-directory: rust
 
+      - name: Smoke test both standalone binaries
+        shell: bash
+        run: |
+          suffix=""
+          if [[ "$RUNNER_OS" == Windows ]]; then suffix=.exe; fi
+          "./rust/target/release/rs2009-server$suffix" --help
+          "./rust/target/release/rs2009-client$suffix" --help
+
       - name: Download the 530 cache (best effort)
         shell: bash
         run: |
@@ -97,9 +106,68 @@ jobs:
           if [ "$ok" -eq 1 ] && [ -s "$CACHE_DIR/main_file_cache.dat2" ]; then
             echo "cache downloaded: $(du -sh "$CACHE_DIR" | cut -f1)"
           else
-            rm -f "$CACHE_DIR"/*.part
+            rm -f "$CACHE_DIR"/*.part "$CACHE_DIR"/main_file_cache.dat2 "$CACHE_DIR"/main_file_cache.idx*
             echo "no cache this run; keeping the zips lean"
           fi
+
+      - name: Bundle the music SoundFont
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=https://raw.githubusercontent.com/mrbumpy409/GeneralUser-GS/684543d5e5efaef08d02be50dcda8d552478fa60
+          curl -fLsS --retry 3 -o rust/game/data/soundfont.sf2 "$base/GeneralUser-GS.sf2"
+          curl -fLsS --retry 3 -o rust/game/data/soundfont-LICENSE.txt "$base/documentation/LICENSE.txt"
+
+      - name: Verify onboarding, animation, and music with the shipped cache (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        working-directory: rust
+        run: |
+          set -euo pipefail
+          export RS2009_CACHE="$PWD/game/data/cache"
+          export RS2009_SOUNDFONT="$PWD/game/data/soundfont.sf2"
+          if [[ ! -s "$RS2009_CACHE/main_file_cache.dat2" || ! -s "$RS2009_CACHE/main_file_cache.idx255" ]]; then
+            echo '::warning::530 cache unavailable; skipping asset-backed checks'
+            exit 0
+          fi
+          cargo test --locked --release --no-fail-fast -p rs2009-client -p rs2009-server --lib real_cache_native_ -- --ignored
+          cargo test --locked --release -p rs2009-client --lib renders_a_real_track_offline -- --ignored
+
+      - name: Start standalone server and check world list (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          set -euo pipefail
+          data=$(mktemp -d)
+          ./rust/target/release/rs2009-server --game-dir "$data" > "$data/server.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          python3 - <<'PY_TEST'
+          import socket, time
+          deadline = time.monotonic() + 12
+          while True:
+              try:
+                  with socket.create_connection(('127.0.0.1', 5555), timeout=1) as conn:
+                      conn.sendall(bytes([255]))
+                      assert conn.recv(1) == b'\x00'
+                      break
+              except (OSError, AssertionError):
+                  if time.monotonic() >= deadline:
+                      raise
+                  time.sleep(0.2)
+          PY_TEST
+
+      - name: Upload small Linux update for existing installs
+        if: runner.os == 'Linux'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rs2009-linux-binaries
+          path: |
+            rust/target/release/rs2009-server
+            rust/target/release/rs2009-client
+            rust/target/release/rs2009-launcher
+          if-no-files-found: error
+          retention-days: 7
 
       - name: Package (Windows)
         if: runner.os == 'Windows'
@@ -110,6 +178,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage/game/worldprops", "dist" | Out-Null
           Copy-Item rust/target/release/rs2009-launcher.exe $stage/
           Copy-Item rust/target/release/rs2009-client.exe   $stage/
+          Copy-Item rust/target/release/rs2009-server.exe   $stage/
           Copy-Item rust/game/config.json                    $stage/game/
           Copy-Item rust/game/worldprops/*                   $stage/game/worldprops/
           if (Test-Path rust/game/data) {

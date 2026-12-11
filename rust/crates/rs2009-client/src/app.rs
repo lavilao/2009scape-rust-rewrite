@@ -5,7 +5,7 @@
 //! modules so the crate stays testable headless.
 
 use crate::game::{Command, GameState, SessionEvent};
-use crate::render::{Font, Screen, BLACK, DARK, GOLD, GRAY, WHITE};
+use crate::render::{pack, Font, Screen, BLACK, DARK, GOLD, GRAY, WHITE};
 use crate::render_gpu::GpuRenderer;
 use crate::session::SessionHandle;
 use std::collections::HashSet;
@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::dpi::LogicalSize;
 use winit::event::{ElementState, KeyEvent, MouseButton, MouseScrollDelta, WindowEvent};
-use winit::event_loop::ActiveEventLoop;
+use winit::event_loop::{ActiveEventLoop, ControlFlow};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::window::{CursorIcon, Window, WindowId};
 
@@ -53,6 +53,8 @@ pub struct LoginState {
     pub username: String,
     pub password: String,
     pub focus_password: bool,
+    pub form_open: bool,
+    pub(crate) new_user: bool,
     pub status: String,
 }
 
@@ -92,7 +94,10 @@ impl LoginState {
 }
 
 /// Frame pacing target (60 fps).
-const FRAME: Duration = Duration::from_millis(16);
+const FRAME: Duration = Duration::from_micros(16_667);
+// The title is not animated; keep polling the network/input but do not
+// paint a full window 60 times a second while the player is logging in.
+const TITLE_FRAME: Duration = Duration::from_millis(100);
 
 pub struct App {
     pub state: ClientState,
@@ -104,6 +109,7 @@ pub struct App {
     pub mouse: (f32, f32),
     keys_held: HashSet<KeyCode>,
     last_frame: Instant,
+    next_frame: Instant,
     frame_count: u32,
     fps_timer: Instant,
     pub window: Option<std::sync::Arc<Window>>,
@@ -111,6 +117,7 @@ pub struct App {
     surface: Option<softbuffer::Surface<std::sync::Arc<Window>, std::sync::Arc<Window>>>,
     /// wgpu backend; `None` while running (or falling back) on software.
     gpu: Option<GpuRenderer>,
+    dynamic_mesh: crate::mesh::MeshBuilder,
     pub renderer: RendererChoice,
     pub host: String,
     pub port: u16,
@@ -124,47 +131,8 @@ pub struct App {
     music_area: u16,
     /// Last seen skill levels (level-up jingle detection).
     skill_levels: std::collections::HashMap<u8, u8>,
-    /// Master volume before M toggles mute.
-    muted: bool,
-}
-
-/// Nearest-neighbour sprite draw with a float scale (the title background
-/// covers windows of any size; 1.0 draws 1:1).
-fn draw_sprite_scaled(
-    s: &mut Screen,
-    pack: &rs2009_protocol::cache::SpritePack,
-    child: usize,
-    x: i32,
-    y: i32,
-    scale: f64,
-) {
-    let Some(c) = pack.children.get(child) else {
-        return;
-    };
-    let (w, h) = (c.width as usize, c.height as usize);
-    let (dw, dh) = ((w as f64 * scale) as usize, (h as f64 * scale) as usize);
-    for dy in 0..dh {
-        let py = y + dy as i32;
-        if py < 0 || py >= s.height as i32 {
-            continue;
-        }
-        let sy = ((dy as f64 / scale) as usize).min(h - 1);
-        for dx in 0..dw {
-            let px = x + dx as i32;
-            if px < 0 || px >= s.width as i32 {
-                continue;
-            }
-            let sx = ((dx as f64 / scale) as usize).min(w - 1);
-            let idx = c.pixels[sy * w + sx] as usize;
-            if idx == 0 {
-                continue;
-            }
-            let Some(rgb) = pack.palette.get(idx) else {
-                continue;
-            };
-            s.buf[py as usize * s.width + px as usize] = 0xFF_00_00_00 | (rgb & 0xFF_FF_FF);
-        }
-    }
+    /// Master volume (0 is muted).
+    volume: u32,
 }
 
 impl App {
@@ -197,6 +165,7 @@ impl App {
         Self {
             state: ClientState::Login,
             login: LoginState {
+                form_open: !username.is_empty() || !password.is_empty(),
                 username,
                 password,
                 ..Default::default()
@@ -208,12 +177,14 @@ impl App {
             mouse: (0.0, 0.0),
             keys_held: HashSet::new(),
             last_frame: Instant::now(),
+            next_frame: Instant::now(),
             frame_count: 0,
             fps_timer: Instant::now(),
             window: None,
             context: None,
             surface: None,
             gpu: None,
+            dynamic_mesh: Default::default(),
             renderer,
             host,
             port,
@@ -223,7 +194,7 @@ impl App {
             sprites,
             music_area: u16::MAX,
             skill_levels: Default::default(),
-            muted: false,
+            volume: if mute { 0 } else { 70 },
         }
     }
 
@@ -256,7 +227,7 @@ impl App {
         };
         for event in session.poll() {
             match event {
-                SessionEvent::LoginOk { rights, message } => {
+                SessionEvent::LoginOk { message, .. } => {
                     let mut game = GameState::new(
                         self.cache_dir.as_deref(),
                         self.world_name.clone(),
@@ -266,10 +237,6 @@ impl App {
                     if !message.is_empty() {
                         game.push_chat(&message);
                     }
-                    game.push_chat(&format!("Logged in with rights {rights}."));
-                    game.push_chat("Left click: walk | NPC: attack | item: pick up | Enter: chat");
-                    game.push_chat("[I] items: click equips, right-click drops");
-                    game.push_chat("Click trees/rocks/fishing spots to train skills");
                     self.game = Some(game);
                     self.state = ClientState::Playing;
                     // swap the login theme for the area music (#55)
@@ -302,14 +269,15 @@ impl App {
                         }
                     }
                     // crossing into a new area swaps the music
-                    if matches!(
+                    let moved = matches!(
                         other,
                         SessionEvent::PlayerPos { .. } | SessionEvent::Region { .. }
-                    ) {
-                        self.update_area_music();
-                    }
+                    );
                     if let Some(game) = &mut self.game {
                         game.handle_event(other);
+                    }
+                    if moved {
+                        self.update_area_music();
                     }
                 }
             }
@@ -424,100 +392,47 @@ impl App {
     }
 
     fn draw_login(&mut self) {
-        let s = &mut self.screen;
-        let f = &mut self.font;
-        s.clear(DARK);
+        crate::title::draw(
+            &mut self.screen,
+            &mut self.font,
+            &mut self.sprites,
+            &self.login,
+            self.state == ClientState::Connecting,
+            self.volume,
+            self.mouse,
+        );
+    }
 
-        // the real 530 title screen (#57): the 956x503 login artwork
-        // stretched to cover the window, with the real logo above the form
-        let (bg_w, bg_h) = (956usize, 503usize);
-        let scale = (s.width as f64 / bg_w as f64).max(s.height as f64 / bg_h as f64);
-        if let Some(pack) = self.sprites.pack(crate::sprites::TITLE_BG_GROUP) {
-            draw_sprite_scaled(s, &pack, 0, 0, 0, scale);
-            // dim the artwork so the form reads (the real client does this)
-            s.blend_rect(0, 0, s.width as i32, s.height as i32, 0x00_00_00, 120);
+    fn click_title(&mut self, event_loop: &ActiveEventLoop) {
+        use crate::title::Action;
+        if self.state != ClientState::Login {
+            return;
         }
-        let cx = s.width as i32 / 2;
-        let mut y = s.height as i32 / 5;
-        if let Some(logo) = self.sprites.pack_named(crate::sprites::LOGO_NAME) {
-            crate::sprites::SpriteCache::draw(s, &logo, 0, cx - 180, y - 14);
-            y += 44;
-        } else {
-            f.draw(s, cx - 150, y, 42, GOLD, true, "2009Scape");
-            y += 56;
-        }
-        f.draw(
-            s,
-            cx - 172,
-            y,
-            16,
-            GRAY,
-            false,
-            "Rust singleplayer — no Java anywhere",
+        let action = crate::title::click(
+            self.screen.width,
+            self.screen.height,
+            self.login.form_open,
+            self.mouse,
         );
-        y += 80;
-
-        let label_w = 110;
-        let field_w = 260;
-        let x = cx - (label_w + field_w) / 2;
-        f.draw(s, x, y + 4, 15, WHITE, false, "Username:");
-        let focus_user = !self.login.focus_password;
-        s.rect_outline(
-            x + label_w,
-            y - 3,
-            field_w,
-            26,
-            if focus_user { GOLD } else { GRAY },
-        );
-        f.draw(
-            s,
-            x + label_w + 8,
-            y,
-            15,
-            WHITE,
-            false,
-            &self.login.username,
-        );
-        y += 44;
-        f.draw(s, x, y + 4, 15, WHITE, false, "Password:");
-        s.rect_outline(
-            x + label_w,
-            y - 3,
-            field_w,
-            26,
-            if self.login.focus_password {
-                GOLD
-            } else {
-                GRAY
-            },
-        );
-        f.draw(
-            s,
-            x + label_w + 8,
-            y,
-            15,
-            WHITE,
-            false,
-            &self.login.masked_password(),
-        );
-        y += 60;
-        let status_color = if self.login.status.is_empty() {
-            GRAY
-        } else {
-            WHITE
-        };
-        if !self.login.status.is_empty() {
-            f.draw(s, x, y, 13, status_color, false, &self.login.status);
-        } else {
-            f.draw(
-                s,
-                x,
-                y,
-                13,
-                GRAY,
-                false,
-                "Tab switches field, Enter connects (accounts auto-create)",
-            );
+        match action {
+            Some(Action::Open { new_user }) => {
+                self.login.form_open = true;
+                self.login.new_user = new_user;
+                self.login.focus_password = false;
+            }
+            Some(Action::Focus { password }) => self.login.focus_password = password,
+            Some(Action::Submit) if self.login.ready() => self.connect(event_loop),
+            Some(Action::Back) => {
+                self.login.form_open = false;
+                self.login.password.clear();
+                self.login.status.clear();
+            }
+            Some(Action::Volume(volume)) => {
+                self.volume = volume;
+                self.music.set_volume(volume);
+            }
+            Some(Action::Quit) => event_loop.exit(),
+            _ => {}
         }
     }
 
@@ -526,12 +441,19 @@ impl App {
             ClientState::Login => match key {
                 KeyCode::Tab => self.login.toggle_field(),
                 KeyCode::Backspace => self.login.backspace(),
+                KeyCode::Escape => {
+                    self.login.form_open = false;
+                    self.login.password.clear();
+                    self.login.status.clear();
+                }
                 KeyCode::Enter | KeyCode::NumpadEnter => {
-                    if self.login.ready() && self.session.is_none() {
+                    if !self.login.form_open {
+                        self.login.form_open = true;
+                    } else if self.login.ready() && self.session.is_none() {
                         self.connect(event_loop);
                     }
                 }
-                _ => {
+                _ if self.login.form_open => {
                     if let Some(text) = text {
                         for ch in text.chars() {
                             if !ch.is_control() {
@@ -540,11 +462,29 @@ impl App {
                         }
                     }
                 }
+                _ => {}
             },
             ClientState::Connecting => {}
             ClientState::Playing => {
+                if let Some(game) = self
+                    .game
+                    .as_mut()
+                    .filter(|game| game.tutorial_step == Some(0))
+                {
+                    if matches!(key, KeyCode::Enter | KeyCode::NumpadEnter) {
+                        if let (Some(session), Some(design)) = (&self.session, game.setup.next()) {
+                            session.send(Command::CharacterDesign(design));
+                        }
+                    } else if key == KeyCode::Escape {
+                        event_loop.exit();
+                    }
+                    return;
+                }
                 let game = self.game.as_mut().expect("playing state has a game");
                 match key {
+                    KeyCode::F3 => {
+                        game.show_debug = !game.show_debug;
+                    }
                     KeyCode::Backspace => game.backspace(),
                     KeyCode::Enter | KeyCode::NumpadEnter => {
                         if game.chat_open {
@@ -631,10 +571,10 @@ impl App {
                         game.notes_open = !game.notes_open;
                     }
                     KeyCode::KeyM if !game.chat_open => {
-                        self.muted = !self.muted;
-                        self.music.set_volume(u32::from(!self.muted) * 70);
+                        self.volume = if self.volume == 0 { 70 } else { 0 };
+                        self.music.set_volume(self.volume);
                         if let Some(game) = &mut self.game {
-                            game.push_chat(if self.muted {
+                            game.push_chat(if self.volume == 0 {
                                 "Music muted.".into()
                             } else {
                                 "Music unmuted.".into()
@@ -810,6 +750,18 @@ impl ApplicationHandler for App {
                     let right = button == MouseButton::Right;
                     if let (Some(game), Some(session)) = (&mut self.game, &self.session) {
                         let (w, h) = (self.screen.width as f32, self.screen.height as f32);
+                        if game.tutorial_step == Some(0) {
+                            if !right {
+                                if let Some(design) = game.setup.click(
+                                    self.screen.width,
+                                    self.screen.height,
+                                    self.mouse,
+                                ) {
+                                    session.send(Command::CharacterDesign(design));
+                                }
+                            }
+                            return;
+                        }
                         // an open context menu swallows the next click (#57)
                         if game.menu.is_some() {
                             let cmd = if right {
@@ -836,7 +788,27 @@ impl ApplicationHandler for App {
                                 self.mouse.0,
                                 self.mouse.1,
                             ) {
-                                game.toggle_tab(tab);
+                                if let Some(cmd) = game.toggle_tab(tab) {
+                                    session.send(cmd);
+                                }
+                                return;
+                            }
+                        }
+                        if !right {
+                            if hit_rect(GameState::run_orb(w as i32), self.mouse) {
+                                game.run_enabled = !game.run_enabled;
+                                if game.run_enabled && game.tutorial_step.is_some() {
+                                    session.send(Command::TutorialInput(
+                                        rs2009_protocol::packets::TutorialInput::Run,
+                                    ));
+                                }
+                                return;
+                            }
+                            let (hit, cmd) = game.click_extra_tab(w as i32, h as i32, self.mouse);
+                            if hit {
+                                if let Some(cmd) = cmd {
+                                    session.send(cmd);
+                                }
                                 return;
                             }
                         }
@@ -851,7 +823,7 @@ impl ApplicationHandler for App {
                                 cmd = Some(Command::Walk {
                                     x: tx,
                                     y: ty,
-                                    run: false,
+                                    run: game.run_enabled,
                                 });
                             }
                         }
@@ -860,6 +832,14 @@ impl ApplicationHandler for App {
                             Some(c) => Some(c),
                             None => game.click_panel(w, h, self.mouse.0, self.mouse.1, right),
                         };
+                        if cmd.is_none()
+                            && game.using_item.is_none()
+                            && !right
+                            && game.design.is_some_and(|design| design.one_button)
+                        {
+                            game.build_menu(w, h, self.mouse.0, self.mouse.1);
+                            return;
+                        }
                         let cmd = match cmd {
                             Some(cmd) => Some(cmd),
                             None if !right => game.click(w, h, self.mouse.0, self.mouse.1, false),
@@ -898,8 +878,7 @@ impl ApplicationHandler for App {
                         }
                     }
                 } else if button == MouseButton::Left {
-                    // clicking a field focuses it
-                    self.login.focus_password = self.mouse.1 > self.screen.height as f32 * 0.5;
+                    self.click_title(event_loop);
                 }
             }
             WindowEvent::KeyboardInput {
@@ -921,8 +900,20 @@ impl ApplicationHandler for App {
                 }
             },
             WindowEvent::RedrawRequested => {
-                let frame_start = Instant::now();
+                let now = Instant::now();
+                let elapsed = now.saturating_duration_since(self.last_frame);
+                self.last_frame = now;
+                self.next_frame = now
+                    + if self.state == ClientState::Playing {
+                        FRAME
+                    } else {
+                        TITLE_FRAME
+                    };
                 self.poll_session();
+                if let Some(game) = self.game.as_mut() {
+                    // Use time between frames, not the cost of painting the HUD.
+                    game.frame_delta_ms = (elapsed.as_secs_f32() * 1000.0).min(250.0);
+                }
                 self.pan_camera();
                 if let Some(game) = self.game.as_mut().filter(|game| game.mode3d) {
                     // Project HUD labels using the same camera as the world pass.
@@ -936,7 +927,6 @@ impl ApplicationHandler for App {
                     ];
                 }
                 self.draw();
-                let frame_delta = frame_start.elapsed().as_secs_f32() * 1000.0;
                 let mut lost_gpu = false;
                 if let Some(gpu) = self.gpu.as_mut() {
                     let (w, h) = (self.screen.width, self.screen.height);
@@ -957,9 +947,8 @@ impl ApplicationHandler for App {
                             gpu.upload_objects(&objects.verts, &objects.idx);
                         }
                         // entities: every frame
-                        game.frame_delta_ms = frame_delta;
-                        let markers = game.marker_mesh();
-                        gpu.upload_markers(&markers.verts, &markers.idx);
+                        game.build_markers(&mut self.dynamic_mesh);
+                        gpu.upload_markers(&self.dynamic_mesh.verts, &self.dynamic_mesh.idx);
                         gpu.set_camera(&game.cam3.view_proj(aspect));
                     }
                     gpu.upload_hud(&self.screen.buf, w, h);
@@ -986,25 +975,47 @@ impl ApplicationHandler for App {
                     }
                     self.ensure_software_surface();
                 }
-                if let Some(window) = &self.window {
-                    window.request_redraw();
-                }
             }
             _ => {}
         }
     }
 
-    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) {
-        let _ = self.window.as_ref().map(|w| w.request_redraw());
-        if self.last_frame.elapsed() < FRAME {
-            std::thread::sleep(frame_remaining(self.last_frame.elapsed()));
+    fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
+        if let Some(window) = &self.window {
+            let now = Instant::now();
+            if now >= self.next_frame {
+                window.request_redraw();
+                // Cap the wakeup even if the platform coalesces the redraw.
+                self.next_frame = now + FRAME;
+            }
+            event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
         }
-        self.last_frame = Instant::now();
     }
 }
 
-fn frame_remaining(elapsed: Duration) -> Duration {
-    FRAME.saturating_sub(elapsed)
+pub(crate) fn hit_rect([x, y, w, h]: [i32; 4], (sx, sy): (f32, f32)) -> bool {
+    let (sx, sy) = (sx as i32, sy as i32);
+    (x..x + w).contains(&sx) && (y..y + h).contains(&sy)
+}
+
+pub(crate) fn draw_centered(
+    screen: &mut Screen,
+    font: &mut Font,
+    center: i32,
+    y: i32,
+    size: u8,
+    color: u32,
+    text: &str,
+) {
+    let width = font.width(size, text);
+    font.draw(screen, center - width / 2, y, size, color, false, text);
+}
+
+pub(crate) fn draw_stone_panel(screen: &mut Screen, [x, y, w, h]: [i32; 4]) {
+    screen.fill_rect(x, y, w, h, pack(66, 53, 39));
+    screen.rect_outline(x, y, w, h, pack(34, 26, 19));
+    screen.rect_outline(x + 2, y + 2, w - 4, h - 4, pack(131, 109, 79));
+    screen.rect_outline(x + 6, y + 6, w - 12, h - 12, pack(88, 71, 53));
 }
 
 #[cfg(test)]

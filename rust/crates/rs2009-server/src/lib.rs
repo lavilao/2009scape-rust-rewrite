@@ -107,7 +107,7 @@ pub async fn run_singleplayer_server(
     game_dir: PathBuf,
 ) -> Result<(), ServerError> {
     client_cfg.validate()?;
-    let listeners = net::Listeners::bind(&client_cfg).await?;
+    let listeners = net::Listeners::bind_local(&client_cfg).await?;
     let cache_dir = game_dir.join(&props.cache_path);
     run_with_listeners(listeners, props, db, shutdown, cache_dir).await
 }
@@ -132,6 +132,15 @@ pub async fn run_with_listeners(
             w.terrain = Some(map);
             // seed the real doors as interactive objects (issue #45)
             w.seed_doors_from_cache();
+            if props
+                .game_settings
+                .entries
+                .get("tutorial_island")
+                .copied()
+                .unwrap_or(true)
+            {
+                w.enable_tutorial();
+            }
         }
         // Item definitions from the upstream data file when present
         // (singleplayer layout: game/data/item_configs.json).

@@ -1,23 +1,13 @@
-Place the original 2009Scape graphics client here
-==================================================
+RT4 Java client (future interoperability)
+=========================================
 
-1. client.jar
-   Put the original 2009Scape Singleplayer `client.jar` (Java 8) into this
-   `game/` folder. On the next `run` the launcher starts it against the Rust
-   server automatically. Without client.jar the launcher runs the server
-   headless (Ctrl+C to stop) — you can still connect and smoke-test with
-   `rs2009-client`.
+Use rs2009-client with rs2009-server for this release. The optional launcher
+normalizes the singleplayer setup and opens the native client by default.
 
-2. Cache (optional but recommended)
-   Put the original cache files — `main_file_cache.dat2` plus
-   `main_file_cache.idx0` ... `main_file_cache.idxN` — into
-   `game/data/cache/`. The launcher syncs them to `~/.runite_rs/runescape`
-   on every run (same step as the original robocopy/robocopy-equivalent).
+Putting client.jar here only tells the launcher to start that program. It does
+not make the Rust-native game protocol compatible with the original Java game
+server or RT4 client. See docs/rt4-compatibility.md in the source repository.
 
-   Without a cache the server still runs; the JS5 file server only serves
-   the built-in fallback files.
-
-3. Accounts
-   With the default `useAuth: false`, the first login auto-creates the
-   account and promotes it to administrator. A seeded admin account also
-   exists: username `2009Scape`, password `2009scape`.
+The optional original cache lives in game/data/cache/. The Rust client needs
+it for the original world, models, interfaces and music tracks. The included
+soundfont.sf2 in game/data/ provides the instruments for those tracks.

@@ -128,12 +128,11 @@ impl DiskCache {
         if !idx_path.exists() {
             return Err(CacheError::InvalidStructure { index, file });
         }
-        let idx = fs::read(&idx_path)?;
-        let record_offset = file as usize * 6;
-        if record_offset + 6 > idx.len() {
-            return Err(CacheError::InvalidStructure { index, file });
-        }
-        let record = &idx[record_offset..record_offset + 6];
+        let mut idx = fs::File::open(idx_path)?;
+        idx.seek(SeekFrom::Start(u64::from(file) * 6))?;
+        let mut record = [0; 6];
+        idx.read_exact(&mut record)
+            .map_err(|_| CacheError::InvalidStructure { index, file })?;
         let size = ((record[0] as usize) << 16) | ((record[1] as usize) << 8) | record[2] as usize;
         let mut next_block =
             ((record[3] as usize) << 16) | ((record[4] as usize) << 8) | record[5] as usize;
@@ -591,7 +590,16 @@ fn decode_map_container(container: &[u8], keys: [u32; 4]) -> Result<Vec<u8>, Cac
         return plain;
     }
     let mut decrypted = container.to_vec();
-    let tail = &mut decrypted[5..];
+    // The two-byte group revision footer is not encrypted. Including it
+    // can pull a final partial payload into a whole block (e.g. l48_148).
+    let compressed_len = u32::from_be_bytes(container[1..5].try_into().unwrap()) as usize;
+    let header: usize = if container[0] == COMPRESSION_NONE {
+        5
+    } else {
+        9
+    };
+    let end = header.saturating_add(compressed_len).min(decrypted.len());
+    let tail = &mut decrypted[5..end];
     let blocks = tail.len() / 8 * 8;
     xtea_decrypt(&mut tail[..blocks], keys);
     decompress_container(&decrypted)
@@ -1190,6 +1198,31 @@ pub fn hsl_to_rgb(h: u32, s: u32, l: u32) -> (u8, u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn encrypted_map_excludes_unencrypted_revision_footer() {
+        use std::io::Write;
+        // Find a compressed payload with a six-byte partial final block,
+        // which a two-byte revision footer would incorrectly complete.
+        let (data, gzip) = (1..=128)
+            .find_map(|n| {
+                let data: Vec<u8> = (0..n).collect();
+                let mut encoder =
+                    flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+                encoder.write_all(&data).unwrap();
+                let gzip = encoder.finish().unwrap();
+                ((4 + gzip.len()) % 8 == 6).then_some((data, gzip))
+            })
+            .unwrap();
+        let mut container = vec![COMPRESSION_GZIP];
+        container.extend((gzip.len() as u32).to_be_bytes());
+        container.extend((data.len() as u32).to_be_bytes());
+        container.extend(gzip);
+        let keys = [313, 8, 0xF123_4C23, 863];
+        xtea_encrypt(&mut container[5..], keys);
+        container.extend([0x12, 0x34]);
+        assert_eq!(decode_map_container(&container, keys).unwrap(), data);
+    }
 
     #[test]
     fn jag_hash_matches_real_cache_vectors() {
