@@ -118,6 +118,15 @@ enum Node {
         multipliers: [i32; 3],
         target: [i32; 3],
     },
+    /// 15
+    Voronoi {
+        permutation: Arc<[u8; 512]>,
+        offsets: Vec<i16>,
+        cell_x: i32,
+        cell_y: i32,
+        output_type: i32,
+        distance_metric: i32,
+    },
     /// 19
     PolarDistort { amplitude: i32 },
     /// 32
@@ -546,6 +555,11 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
     let mut bump_strength = 4096i32;
     let mut bump_azimuth = 3216i32;
     let mut bump_elevation = 3216i32;
+    let mut voronoi_cells = (5i32, 5i32);
+    let mut voronoi_seed = 0i32;
+    let mut voronoi_jitter = 2048i32;
+    let mut voronoi_output = 2i32;
+    let mut voronoi_metric = 1i32;
     let mut stripe_count = 0i32;
     let mut stripe_width = 0i32;
     let mut range_min = 1024i32;
@@ -574,12 +588,6 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
             | (6, 2)
             | (7, 1)
             | (9, 2)
-            | (15, 0)
-            | (15, 1)
-            | (15, 3)
-            | (15, 4)
-            | (15, 5)
-            | (15, 6)
             | (19, 1)
             | (21, 0)
             | (22, 0)
@@ -805,6 +813,16 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
                     multipliers[2] = i32::from(c.u16()?);
                 }
             }
+            (15, 0) => {
+                let cells = i32::from(u8(c)?);
+                voronoi_cells = (cells, cells);
+            }
+            (15, 1) => voronoi_seed = i32::from(u8(c)?),
+            (15, 2) => voronoi_jitter = i32::from(c.u16()?),
+            (15, 3) => voronoi_output = i32::from(u8(c)?),
+            (15, 4) => voronoi_metric = i32::from(u8(c)?),
+            (15, 5) => voronoi_cells.0 = i32::from(u8(c)?),
+            (15, 6) => voronoi_cells.1 = i32::from(u8(c)?),
             (19, 0) => {
                 if let Node::PolarDistort { amplitude } = &mut node {
                     *amplitude = i32::from(c.u16()?) << 4;
@@ -879,6 +897,16 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
     if let Node::Range { min, span } = &mut node {
         *min = range_min;
         *span = range_max - range_min;
+    }
+    if kind == 15 {
+        node = Node::Voronoi {
+            permutation: permutation_table(voronoi_seed),
+            offsets: voronoi_offsets(voronoi_jitter, voronoi_seed),
+            cell_x: voronoi_cells.0,
+            cell_y: voronoi_cells.1,
+            output_type: voronoi_output,
+            distance_metric: voronoi_metric,
+        };
     }
     if kind == 32 {
         node = Node::bump_map(bump_strength, bump_azimuth, bump_elevation);
@@ -1546,6 +1574,24 @@ impl Evaluator<'_> {
                     colors[index]
                 })
                 .collect(),
+            Node::Voronoi {
+                permutation,
+                offsets,
+                cell_x,
+                cell_y,
+                output_type,
+                distance_metric,
+            } => voronoi_row(
+                permutation,
+                offsets,
+                *cell_x,
+                *cell_y,
+                *output_type,
+                *distance_metric,
+                &self.width_fractions,
+                &self.height_fractions,
+                n,
+            ),
             Node::Unsupported(_) => return None,
         };
         Some(Arc::new(pixels))
@@ -2092,4 +2138,102 @@ fn gradient_colors(samples: &[[i32; 4]]) -> Vec<[i32; 3]> {
         ];
     }
     colors
+}
+
+/// `TextureOpVoronoi.initRandomOffsets`.
+fn voronoi_offsets(jitter: i32, seed: i32) -> Vec<i16> {
+    let mut rng = JavaRandom::new(seed);
+    let mut offsets = vec![0i16; 512];
+    if jitter > 0 {
+        for slot in offsets.iter_mut() {
+            *slot = rng.next_int_bound(jitter) as i16;
+        }
+    }
+    offsets
+}
+
+/// `TextureOpVoronoi.getMonochromeOutput`.
+fn voronoi_row(
+    permutation: &[u8; 512],
+    offsets: &[i16],
+    cell_x: i32,
+    cell_y: i32,
+    output_type: i32,
+    distance_metric: i32,
+    width_fractions: &[i32],
+    height_fractions: &[i32],
+    n: usize,
+) -> Vec<[i32; 3]> {
+    let mut out = Vec::with_capacity(n * n);
+    for row in 0..n {
+        let scaled_y = cell_y * height_fractions[row] + 2048;
+        for col in 0..n {
+            let scaled_x = cell_x * width_fractions[col] + 2048;
+            let (mut nearest, mut second, mut third, mut fourth) =
+                (i32::MAX, i32::MAX, i32::MAX, i32::MAX);
+            for cy in (scaled_y >> 12) - 1..=(scaled_y >> 12) + 1 {
+                let wrapped = if cell_y <= cy { cy - cell_y } else { cy };
+                let perm_y = i32::from(permutation[(wrapped & 0xFF) as usize]);
+                for cx in (scaled_x >> 12) - 1..=(scaled_x >> 12) + 1 {
+                    let wrapped = if cell_x <= cx { cx - cell_x } else { cx };
+                    let perm_idx = i32::from(permutation[((wrapped + perm_y) & 0xFF) as usize]) * 2;
+                    let mut dx = -(cx << 12) + scaled_x - i32::from(offsets[perm_idx as usize]);
+                    let mut dy =
+                        scaled_y - i32::from(offsets[(perm_idx + 1) as usize]) - (cy << 12);
+                    let dist = match distance_metric {
+                        1 => dy * dy + dx * dx >> 12,
+                        3 => {
+                            dx = dx.abs();
+                            dy = dy.abs();
+                            dy.max(dx)
+                        }
+                        4 => {
+                            let dx_root =
+                                (f64::from(dx.abs() as f32 / 4096.0).sqrt() * 4096.0) as i32;
+                            let dy_root =
+                                (f64::from(dy.abs() as f32 / 4096.0).sqrt() * 4096.0) as i32;
+                            let sum = dy_root + dx_root;
+                            sum * sum >> 12
+                        }
+                        5 => {
+                            dx *= dx;
+                            dy *= dy;
+                            (f64::from((dy + dx) as f32 / 1.677_721_6e7).sqrt().sqrt() * 4096.0)
+                                as i32
+                        }
+                        2 => dx.abs() + dy.abs(),
+                        _ => {
+                            (f64::from((dy * dy + dx * dx) as f32 / 1.677_721_6e7).sqrt() * 4096.0)
+                                as i32
+                        }
+                    };
+                    if dist < nearest {
+                        fourth = third;
+                        third = second;
+                        second = nearest;
+                        nearest = dist;
+                    } else if dist < second {
+                        fourth = third;
+                        third = second;
+                        second = dist;
+                    } else if third > dist {
+                        fourth = third;
+                        third = dist;
+                    } else if dist < fourth {
+                        fourth = dist;
+                    }
+                }
+            }
+            let value = match output_type {
+                0 => nearest,
+                1 => second,
+                2 => second - nearest,
+                3 => third,
+                4 => fourth,
+                _ => 0,
+            };
+            out.push([value; 3]);
+        }
+    }
+    out
 }
