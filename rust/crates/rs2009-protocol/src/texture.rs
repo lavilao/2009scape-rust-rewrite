@@ -104,6 +104,24 @@ enum Node {
     Texture(u16),
     /// 39 / 18: a sprite from cache index 8, optionally tiled.
     Sprite { id: u16, tiled: bool },
+    /// 13: hashed noise, no inputs at all.
+    Noise,
+    /// 26: two level threshold.
+    Binary { min: i32, max: i32 },
+    /// 11
+    ColorMultiply { multipliers: [i32; 3] },
+    /// 25
+    ColorReplace {
+        tolerance: i32,
+        multipliers: [i32; 3],
+        target: [i32; 3],
+    },
+    /// 19
+    PolarDistort { amplitude: i32 },
+    /// 32
+    BumpMap { strength: i32, light: [i32; 3] },
+    /// 23
+    Kaleidoscope,
     /// 34: `TextureOpPerlinNoise`, with its `postDecode` state.
     Perlin {
         normalize: bool,
@@ -523,6 +541,9 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
     let mut perlin_freq_x = 4i32;
     let mut perlin_freq_y = 4i32;
     let mut perlin_seed = 0i32;
+    let mut bump_strength = 4096i32;
+    let mut bump_azimuth = 3216i32;
+    let mut bump_elevation = 3216i32;
     let mut stripe_count = 0i32;
     let mut stripe_width = 0i32;
     let mut range_min = 1024i32;
@@ -730,7 +751,6 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
                     *v = i32::from(u8(c)?);
                 }
             }
-            (25, 4) => c.skip(3)?,
             (27, 0) => stripe_count = i32::from(u8(c)?),
             (27, 1) => stripe_width = i32::from(c.u16()?),
             (27, 2) => {
@@ -751,6 +771,66 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
             }
             (30, 0) => range_min = i32::from(c.u16()?),
             (30, 1) => range_max = i32::from(c.u16()?),
+            (11, 0) => {
+                if let Node::ColorMultiply { multipliers } = &mut node {
+                    multipliers[0] = i32::from(c.u16()?);
+                }
+            }
+            (11, 1) => {
+                if let Node::ColorMultiply { multipliers } = &mut node {
+                    multipliers[1] = i32::from(c.u16()?);
+                }
+            }
+            (11, 2) => {
+                if let Node::ColorMultiply { multipliers } = &mut node {
+                    multipliers[2] = i32::from(c.u16()?);
+                }
+            }
+            (19, 0) => {
+                if let Node::PolarDistort { amplitude } = &mut node {
+                    *amplitude = i32::from(c.u16()?) << 4;
+                }
+            }
+            (25, 0) => {
+                if let Node::ColorReplace { tolerance, .. } = &mut node {
+                    *tolerance = i32::from(c.u16()?);
+                }
+            }
+            (25, 1) => {
+                if let Node::ColorReplace { multipliers, .. } = &mut node {
+                    multipliers[2] = i32::from(c.u16()?);
+                }
+            }
+            (25, 2) => {
+                if let Node::ColorReplace { multipliers, .. } = &mut node {
+                    multipliers[1] = i32::from(c.u16()?);
+                }
+            }
+            (25, 3) => {
+                if let Node::ColorReplace { multipliers, .. } = &mut node {
+                    multipliers[0] = i32::from(c.u16()?);
+                }
+            }
+            (25, 4) => {
+                let packed = i32::from(u8(c)?) << 16 | i32::from(u8(c)?) << 8 | i32::from(u8(c)?);
+                if let Node::ColorReplace { target, .. } = &mut node {
+                    // The original masks the blue channel to zero here.
+                    *target = [(packed & 0xFF0000) << 4, packed >> 4 & 0xFF0, 0];
+                }
+            }
+            (26, 0) => {
+                if let Node::Binary { min, .. } = &mut node {
+                    *min = i32::from(c.u16()?);
+                }
+            }
+            (26, 1) => {
+                if let Node::Binary { max, .. } = &mut node {
+                    *max = i32::from(c.u16()?);
+                }
+            }
+            (32, 0) => bump_strength = i32::from(c.u16()?),
+            (32, 1) => bump_azimuth = i32::from(c.u16()?),
+            (32, 2) => bump_elevation = i32::from(c.u16()?),
             (34, 0) => perlin_normalize = u8(c)? == 1,
             (34, 1) => perlin_octaves = i32::from(u8(c)?),
             (34, 2) => {
@@ -780,6 +860,9 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
     if let Node::Range { min, span } = &mut node {
         *min = range_min;
         *span = range_max - range_min;
+    }
+    if kind == 32 {
+        node = Node::bump_map(bump_strength, bump_azimuth, bump_elevation);
     }
     if kind == 34 {
         node = Node::perlin(
@@ -884,6 +967,7 @@ struct Evaluator<'a> {
     width_fractions: Vec<i32>,
     height_fractions: Vec<i32>,
     sine: [i32; 256],
+    cosine: [i32; 256],
     images: Vec<Option<Image>>,
     busy: Vec<bool>,
     stack: &'a mut Vec<u16>,
@@ -1319,6 +1403,119 @@ impl Evaluator<'_> {
                 }
                 pixels
             }
+            Node::Noise => (0..n * n)
+                .map(|i| {
+                    let x = self.width_fractions[i % n];
+                    let y = self.height_fractions[i / n];
+                    [hash_noise(x, y) % 4096; 3]
+                })
+                .collect(),
+            Node::Binary { min, max } => (0..n * n)
+                .map(|i| {
+                    let value = Self::px(children, 0, i, 0);
+                    [if *min <= value && value <= *max { ONE } else { 0 }; 3]
+                })
+                .collect(),
+            Node::ColorMultiply { multipliers } => (0..n * n)
+                .map(|i| {
+                    let (r, g, b) = (
+                        Self::px(children, 0, i, 0),
+                        Self::px(children, 0, i, 1),
+                        Self::px(children, 0, i, 2),
+                    );
+                    // RT4's channel mix-up is preserved: the equal-channel
+                    // case swaps green and blue.
+                    if r == b && g == b {
+                        [
+                            multipliers[0] * r >> 12,
+                            b * multipliers[1] >> 12,
+                            g * multipliers[2] >> 12,
+                        ]
+                    } else {
+                        *multipliers
+                    }
+                })
+                .collect(),
+            Node::ColorReplace {
+                tolerance,
+                multipliers,
+                target,
+            } => (0..n * n)
+                .map(|i| {
+                    let (r, g, b) = (
+                        Self::px(children, 0, i, 0),
+                        Self::px(children, 0, i, 1),
+                        Self::px(children, 0, i, 2),
+                    );
+                    if (r - target[0]).abs() > *tolerance {
+                        [r, g, b]
+                    } else if (g - target[1]).abs() > *tolerance {
+                        [r, g, b]
+                    } else if (b - target[2]).abs() <= *tolerance {
+                        [
+                            multipliers[0] * r >> 12,
+                            multipliers[1] * g >> 12,
+                            multipliers[2] * b >> 12,
+                        ]
+                    } else {
+                        [r, g, b]
+                    }
+                })
+                .collect(),
+            Node::PolarDistort { amplitude } => {
+                let mask = n - 1;
+                (0..n * n)
+                    .map(|i| {
+                        let (col, row) = (i % n, i / n);
+                        let angle = (Self::px(children, 1, i, 0) * 255 >> 12) & 0xFF;
+                        let radius = Self::px(children, 2, i, 0) * *amplitude >> 12;
+                        let dx = radius * self.cosine[angle as usize] >> 12;
+                        let dy = self.sine[angle as usize] * radius >> 12;
+                        let src_x = ((dx >> 12) + col as i32) as usize & mask;
+                        let src_y = ((dy >> 12) + row as i32) as usize & mask;
+                        children[0][src_y * n + src_x]
+                    })
+                    .collect()
+            }
+            Node::BumpMap { strength, light } => {
+                let width_scale = if n == 64 { 2048 } else { 4096 };
+                let bump_scale = width_scale * *strength >> 12;
+                let mask = n - 1;
+                let lookup = normal_brightness();
+                (0..n * n)
+                    .map(|i| {
+                        let (col, row) = (i % n, i / n);
+                        let cur = row * n;
+                        let prev = ((row + mask) & mask) * n;
+                        let next = ((row + 1) & mask) * n;
+                        let left = (col + mask) & mask;
+                        let right = (col + 1) & mask;
+                        let dx = (children[0][cur + left][0] - children[0][cur + right][0])
+                            * bump_scale
+                            >> 12;
+                        let dy = bump_scale * (children[0][next + col][0] - children[0][prev + col][0])
+                            >> 12;
+                        let abs_dx = (dx >> 4).abs().min(255);
+                        let abs_dy = (dy >> 4).abs().min(255);
+                        let index = ((abs_dy * (abs_dy + 1) >> 1) + abs_dx) as usize;
+                        let normal_z = i32::from(lookup[index]);
+                        let normal_y = dy * normal_z >> 8;
+                        let normal_x = normal_z * dx >> 8;
+                        let dot_y = normal_y * light[1] >> 12;
+                        let dot_x = light[0] * normal_x >> 12;
+                        let scaled_z = normal_z * 4096 >> 8;
+                        let dot_z = scaled_z * light[2] >> 12;
+                        [dot_z + dot_y + dot_x; 3]
+                    })
+                    .collect()
+            }
+            Node::Kaleidoscope => (0..n * n)
+                .map(|i| {
+                    let (col, row) = (i % n, i / n);
+                    let (mx, my) = polar_sector(col, row, n, &self.width_fractions);
+                    children[0][my * n + mx]
+                })
+                .collect(),
             Node::Unsupported(_) => return None,
         };
         Some(Arc::new(pixels))
@@ -1353,6 +1550,7 @@ fn render_graph(
         width_fractions: fractions.clone(),
         height_fractions: fractions,
         sine,
+        cosine,
         images: vec![None; graph.ops.len()],
         busy: vec![false; graph.ops.len()],
         stack,
@@ -1729,5 +1927,86 @@ impl Node {
                 }
             }
         }
+    }
+}
+
+/// `MonochromeImageCache.normalBrightnessLookup`.
+fn normal_brightness() -> &'static [u8] {
+    static LOOKUP: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    LOOKUP.get_or_init(|| {
+        let mut table = Vec::with_capacity(32896);
+        for i in 0..256i32 {
+            for j in 0..=i {
+                let denom = f64::from(j * j + i * i + 65535) / 65535.0;
+                table.push((255.0 / denom.sqrt()) as u8);
+            }
+        }
+        table
+    })
+}
+
+/// `TextureOpNoise.hashNoise`.
+fn hash_noise(x: i32, y: i32) -> i32 {
+    let hash = y.wrapping_add(x.wrapping_mul(57));
+    let shifted = hash ^ (hash << 1);
+    let inner = shifted
+        .wrapping_mul(shifted)
+        .wrapping_mul(15731)
+        .wrapping_add(789221);
+    let value = shifted
+        .wrapping_mul(inner)
+        .wrapping_add(1376312589)
+        & i32::MAX;
+    4096 - value / 262144
+}
+
+/// `TextureOpKaleidoscope.mapPolarSector`.
+fn polar_sector(col: usize, row: usize, n: usize, fractions: &[i32]) -> (usize, usize) {
+    let x = fractions[col];
+    let y = fractions[row];
+    let angle = f64::from(x - 2048).atan2(f64::from(y - 2048));
+    let (c, r) = (col as i32, row as i32);
+    let n = n as i32;
+    let (mx, my) = if angle >= -3.141_592_653_589_793 && angle <= -2.356_194_490_192_345 {
+        (r, c)
+    } else if angle <= -1.570_796_326_794_896_6 && angle >= -2.356_194_490_192_345 {
+        (c, r)
+    } else if angle <= -0.785_398_163_397_448_3 && angle >= -1.570_796_326_794_896_6 {
+        (n - r, c)
+    } else if angle <= 0.0 && angle >= -0.785_398_163_397_448_3 {
+        (c, n - r)
+    } else if angle >= 0.0 && angle <= 0.785_398_163_397_448_3 {
+        (n - c, n - r)
+    } else if angle >= 0.785_398_163_397_448_3 && angle <= 1.570_796_326_794_896_6 {
+        (n - r, n - c)
+    } else if angle >= 1.570_796_326_794_896_6 && angle <= 2.356_194_490_192_345 {
+        (r, n - c)
+    } else if angle >= 2.356_194_490_192_345 && angle <= 3.141_592_653_589_793 {
+        (n - c, r)
+    } else {
+        (c, r)
+    };
+    ((mx & (n - 1)) as usize, (my & (n - 1)) as usize)
+}
+
+impl Node {
+    /// `TextureOpBumpMap.computeDirectionVector`.
+    fn bump_map(strength: i32, azimuth: i32, elevation: i32) -> Node {
+        let cos_elevation = f64::from(elevation as f32 / 4096.0).cos();
+        let mut light = [
+            (cos_elevation * 4096.0 * f64::from(azimuth as f32 / 4096.0).sin()) as i32,
+            (f64::from(azimuth as f32 / 4096.0).cos() * cos_elevation * 4096.0) as i32,
+            (f64::from(elevation as f32 / 4096.0).sin() * 4096.0) as i32,
+        ];
+        let z_sq = light[2] * light[2] >> 12;
+        let y_sq = light[1] * light[1] >> 12;
+        let x_sq = light[0] * light[0] >> 12;
+        let magnitude = (f64::from(x_sq + y_sq + z_sq >> 12).sqrt() * 4096.0) as i32;
+        if magnitude != 0 {
+            for slot in light.iter_mut() {
+                *slot = (*slot << 12) / magnitude;
+            }
+        }
+        Node::BumpMap { strength, light }
     }
 }
