@@ -780,12 +780,23 @@ mod real_texture_tests {
         let brick = rs2009_protocol::texture::render_texture(&cache, 6, 64)
             .expect("cache texture 6 is sprite-backed brick");
         let sprite = &original.children[0];
-        let (w, h) = (usize::from(sprite.width), usize::from(sprite.height));
+        let (w, h) = (
+            usize::from(original.max_width),
+            usize::from(original.max_height),
+        );
+        let (sw, sh) = (usize::from(sprite.width), usize::from(sprite.height));
+        let (ox, oy) = (usize::from(sprite.offset_x), usize::from(sprite.offset_y));
         assert_eq!(brick.len(), 64 * 64 * 4);
         let mut colors = std::collections::HashSet::new();
         for y in 0..64 {
             for x in 0..64 {
-                let src = sprite.pixels[(y * h / 64) * w + (63 - x) * w / 64];
+                let (sx, sy) = ((63 - x) * w / 64, y * h / 64);
+                let src = sx
+                    .checked_sub(ox)
+                    .zip(sy.checked_sub(oy))
+                    .filter(|&(x, y)| x < sw && y < sh)
+                    .map(|(x, y)| sprite.pixels[y * sw + x])
+                    .unwrap_or(0);
                 let [_, r, g, b] = original.palette[usize::from(src)].to_be_bytes();
                 assert_eq!(&brick[(y * 64 + x) * 4..][..3], &[r, g, b]);
                 colors.insert([r, g, b]);

@@ -315,6 +315,7 @@ impl WorldAtlas {
     fn new(device: &wgpu::Device, cache_dir: Option<&std::path::Path>) -> Self {
         let image = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("530 material atlas"),
+            texture_binding_view_dimension: None,
             size: wgpu::Extent3d {
                 width: ATLAS_COLS * TILE_PIXELS,
                 height: (ATLAS_SLOTS as u32 / ATLAS_COLS) * TILE_PIXELS,
@@ -978,6 +979,7 @@ mod tests {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("world texture verification"),
+            texture_binding_view_dimension: None,
             size,
             mip_level_count: 1,
             sample_count: 1,

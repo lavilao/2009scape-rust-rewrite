@@ -230,8 +230,10 @@ impl Evaluator<'_> {
         if matches!(op.kind, 18 | 39) {
             let pack = self.cache.sprite_pack(u16::try_from(op.a).ok()?).ok()??;
             let sprite = pack.children.first()?;
-            let (w, h) = (usize::from(sprite.width), usize::from(sprite.height));
-            if w == 0 || h == 0 {
+            let (w, h) = (usize::from(pack.max_width), usize::from(pack.max_height));
+            let (sw, sh) = (usize::from(sprite.width), usize::from(sprite.height));
+            let (ox, oy) = (usize::from(sprite.offset_x), usize::from(sprite.offset_y));
+            if w == 0 || h == 0 || sw == 0 || sh == 0 {
                 return None;
             }
             return Some(
@@ -243,9 +245,12 @@ impl Evaluator<'_> {
                         } else {
                             (x * w / n, y * h / n)
                         };
-                        let color = pack
-                            .palette
-                            .get(usize::from(sprite.pixels[sy * w + sx]))
+                        let color = sx
+                            .checked_sub(ox)
+                            .zip(sy.checked_sub(oy))
+                            .filter(|&(x, y)| x < sw && y < sh)
+                            .and_then(|(x, y)| sprite.pixels.get(y * sw + x))
+                            .and_then(|&pixel| pack.palette.get(usize::from(pixel)))
                             .copied()
                             .unwrap_or(0);
                         [
