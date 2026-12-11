@@ -50,12 +50,17 @@ fn hud_depth_state() -> wgpu::DepthStencilState {
 pub struct GpuVertex {
     pub pos: [f32; 3],
     pub color: [f32; 3],
+    pub uv: [f32; 2],
+    /// Cache texture id + 1. Zero selects the original flat face color.
+    pub material: u32,
 }
 
 impl GpuVertex {
-    const ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![
+    const ATTRS: [wgpu::VertexAttribute; 4] = wgpu::vertex_attr_array![
         0 => Float32x3,
         1 => Float32x3,
+        2 => Float32x2,
+        3 => Uint32,
     ];
 
     fn layout() -> wgpu::VertexBufferLayout<'static> {
@@ -80,16 +85,21 @@ struct Uniforms {
     sun: vec4<f32>,
 };
 @group(0) @binding(0) var<uniform> u: Uniforms;
+@group(0) @binding(1) var atlas: texture_2d<f32>;
 override srgb_target: bool = true;
 
 struct VsIn {
     @location(0) pos: vec3<f32>,
     @location(1) color: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) material: u32,
 };
 struct VsOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) color: vec3<f32>,
     @location(1) world: vec3<f32>,
+    @location(2) uv: vec2<f32>,
+    @location(3) @interpolate(flat) material: u32,
 };
 
 @vertex
@@ -98,6 +108,8 @@ fn vs_main(in: VsIn) -> VsOut {
     out.clip = u.view_proj * vec4<f32>(in.pos, 1.0);
     out.color = in.color;
     out.world = in.pos;
+    out.uv = in.uv;
+    out.material = in.material;
     return out;
 }
 
@@ -108,7 +120,19 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if n.y < 0.0 { n = -n; } // terrain is viewed from above
     let l = clamp(dot(n, normalize(u.sun.xyz)), 0.0, 1.0);
     let shade = 0.62 + 0.38 * l;
-    var rgb = in.color * shade;
+    var base = in.color;
+    if in.material > 0u && in.material <= 1024u {
+        let index = in.material - 1u;
+        let origin = vec2<i32>(i32(index % 16u), i32(index / 16u)) * 64;
+        let pixel = vec2<i32>(fract(in.uv) * 64.0);
+        let rgba = textureLoad(atlas, origin + pixel, 0);
+        // Alpha 0 marks unavailable slots; 1/255 is an authored cutout.
+        if rgba.a > 0.0 {
+            if rgba.a < 1.5 / 255.0 { discard; }
+            base = rgba.rgb;
+        }
+    }
+    var rgb = base * shade;
     if srgb_target {
         // Mesh colors are already sRGB. Undo that encoding before an sRGB
         // target encodes the output, otherwise all the colors wash out.
@@ -274,7 +298,100 @@ pub enum GpuFrameError {
 
 /// A live wgpu renderer bound to a window. `None` from [`GpuRenderer::new`]
 /// means "no adapter / no surface" and the caller must use software.
+/// World atlas: one slot per cache texture id, populated on first use.
+/// The original low-detail texture size is 64x64; unsupported graphs stay
+/// empty so the shader uses the material's average HSL color.
+const TILE_PIXELS: u32 = 64;
+const ATLAS_COLS: u32 = 16;
+const ATLAS_SLOTS: usize = 1024;
+
+struct WorldAtlas {
+    image: wgpu::Texture,
+    cache: Option<rs2009_protocol::cache::DiskCache>,
+    attempted: [bool; ATLAS_SLOTS],
+}
+
+impl WorldAtlas {
+    fn new(device: &wgpu::Device, cache_dir: Option<&std::path::Path>) -> Self {
+        let image = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("530 material atlas"),
+            size: wgpu::Extent3d {
+                width: ATLAS_COLS * TILE_PIXELS,
+                height: (ATLAS_SLOTS as u32 / ATLAS_COLS) * TILE_PIXELS,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        Self {
+            image,
+            cache: cache_dir.and_then(rs2009_protocol::cache::DiskCache::open_optional),
+            attempted: [false; ATLAS_SLOTS],
+        }
+    }
+
+    fn prepare(&mut self, queue: &wgpu::Queue, verts: &[GpuVertex]) {
+        let Some(cache) = &self.cache else {
+            return;
+        };
+        for v in verts {
+            let Some(id) = v.material.checked_sub(1).map(|id| id as usize) else {
+                continue;
+            };
+            let Some(once) = self.attempted.get_mut(id) else {
+                continue;
+            };
+            if std::mem::replace(once, true) {
+                continue;
+            }
+            if let Some(rgba) =
+                rs2009_protocol::texture::render_texture(cache, id as u16, TILE_PIXELS as usize)
+            {
+                self.upload(queue, id, rgba);
+            }
+        }
+    }
+
+    fn upload(&self, queue: &wgpu::Queue, id: usize, mut rgba: Vec<u8>) {
+        if id >= ATLAS_SLOTS || rgba.len() != (TILE_PIXELS * TILE_PIXELS * 4) as usize {
+            return;
+        }
+        for pixel in rgba.chunks_exact_mut(4) {
+            pixel[3] = if pixel[3] == 0 { 1 } else { pixel[3].max(2) };
+        }
+        let id = id as u32;
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &self.image,
+                mip_level: 0,
+                origin: wgpu::Origin3d {
+                    x: (id % ATLAS_COLS) * TILE_PIXELS,
+                    y: (id / ATLAS_COLS) * TILE_PIXELS,
+                    z: 0,
+                },
+                aspect: wgpu::TextureAspect::All,
+            },
+            &rgba,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(TILE_PIXELS * 4),
+                rows_per_image: Some(TILE_PIXELS),
+            },
+            wgpu::Extent3d {
+                width: TILE_PIXELS,
+                height: TILE_PIXELS,
+                depth_or_array_layers: 1,
+            },
+        );
+    }
+}
+
 pub struct GpuRenderer {
+    atlas: WorldAtlas,
     device: wgpu::Device,
     queue: wgpu::Queue,
     surface: wgpu::Surface<'static>,
@@ -302,7 +419,10 @@ pub struct GpuRenderer {
 impl GpuRenderer {
     /// Creates the GPU stack for `window`; `None` when the platform has no
     /// usable adapter or cannot create a surface (headless CI, no drivers).
-    pub fn new(window: std::sync::Arc<winit::window::Window>) -> Option<Self> {
+    pub fn new(
+        window: std::sync::Arc<winit::window::Window>,
+        cache_dir: Option<&std::path::Path>,
+    ) -> Option<Self> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance.create_surface(window.clone()).ok()?;
         let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
@@ -352,19 +472,35 @@ impl GpuRenderer {
         surface.configure(&device, &config);
         let depth = Self::make_depth(&device, config.width, config.height);
 
+        let atlas = WorldAtlas::new(&device, cache_dir);
+        let atlas_view = atlas.image.create_view(&Default::default());
         // ---- world pipeline (uniform: view_proj + sun) ----------------------
         let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("world-uniform-layout"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: wgpu::BufferSize::new(
+                            std::mem::size_of::<Uniforms>() as u64
+                        ),
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    count: None,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                },
+            ],
         });
         let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("world-uniforms"),
@@ -377,10 +513,16 @@ impl GpuRenderer {
         let world_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("world-bind"),
             layout: &uniform_layout,
-            entries: &[wgpu::BindGroupEntry {
-                binding: 0,
-                resource: uniform_buf.as_entire_binding(),
-            }],
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: uniform_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&atlas_view),
+                },
+            ],
         });
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("world.wgsl"),
@@ -441,6 +583,7 @@ impl GpuRenderer {
             usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::INDEX,
         });
         Some(Self {
+            atlas,
             device,
             queue,
             surface,
@@ -494,6 +637,7 @@ impl GpuRenderer {
 
     /// Replaces the static world mesh (terrain) for the loaded region.
     pub fn upload_terrain(&mut self, verts: &[GpuVertex], idx: &[u32]) {
+        self.atlas.prepare(&self.queue, verts);
         self.terrain_len = idx.len() as u32;
         self.terrain_vbuf = self.make_vbuf(verts);
         self.terrain_ibuf = self.make_ibuf(idx);
@@ -501,6 +645,7 @@ impl GpuRenderer {
 
     /// Replaces the static world-object mesh (l-file locs).
     pub fn upload_objects(&mut self, verts: &[GpuVertex], idx: &[u32]) {
+        self.atlas.prepare(&self.queue, verts);
         self.objects_len = idx.len() as u32;
         self.objects_vbuf = self.make_vbuf(verts);
         self.objects_ibuf = self.make_ibuf(idx);
@@ -508,6 +653,7 @@ impl GpuRenderer {
 
     /// Replaces the per-frame dynamic mesh (entity markers).
     pub fn upload_markers(&mut self, verts: &[GpuVertex], idx: &[u32]) {
+        self.atlas.prepare(&self.queue, verts);
         self.marker_len = idx.len() as u32;
         Self::write_dynamic(
             &self.device,

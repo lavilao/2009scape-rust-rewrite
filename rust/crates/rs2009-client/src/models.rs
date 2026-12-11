@@ -33,6 +33,7 @@ pub struct ModelMesh {
     pub verts: Vec<[f32; 3]>,
     pub tri: Vec<[u16; 3]>,
     pub colors: Vec<[f32; 3]>,
+    pub textures: Vec<Option<(u16, [[f32; 2]; 3])>>,
     /// Per-vertex animation label (None = static model).
     pub skins: Option<Vec<u8>>,
 }
@@ -52,7 +53,7 @@ impl ModelMesh {
                 .find_map(|&(from, to)| (from == value).then_some(to))
                 .unwrap_or(value)
         };
-        let (tri, colors) = model
+        let faces: Vec<_> = model
             .tri
             .iter()
             .copied()
@@ -61,16 +62,27 @@ impl ModelMesh {
             .filter_map(|(i, (triangle, &hsl))| {
                 let base = replace(hsl, recolors);
                 let material = model.tri_material.get(i).copied().unwrap_or_default();
+                let mut mapped = None;
                 let color = match material {
                     FaceMaterial::Hidden => return None,
                     FaceMaterial::Color => base,
                     FaceMaterial::Texture(id) => {
-                        texture_colors.get(replace(id, retextures)).unwrap_or(base)
+                        let id = replace(id, retextures);
+                        mapped = model.tri_uv.get(i).copied().flatten().map(|uv| (id, uv));
+                        texture_colors.get(id).unwrap_or(base)
                     }
                 };
-                Some((triangle, rs_hsl_to_rgb(color)))
+                Some((triangle, rs_hsl_to_rgb(color), mapped))
             })
-            .unzip();
+            .collect();
+        let mut tri = Vec::with_capacity(faces.len());
+        let mut colors = Vec::with_capacity(faces.len());
+        let mut textures = Vec::with_capacity(faces.len());
+        for (face, color, mapping) in faces {
+            tri.push(face);
+            colors.push(color);
+            textures.push(mapping);
+        }
         let verts: Vec<[f32; 3]> = (0..model.vx.len())
             .map(|i| [model.vx[i] as f32, model.vy[i] as f32, model.vz[i] as f32])
             .collect();
@@ -78,6 +90,7 @@ impl ModelMesh {
             verts,
             tri,
             colors,
+            textures,
             skins: model.skins.clone(),
         }
     }
@@ -119,6 +132,8 @@ impl CompositeMesh {
             let base = mesh.verts.len() as u16;
             mesh.verts.extend(part.verts.iter());
             mesh.colors.extend(part.colors.iter());
+            mesh.textures
+                .extend((0..part.tri.len()).map(|i| part.textures.get(i).copied().flatten()));
             mesh.tri.extend(
                 part.tri
                     .iter()
@@ -424,9 +439,10 @@ pub fn push_model(
             c[2] + (tint[2] - c[2]) * tint_amount,
         ]
     };
-    for (tri, color) in mesh.tri.iter().zip(mesh.colors.iter()) {
+    for (face, (tri, color)) in mesh.tri.iter().zip(mesh.colors.iter()).enumerate() {
+        let texture = mesh.textures.get(face).copied().flatten();
         let base = builder.verts.len() as u32;
-        for &v in tri {
+        for (corner, &v) in tri.iter().enumerate() {
             let mv = verts[v as usize];
             let mx = mv[0] * s;
             // cache models are authored with +Y down (height above the
@@ -438,6 +454,8 @@ pub fn push_model(
             builder.verts.push(crate::render_gpu::GpuVertex {
                 pos: [x + rx, ground + my, y + rz],
                 color: color_of(*color),
+                uv: texture.map_or([0.0; 2], |(_, uv)| uv[corner]),
+                material: texture.map_or(0, |(id, _)| u32::from(id) + 1),
             });
         }
         builder.idx.extend_from_slice(&[base, base + 1, base + 2]);
@@ -515,6 +533,7 @@ pub fn animate_mesh(mesh: &CompositeMesh, skeleton: &Skeleton, frame_idx: u16) -
         tri_color: vec![],
         tri_material: vec![],
         tri_alpha: None,
+        tri_uv: Vec::new(),
     };
     if let Some((frame, base)) = skeleton.frame(frame_idx) {
         if !mesh.groups.is_empty() {
@@ -745,5 +764,33 @@ mod native_cache_tests {
         assert!(seq.frame_ids[1..]
             .iter()
             .any(|&id| from_pose(&mut cache, id) != initial));
+    }
+}
+
+#[cfg(test)]
+mod real_texture_tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "needs the real 530 cache packaged by the release workflow"]
+    fn real_cache_native_brick_texture_has_original_pixels() {
+        let dir = std::env::var_os("RS2009_CACHE").expect("RS2009_CACHE");
+        let cache = DiskCache::open(Path::new(&dir)).unwrap();
+        let original = cache.sprite_pack(453).unwrap().unwrap();
+        let brick = rs2009_protocol::texture::render_texture(&cache, 6, 64)
+            .expect("cache texture 6 is sprite-backed brick");
+        let sprite = &original.children[0];
+        let (w, h) = (usize::from(sprite.width), usize::from(sprite.height));
+        assert_eq!(brick.len(), 64 * 64 * 4);
+        let mut colors = std::collections::HashSet::new();
+        for y in 0..64 {
+            for x in 0..64 {
+                let src = sprite.pixels[(y * h / 64) * w + (63 - x) * w / 64];
+                let [_, r, g, b] = original.palette[usize::from(src)].to_be_bytes();
+                assert_eq!(&brick[(y * 64 + x) * 4..][..3], &[r, g, b]);
+                colors.insert([r, g, b]);
+            }
+        }
+        assert!(colors.len() > 8);
     }
 }

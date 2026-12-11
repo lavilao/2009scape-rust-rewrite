@@ -650,7 +650,10 @@ impl ApplicationHandler for App {
         self.window = Some(window);
 
         if self.renderer != RendererChoice::Software {
-            match GpuRenderer::new(self.window.clone().expect("window just set")) {
+            match GpuRenderer::new(
+                self.window.clone().expect("window just set"),
+                self.cache_dir.as_deref(),
+            ) {
                 Some(gpu) => {
                     tracing::info!("renderer: wgpu GPU backend active");
                     self.gpu = Some(gpu);

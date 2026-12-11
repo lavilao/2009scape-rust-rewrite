@@ -140,6 +140,9 @@ pub struct ModelData {
     pub tri_material: Vec<FaceMaterial>,
     /// Per-triangle alpha (0 = opaque), when present.
     pub tri_alpha: Option<Vec<u8>>,
+    /// Per-face texture coordinates in original model space (RT4 planar
+    /// or implicit mappings). Empty for an untextured model.
+    pub tri_uv: Vec<Option<[[f32; 2]; 3]>>,
 }
 
 impl ModelData {
@@ -312,6 +315,68 @@ impl ModelData {
     }
 }
 
+/// Project a triangle to the authored planar texture basis (GlModel's
+/// texture type 0). The implicit mapping is the RT4 OpenGL default.
+fn face_uv(model: &ModelData, face: [u16; 3], mapping: Option<[u16; 3]>) -> Option<[[f32; 2]; 3]> {
+    let Some([p, m, n]) = mapping else {
+        return Some([[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]]);
+    };
+    let vertex = |i| {
+        let i = usize::from(i);
+        Some([
+            *model.vx.get(i)? as f32,
+            *model.vy.get(i)? as f32,
+            *model.vz.get(i)? as f32,
+        ])
+    };
+    let sub = |a: [f32; 3], b: [f32; 3]| [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    let origin = vertex(p)?;
+    let u = sub(vertex(m)?, origin);
+    let v = sub(vertex(n)?, origin);
+    let (uu, uv, vv) = (dot(u, u), dot(u, v), dot(v, v));
+    let det = uu * vv - uv * uv;
+    if det <= f32::EPSILON {
+        return None;
+    }
+    let mut result = [[0.0; 2]; 3];
+    for (dst, id) in result.iter_mut().zip(face) {
+        let delta = sub(vertex(id)?, origin);
+        let (du, dv) = (dot(delta, u), dot(delta, v));
+        *dst = [(du * vv - dv * uv) / det, (dv * uu - du * uv) / det];
+    }
+    Some(result)
+}
+
+fn apply_texture_mappings(
+    model: &mut ModelData,
+    pointers: &[Option<usize>],
+    mappings: &[Option<[u16; 3]>],
+) {
+    if !model
+        .tri_material
+        .iter()
+        .any(|mat| matches!(mat, FaceMaterial::Texture(_)))
+    {
+        return;
+    }
+    model.tri_uv = model
+        .tri
+        .iter()
+        .zip(&model.tri_material)
+        .zip(pointers)
+        .map(|((&face, mat), pointer)| {
+            if !matches!(mat, FaceMaterial::Texture(_)) {
+                return None;
+            }
+            match pointer {
+                None => face_uv(model, face, None),
+                Some(index) => face_uv(model, face, Some((*mappings.get(*index)?)?)),
+            }
+        })
+        .collect();
+}
+
 /// Fixed-point sine/cosine in 16.16 units for a 2048-unit angle, matching
 /// the client's `SINE`/`COSINE` tables.
 /// The 11-bit angle unpacking from rt4-client's AnimFrame.java.
@@ -425,6 +490,7 @@ fn decode_model_old(data: &[u8]) -> Result<ModelData, CacheError> {
         tri_color: Vec::with_capacity(triangle_count),
         tri_material: Vec::with_capacity(triangle_count),
         tri_alpha: has_face_alphas.then(|| Vec::with_capacity(triangle_count)),
+        tri_uv: Vec::new(),
     };
 
     // vertices: flags in one section, per-axis deltas in their own
@@ -473,12 +539,14 @@ fn decode_model_old(data: &[u8]) -> Result<ModelData, CacheError> {
         (triangle_alpha_at != usize::MAX).then(|| Cursor::new(data, triangle_alpha_at));
     let mut tri_skins =
         (triangle_skin_at != usize::MAX).then(|| Cursor::new(data, triangle_skin_at));
+    let mut texture_pointers = Vec::new();
     for _ in 0..triangle_count {
         let color = colors.u16()? as u16;
         let flags = draw_types.as_mut().map_or(Ok(0), Cursor::u8)?;
         let alpha = alphas.as_mut().map_or(Ok(0), Cursor::u8)? as u8;
         // In the old format, bit 1 means the color word holds a texture id.
         let textured = flags & 2 != 0 && color != u16::MAX;
+        texture_pointers.push(textured.then_some((flags >> 2) as usize));
         model.tri_color.push(if textured { 127 } else { color });
         model.tri_material.push(if alpha == 255 {
             FaceMaterial::Hidden
@@ -554,6 +622,14 @@ fn decode_model_old(data: &[u8]) -> Result<ModelData, CacheError> {
             }
         }
     }
+    if textured_triangle_count > 0 {
+        let mut r = Cursor::new(data, face_mappings_at);
+        let mut mappings = Vec::with_capacity(textured_triangle_count);
+        for _ in 0..textured_triangle_count {
+            mappings.push(Some([r.u16()? as u16, r.u16()? as u16, r.u16()? as u16]));
+        }
+        apply_texture_mappings(&mut model, &texture_pointers, &mappings);
+    }
     Ok(model)
 }
 
@@ -585,11 +661,13 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
 
     // texture render types at offset 0, then the classic sections
     let mut tex_types = Cursor::new(data, 0);
+    let mut mapping_types = Vec::with_capacity(tex_faces);
     let mut t_flat = 0usize; // type 0 (flat textured faces)
     let mut t_geo = 0usize; // types 1..=3 (geometric textured faces)
     let mut t_geo2 = 0usize; // type 2 (carry an extra UV pair)
     for _ in 0..tex_faces {
         let t = tex_types.u8()? as u8;
+        mapping_types.push(t);
         if t == 0 {
             t_flat += 1;
         }
@@ -660,6 +738,7 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
     off += vy_sub;
     let vertices_z_at = off;
     off += vz_sub;
+    let face_mappings_at = off;
     // trailing texture geometry sections, fit byte-exact against the real
     // cache: type-0 faces carry 6 bytes, types 1..=3 carry 15 and type-2
     // faces carry 2 more (RuneLite's decoder targets the later OSRS layout
@@ -681,6 +760,7 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
         tri_color: Vec::with_capacity(face_count),
         tri_material: Vec::with_capacity(face_count),
         tri_alpha: has_transparency.then(|| Vec::with_capacity(face_count)),
+        tri_uv: Vec::new(),
     };
 
     // vertices: flags, then per-axis signed-smart deltas, then groups
@@ -730,6 +810,7 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
     let mut textures =
         (face_textures_at != usize::MAX).then(|| Cursor::new(data, face_textures_at));
     let mut tex_coords = Cursor::new(data, tex_coords_at);
+    let mut texture_pointers = Vec::new();
     for _ in 0..face_count {
         model.tri_color.push(colors.u16()? as u16);
         let render_type = render_types.as_mut().map_or(Ok(0), Cursor::u8)?;
@@ -745,9 +826,11 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
         }
         let texture_id = textures.as_mut().map_or(Ok(0), Cursor::u16)? as u16;
         let texture = if texture_id != 0 && texture_id != u16::MAX {
-            let _ = tex_coords.u8()?; // texture coordinate pointer
+            let coord = if tex_faces == 0 { 0 } else { tex_coords.u8()? };
+            texture_pointers.push(coord.checked_sub(1).map(|coord| coord as usize));
             Some(texture_id - 1)
         } else {
+            texture_pointers.push(None);
             None
         };
         model
@@ -809,6 +892,18 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
             }
         }
     }
+    let mut r = Cursor::new(data, face_mappings_at);
+    let mut mappings = Vec::with_capacity(tex_faces);
+    for kind in mapping_types {
+        // Cylindrical, cube and spherical HD mappings need a different
+        // transform. Keep their original average colors until supported.
+        mappings.push(if kind == 0 {
+            Some([r.u16()? as u16, r.u16()? as u16, r.u16()? as u16])
+        } else {
+            None
+        });
+    }
+    apply_texture_mappings(&mut model, &texture_pointers, &mappings);
     Ok(model)
 }
 
@@ -1506,6 +1601,7 @@ mod tests {
             tri_color: vec![0],
             tri_material: vec![],
             tri_alpha: None,
+            tri_uv: Vec::new(),
         };
         let (x0, z0) = (m.vx[0], m.vz[0]);
         for _ in 0..4 {
@@ -1525,6 +1621,7 @@ mod tests {
             tri_color: vec![0],
             tri_material: vec![],
             tri_alpha: None,
+            tri_uv: Vec::new(),
         };
         m.mirror_z();
         assert_eq!(m.vz, vec![0, 0, -1]);
@@ -1542,6 +1639,7 @@ mod tests {
             tri_color: vec![],
             tri_material: vec![],
             tri_alpha: None,
+            tri_uv: Vec::new(),
         };
         let g = m.vertex_groups().unwrap();
         assert_eq!(g[0], vec![0, 3]);
@@ -1559,6 +1657,7 @@ mod tests {
             tri_color: vec![],
             tri_material: vec![],
             tri_alpha: None,
+            tri_uv: Vec::new(),
         };
         let map = Framemap {
             types: vec![1],
@@ -1586,6 +1685,7 @@ mod tests {
             tri_color: vec![],
             tri_material: vec![],
             tri_alpha: None,
+            tri_uv: Vec::new(),
         };
         // pivot label 0 covers both vertices (implicit, translation 0);
         // rotate label 1 (same bones) 90 degrees about the Y axis
@@ -1604,6 +1704,24 @@ mod tests {
         assert_eq!(m.vx, vec![64, 64]);
         assert_eq!(m.vy, vec![0, 0]);
         assert_eq!(m.vz, vec![64, -64]);
+    }
+
+    #[test]
+    fn planar_texture_uses_the_authored_triangle_basis() {
+        let model = ModelData {
+            vx: vec![0, 256, 0, 128],
+            vy: vec![0, 0, 256, 128],
+            vz: vec![0; 4],
+            ..Default::default()
+        };
+        assert_eq!(
+            face_uv(&model, [1, 2, 3], Some([0, 1, 2])),
+            Some([[1.0, 0.0], [0.0, 1.0], [0.5, 0.5]])
+        );
+        assert_eq!(
+            face_uv(&model, [1, 2, 3], None),
+            Some([[0.0, 1.0], [1.0, 1.0], [0.0, 0.0]])
+        );
     }
 
     #[test]
@@ -1627,6 +1745,7 @@ mod tests {
                 tri_color: vec![],
                 tri_material: vec![],
                 tri_alpha: None,
+                tri_uv: Vec::new(),
             };
             let frame = FrameDef {
                 index_frame_ids: vec![0],
