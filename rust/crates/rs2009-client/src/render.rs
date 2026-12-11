@@ -68,7 +68,14 @@ impl Screen {
     }
 
     /// Source-over compositing of one pixel with an explicit coverage value.
-    fn blend_px(&mut self, idx: usize, color: u32, a: u32) {
+    pub(crate) fn blend_px(&mut self, idx: usize, color: u32, a: u32) {
+        if a == 0 {
+            return;
+        }
+        if a == 255 {
+            self.buf[idx] = color | 0xFF_00_00_00;
+            return;
+        }
         let dst = self.buf[idx];
         let dst_a = (dst >> 24) & 0xFF;
         let out_a = a + dst_a * (255 - a) / 255;

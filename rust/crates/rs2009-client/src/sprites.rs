@@ -73,8 +73,7 @@ impl SpriteCache {
         }
     }
 
-    /// Draws `child` of `pack` 1:1 at (`x`, `y`); palette index 0 is
-    /// transparent. Returns the child's drawn size.
+    /// Draws a child on its original canvas at (`x`, `y`).
     pub fn draw(
         screen: &mut Screen,
         pack: &SpritePack,
@@ -82,32 +81,55 @@ impl SpriteCache {
         x: i32,
         y: i32,
     ) -> (u32, u32) {
+        Self::draw_where(screen, pack, child, x, y, |_, _| true)
+    }
+
+    pub(crate) fn draw_where(
+        screen: &mut Screen,
+        pack: &SpritePack,
+        child: usize,
+        x: i32,
+        y: i32,
+        visible: impl Fn(i32, i32) -> bool,
+    ) -> (u32, u32) {
         let Some(c) = pack.children.get(child) else {
             return (0, 0);
         };
-        let (w, h) = (c.width as usize, c.height as usize);
-        for row in 0..h {
-            let py = y + row as i32 + c.offset_y as i32;
-            if py < 0 || py >= screen.height as i32 {
-                continue;
-            }
-            for col in 0..w {
-                let idx = c.pixels[row * w + col] as usize;
-                if idx == 0 {
-                    continue; // transparent
+        let (w, h) = (i32::from(c.width), i32::from(c.height));
+        let x = x + i32::from(c.offset_x);
+        let y = y + i32::from(c.offset_y);
+        for py in y.max(0)..(y + h).min(screen.height as i32) {
+            for px in x.max(0)..(x + w).min(screen.width as i32) {
+                if visible(px, py) {
+                    let src = ((py - y) * w + (px - x)) as usize;
+                    let dst = py as usize * screen.width + px as usize;
+                    draw_pixel(screen, pack, c, src, dst);
                 }
-                let Some(rgb) = pack.palette.get(idx) else {
-                    continue;
-                };
-                let px = x + col as i32 + c.offset_x as i32;
-                if px < 0 || px >= screen.width as i32 {
-                    continue;
-                }
-                screen.buf[py as usize * screen.width + px as usize] =
-                    0xFF_00_00_00 | (rgb & 0xFF_FF_FF);
             }
         }
-        (c.width as u32, c.height as u32)
+        (u32::from(c.width), u32::from(c.height))
+    }
+
+    /// Draws a named pack's authored canvas centered over a point on the HUD.
+    pub(crate) fn draw_centered_named(
+        &mut self,
+        screen: &mut Screen,
+        name: &'static str,
+        child: usize,
+        x: i32,
+        y: i32,
+    ) -> bool {
+        let Some(pack) = self.pack_named(name) else {
+            return false;
+        };
+        Self::draw(
+            screen,
+            &pack,
+            child,
+            x - i32::from(pack.max_width) / 2,
+            y - i32::from(pack.max_height) / 2,
+        )
+        .0 != 0
     }
 
     /// Draws child `child` of pack `group` at (`x`, `y`) — convenience
@@ -123,8 +145,7 @@ impl SpriteCache {
         let Some(pack) = self.pack(group) else {
             return false;
         };
-        Self::draw(screen, &pack, child, x, y);
-        true
+        Self::draw(screen, &pack, child, x, y).0 != 0
     }
 
     pub fn draw_named(
@@ -183,12 +204,8 @@ impl SpriteCache {
                 } else {
                     (dx - x) * sw / w
                 };
-                let index = sprite.pixels[(sy * sw + sx) as usize] as usize;
-                if index != 0 {
-                    if let Some(color) = pack.palette.get(index) {
-                        screen.buf[dst + dx as usize] = 0xFF000000 | color;
-                    }
-                }
+                let src = (sy * sw + sx) as usize;
+                draw_pixel(screen, pack, sprite, src, dst + dx as usize);
             }
         }
     }
@@ -199,6 +216,25 @@ impl SpriteCache {
     }
 }
 
+fn draw_pixel(
+    screen: &mut Screen,
+    pack: &SpritePack,
+    sprite: &SpriteChild,
+    src: usize,
+    dst: usize,
+) {
+    let index = usize::from(sprite.pixels[src]);
+    let alpha = sprite
+        .alpha
+        .as_ref()
+        .map_or(if index == 0 { 0 } else { 255 }, |a| a[src]);
+    if alpha != 0 {
+        if let Some(&rgb) = pack.palette.get(index) {
+            screen.blend_px(dst, rgb, u32::from(alpha));
+        }
+    }
+}
+
 /// The login-screen constants (ids verified against the real 530 cache
 /// with the sprite probe): the 956x503 title background, the logo and
 /// the two title buttons.
@@ -206,31 +242,30 @@ pub const TITLE_BG_GROUP: u16 = 1407;
 pub const LOGO_NAME: &str = "logo";
 pub const TITLE_BUTTON_NAME: &str = "titlebutton";
 
-/// The game-frame tab icons (interface 548 children c27..c33 left row,
-/// c45..c51 right row) with their sprite ids — combat, skills, quest,
-/// inventory, equipment, prayer, magic, friends, ignore, clan chat,
-/// settings, emotes, music, run.
-pub const TAB_ICONS: [(&str, u16, u16, u16); 14] = [
-    // (label, sprite group, 548 child, row position hint)
-    ("Combat", 1242, 27, 0),
-    ("Skills", 904, 28, 0),
-    ("Quests", 905, 29, 1),
-    ("Inventory", 1241, 30, 2),
-    ("Equipment", 907, 31, 3),
-    ("Prayer", 908, 32, 4),
-    ("Magic", 909, 33, 5),
-    ("Friends", 168, 45, 0),
-    ("Ignore", 898, 46, 1),
-    ("Clan", 899, 47, 2),
-    ("Settings", 900, 48, 3),
-    ("Emotes", 901, 49, 4),
-    ("Music", 902, 50, 5),
-    ("Run", 903, 51, 6),
-];
-
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sprite_alpha_composites_into_the_transparent_hud() {
+        let pack = SpritePack {
+            max_width: 2,
+            max_height: 1,
+            palette: vec![0, 0xff0000],
+            children: vec![SpriteChild {
+                offset_x: 0,
+                offset_y: 0,
+                width: 2,
+                height: 1,
+                pixels: vec![1, 0],
+                alpha: Some(vec![128; 2]),
+            }],
+        };
+        let mut screen = Screen::new(2, 1);
+        screen.buf[0] = 0xff0000ff;
+        SpriteCache::draw(&mut screen, &pack, 0, 0, 0);
+        assert_eq!(screen.buf, [0xff80007f, 0x80000000]);
+    }
 
     #[test]
     fn draws_a_two_color_sprite() {
@@ -244,6 +279,7 @@ mod tests {
                 width: 2,
                 height: 1,
                 pixels: vec![1, 1],
+                alpha: None,
             }],
         };
         let mut screen = Screen::new(4, 4);
@@ -267,6 +303,7 @@ mod tests {
                 width: 4,
                 height: 4,
                 pixels: vec![1; 16],
+                alpha: None,
             }],
         };
         let mut screen = Screen::new(2, 2);
@@ -313,21 +350,21 @@ mod cache_tests {
     }
 }
 
-/// The full-screen/re-sizable frame's tab order (746:41–54, 56–69).
-/// Label, server button id, and child in the `side_icons` pack.
-pub const HUD_TABS: [(&str, u8, usize); 14] = [
-    ("Follower", 48, 15),
-    ("Combat", 41, 0),
-    ("Skills", 42, 1),
-    ("Quests", 43, 2),
-    ("Inventory", 44, 3),
-    ("Equipment", 45, 4),
-    ("Prayer", 46, 5),
-    ("Magic", 47, 6),
-    ("Friends", 49, 7),
-    ("Ignore", 50, 8),
-    ("Clan", 51, 14),
-    ("Settings", 52, 10),
-    ("Emotes", 53, 11),
-    ("Music", 54, 12),
+/// Resizeable interface 746: label, server button id, and index-8 sprite group.
+/// These are individual packs in the 530 cache, not children of `side_icons`.
+pub const HUD_TABS: [(&str, u8, u16); 14] = [
+    ("Follower", 48, 1242),
+    ("Combat", 41, 168),
+    ("Skills", 42, 898),
+    ("Quests", 43, 899),
+    ("Inventory", 44, 900),
+    ("Equipment", 45, 901),
+    ("Prayer", 46, 902),
+    ("Magic", 47, 903),
+    ("Friends", 49, 904),
+    ("Ignore", 50, 905),
+    ("Clan", 51, 1241),
+    ("Settings", 52, 907),
+    ("Emotes", 53, 908),
+    ("Music", 54, 909),
 ];

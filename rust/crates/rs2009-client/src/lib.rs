@@ -16,6 +16,7 @@ pub mod app;
 pub mod audio;
 pub mod camera3;
 pub mod game;
+mod hud_icons;
 pub mod ifaces;
 pub mod itemdata;
 pub mod mesh;
