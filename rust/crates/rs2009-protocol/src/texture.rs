@@ -1413,7 +1413,11 @@ impl Evaluator<'_> {
             Node::Binary { min, max } => (0..n * n)
                 .map(|i| {
                     let value = Self::px(children, 0, i, 0);
-                    [if *min <= value && value <= *max { ONE } else { 0 }; 3]
+                    [if *min <= value && value <= *max {
+                        ONE
+                    } else {
+                        0
+                    }; 3]
                 })
                 .collect(),
             Node::ColorMultiply { multipliers } => (0..n * n)
@@ -1493,7 +1497,8 @@ impl Evaluator<'_> {
                         let dx = (children[0][cur + left][0] - children[0][cur + right][0])
                             * bump_scale
                             >> 12;
-                        let dy = bump_scale * (children[0][next + col][0] - children[0][prev + col][0])
+                        let dy = bump_scale
+                            * (children[0][next + col][0] - children[0][prev + col][0])
                             >> 12;
                         let abs_dx = (dx >> 4).abs().min(255);
                         let abs_dy = (dy >> 4).abs().min(255);
@@ -1953,10 +1958,7 @@ fn hash_noise(x: i32, y: i32) -> i32 {
         .wrapping_mul(shifted)
         .wrapping_mul(15731)
         .wrapping_add(789221);
-    let value = shifted
-        .wrapping_mul(inner)
-        .wrapping_add(1376312589)
-        & i32::MAX;
+    let value = shifted.wrapping_mul(inner).wrapping_add(1376312589) & i32::MAX;
     4096 - value / 262144
 }
 
