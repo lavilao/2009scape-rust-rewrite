@@ -21,15 +21,32 @@ const BRIGHTNESS: f64 = 0.7;
 
 /// Operator input arity, from each `TextureOp*` constructor's `super(n, mono)`.
 const ARITY: [u8; 40] = [
-    0, 0, 0, 0, 0, 1, 1, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 3, 1, 3, 1, 1, 1, 1, 1, 0, 0, 0, 1,
-    0, 1, 1, 0, 1, 0, 1, 0, 0,
+    0, 0, 0, 0, 0, 1, 1, 2, 1, 1, 1, 1, 0, 0, 0, 0, 0, 1, 0, 3, 1, 3, 1, 1, 1, 1, 1, 0, 0, 0, 1, 0,
+    1, 1, 0, 1, 0, 1, 0, 0,
 ];
 
 /// `super(n, true)` operators: they produce a monochrome output.
 fn is_mono(kind: u8) -> bool {
     matches!(
         kind,
-        0 | 2 | 3 | 4 | 8 | 12 | 13 | 14 | 15 | 16 | 24 | 26 | 27 | 28 | 29 | 31 | 32 | 34 | 35
+        0 | 2
+            | 3
+            | 4
+            | 8
+            | 12
+            | 13
+            | 14
+            | 15
+            | 16
+            | 24
+            | 26
+            | 27
+            | 28
+            | 29
+            | 31
+            | 32
+            | 34
+            | 35
             | 38
     )
 }
@@ -87,6 +104,16 @@ enum Node {
     Texture(u16),
     /// 39 / 18: a sprite from cache index 8, optionally tiled.
     Sprite { id: u16, tiled: bool },
+    /// 34: `TextureOpPerlinNoise`, with its `postDecode` state.
+    Perlin {
+        normalize: bool,
+        octaves: i32,
+        freq_x: i32,
+        freq_y: i32,
+        amplitudes: Vec<i16>,
+        frequencies: Vec<i16>,
+        permutation: Arc<[u8; 512]>,
+    },
     /// Ported decoder, maths still missing.
     Unsupported(u8),
 }
@@ -324,7 +351,9 @@ fn curve_table(mode: u8, markers: &[(i32, i32)]) -> Option<Vec<i16>> {
                 let a = next + weight - result - t;
                 let b = t - weight - a;
                 let frac_sq = frac * frac >> 12;
-                weight + (frac_sq * b >> 12) + (frac_sq * (frac * a >> 12) >> 12)
+                weight
+                    + (frac_sq * b >> 12)
+                    + (frac_sq * (frac * a >> 12) >> 12)
                     + ((result - t) * frac >> 12)
             }
             1 => {
@@ -478,10 +507,7 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
         20 => Node::Tile { h: 1, v: 1 },
         21 => Node::Interpolate,
         36 => Node::Texture(0),
-        18 => Node::Sprite {
-            id: 0,
-            tiled: true,
-        },
+        18 => Node::Sprite { id: 0, tiled: true },
         39 => Node::Sprite {
             id: 0,
             tiled: false,
@@ -491,6 +517,12 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
     let mut curve_mode = 0u8;
     let mut markers: Vec<(i32, i32)> = Vec::new();
     let mut perlin_octaves = 4i32;
+    let mut perlin_normalize = true;
+    let mut perlin_persistence = 1638i32;
+    let mut perlin_amplitudes: Vec<i16> = Vec::new();
+    let mut perlin_freq_x = 4i32;
+    let mut perlin_freq_y = 4i32;
+    let mut perlin_seed = 0i32;
     let mut stripe_count = 0i32;
     let mut stripe_width = 0i32;
     let mut range_min = 1024i32;
@@ -513,18 +545,75 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
                     }
                 }
             }
-            (4, 0) | (4, 1) | (5, 2) | (6, 2) | (7, 1) | (9, 2) | (15, 0) | (15, 1) | (15, 3) | (15, 4)
-            | (15, 5) | (15, 6) | (19, 1) | (21, 0) | (22, 0) | (23, 0) | (24, 0) | (28, 0)
-            | (28, 6) | (29, 1) | (30, 2) | (33, 1) | (34, 0) | (34, 3) | (34, 4) | (34, 5)
-            | (34, 6) | (38, 0) | (38, 2) => {
+            (4, 0)
+            | (4, 1)
+            | (5, 2)
+            | (6, 2)
+            | (7, 1)
+            | (9, 2)
+            | (15, 0)
+            | (15, 1)
+            | (15, 3)
+            | (15, 4)
+            | (15, 5)
+            | (15, 6)
+            | (19, 1)
+            | (21, 0)
+            | (22, 0)
+            | (23, 0)
+            | (24, 0)
+            | (28, 0)
+            | (28, 6)
+            | (29, 1)
+            | (30, 2)
+            | (33, 1)
+            | (38, 0)
+            | (38, 2) => {
                 c.skip(1)?;
             }
-            (4, 2) | (4, 3) | (4, 4) | (4, 5) | (4, 6) | (4, 7) | (11, 0) | (11, 1) | (11, 2)
-            | (15, 2) | (19, 0) | (25, 0) | (25, 1) | (25, 2) | (25, 3) | (26, 0) | (26, 1)
-            | (28, 1) | (28, 2) | (28, 3) | (28, 4) | (28, 5) | (28, 7) | (28, 8) | (31, 0)
-            | (31, 1) | (31, 2) | (31, 3) | (32, 0) | (32, 1) | (32, 2) | (33, 0) | (35, 0)
-            | (37, 0) | (37, 1) | (37, 2) | (37, 3) | (37, 4) | (37, 5) | (37, 6) | (38, 1)
-            | (38, 3) | (38, 4) => {
+            (4, 2)
+            | (4, 3)
+            | (4, 4)
+            | (4, 5)
+            | (4, 6)
+            | (4, 7)
+            | (11, 0)
+            | (11, 1)
+            | (11, 2)
+            | (15, 2)
+            | (19, 0)
+            | (25, 0)
+            | (25, 1)
+            | (25, 2)
+            | (25, 3)
+            | (26, 0)
+            | (26, 1)
+            | (28, 1)
+            | (28, 2)
+            | (28, 3)
+            | (28, 4)
+            | (28, 5)
+            | (28, 7)
+            | (28, 8)
+            | (31, 0)
+            | (31, 1)
+            | (31, 2)
+            | (31, 3)
+            | (32, 0)
+            | (32, 1)
+            | (32, 2)
+            | (33, 0)
+            | (35, 0)
+            | (37, 0)
+            | (37, 1)
+            | (37, 2)
+            | (37, 3)
+            | (37, 4)
+            | (37, 5)
+            | (37, 6)
+            | (38, 1)
+            | (38, 3)
+            | (38, 4) => {
                 c.skip(2)?;
             }
             (5, 0) => {
@@ -662,12 +751,24 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
             }
             (30, 0) => range_min = i32::from(c.u16()?),
             (30, 1) => range_max = i32::from(c.u16()?),
+            (34, 0) => perlin_normalize = u8(c)? == 1,
             (34, 1) => perlin_octaves = i32::from(u8(c)?),
             (34, 2) => {
-                if c.i16()? < 0 {
-                    c.skip(2 * perlin_octaves.max(0) as usize)?;
+                perlin_persistence = i32::from(c.i16()?);
+                if perlin_persistence < 0 {
+                    perlin_amplitudes.clear();
+                    for _ in 0..perlin_octaves.max(0) {
+                        perlin_amplitudes.push(c.i16()?);
+                    }
                 }
             }
+            (34, 3) => {
+                perlin_freq_x = i32::from(u8(c)?);
+                perlin_freq_y = perlin_freq_x;
+            }
+            (34, 4) => perlin_seed = i32::from(u8(c)?),
+            (34, 5) => perlin_freq_x = i32::from(u8(c)?),
+            (34, 6) => perlin_freq_y = i32::from(u8(c)?),
             _ => {}
         }
     }
@@ -679,6 +780,17 @@ fn decode_op(c: &mut Cur<'_>) -> Option<Op> {
     if let Node::Range { min, span } = &mut node {
         *min = range_min;
         *span = range_max - range_min;
+    }
+    if kind == 34 {
+        node = Node::perlin(
+            perlin_normalize,
+            perlin_octaves,
+            perlin_persistence,
+            perlin_amplitudes,
+            perlin_freq_x,
+            perlin_freq_y,
+            perlin_seed,
+        );
     }
     if let Node::Curve(table) = &mut node {
         if markers.is_empty() {
@@ -759,7 +871,10 @@ fn blend(func: u8, a: i32, b: i32) -> i32 {
 
 /// `Texture.widthFractions[row]` / `heightFractions[row]`.
 fn fractions(size: usize) -> Vec<i32> {
-    (0..size).map(|i| (i as i32) << 12).map(|v| v / size as i32).collect()
+    (0..size)
+        .map(|i| (i as i32) << 12)
+        .map(|v| v / size as i32)
+        .collect()
 }
 
 struct Evaluator<'a> {
@@ -813,12 +928,18 @@ impl Evaluator<'_> {
                 .map(|i| [self.height_fractions[i / n]; 3])
                 .collect(),
             Node::Clamp { lo, hi } => (0..n * n)
-                .map(|i| {
-                    std::array::from_fn(|c| Self::px(children, 0, i, c).max(*lo).min(*hi))
-                })
+                .map(|i| std::array::from_fn(|c| Self::px(children, 0, i, c).max(*lo).min(*hi)))
                 .collect(),
             Node::Combine { func } => (0..n * n)
-                .map(|i| std::array::from_fn(|c| blend(*func, Self::px(children, 0, i, c), Self::px(children, 1, i, c))))
+                .map(|i| {
+                    std::array::from_fn(|c| {
+                        blend(
+                            *func,
+                            Self::px(children, 0, i, c),
+                            Self::px(children, 1, i, c),
+                        )
+                    })
+                })
                 .collect(),
             Node::Curve(table) => (0..n * n)
                 .map(|i| {
@@ -863,8 +984,9 @@ impl Evaluator<'_> {
                     let coord = match *direction {
                         0 => self.height_fractions[y],
                         1 => self.width_fractions[x],
-                        2 => (self.width_fractions[x] + self.height_fractions[y] - 4096 >> 1)
-                            + 2048,
+                        2 => {
+                            (self.width_fractions[x] + self.height_fractions[y] - 4096 >> 1) + 2048
+                        }
                         _ => (self.width_fractions[x] - self.height_fractions[y] >> 1) + 2048,
                     };
                     let mut value = 0;
@@ -913,71 +1035,71 @@ impl Evaluator<'_> {
             Node::Diamond(border) => {
                 let border = *border;
                 (0..n * n)
-                .map(|i| {
-                    let (x, y) = (self.width_fractions[i % n], self.height_fractions[i / n]);
-                    let span = 2048 - border;
-                    let value = if x > border
-                        && 4096 - border > x
-                        && 2048 - border < y
-                        && y < border + 2048
-                    {
-                        let dist = (2048 - x).abs();
-                        4096 - ((dist << 12) / span)
-                    } else if x > 2048 - border && x < border + 2048 {
-                        ((y - 2048).abs() - border) * 4096 / span
-                    } else if y < border || 4096 - border < y {
-                        ((x - 2048).abs() - border) * 4096 / span
-                    } else if border <= x && x <= 4096 - border {
-                        0
-                    } else {
-                        let dist = (2048 - y).abs();
-                        4096 - ((dist << 12) / span)
-                    };
-                    [value; 3]
-                })
-                .collect()
+                    .map(|i| {
+                        let (x, y) = (self.width_fractions[i % n], self.height_fractions[i / n]);
+                        let span = 2048 - border;
+                        let value = if x > border
+                            && 4096 - border > x
+                            && 2048 - border < y
+                            && y < border + 2048
+                        {
+                            let dist = (2048 - x).abs();
+                            4096 - ((dist << 12) / span)
+                        } else if x > 2048 - border && x < border + 2048 {
+                            ((y - 2048).abs() - border) * 4096 / span
+                        } else if y < border || 4096 - border < y {
+                            ((x - 2048).abs() - border) * 4096 / span
+                        } else if border <= x && x <= 4096 - border {
+                            0
+                        } else {
+                            let dist = (2048 - y).abs();
+                            4096 - ((dist << 12) / span)
+                        };
+                        [value; 3]
+                    })
+                    .collect()
             }
             Node::SquareGrid { rx, ry, border } => {
                 let (rx, ry, border) = (*rx, *ry, *border);
                 (0..n * n)
-                .map(|i| {
-                    if rx <= 0 || ry <= 0 {
-                        return [ONE; 3];
-                    }
-                    let col = self.width_fractions[i % n];
-                    let row = self.height_fractions[i / n];
-                    let mut cell_x = rx * col >> 12;
-                    let cell_y = row * ry >> 12;
-                    let frac_x = rx * (col % (4096 / rx));
-                    let frac_y = row % (4096 / ry) * ry;
-                    if border > frac_y {
-                        while cell_x - cell_y < 0 {
-                            cell_x += 4;
+                    .map(|i| {
+                        if rx <= 0 || ry <= 0 {
+                            return [ONE; 3];
                         }
-                        while cell_x - cell_y > 3 {
-                            cell_x -= 4;
+                        let col = self.width_fractions[i % n];
+                        let row = self.height_fractions[i / n];
+                        let mut cell_x = rx * col >> 12;
+                        let cell_y = row * ry >> 12;
+                        let frac_x = rx * (col % (4096 / rx));
+                        let frac_y = row % (4096 / ry) * ry;
+                        if border > frac_y {
+                            while cell_x - cell_y < 0 {
+                                cell_x += 4;
+                            }
+                            while cell_x - cell_y > 3 {
+                                cell_x -= 4;
+                            }
+                            if cell_x - cell_y != 1 {
+                                return [0; 3];
+                            }
+                            if border > frac_x {
+                                return [0; 3];
+                            }
                         }
-                        if cell_x - cell_y != 1 {
-                            return [0; 3];
+                        if frac_x < border {
+                            while cell_x - cell_y < 0 {
+                                cell_x += 4;
+                            }
+                            while cell_x - cell_y > 3 {
+                                cell_x -= 4;
+                            }
+                            if cell_x - cell_y > 0 {
+                                return [0; 3];
+                            }
                         }
-                        if border > frac_x {
-                            return [0; 3];
-                        }
-                    }
-                    if frac_x < border {
-                        while cell_x - cell_y < 0 {
-                            cell_x += 4;
-                        }
-                        while cell_x - cell_y > 3 {
-                            cell_x -= 4;
-                        }
-                        if cell_x - cell_y > 0 {
-                            return [0; 3];
-                        }
-                    }
-                    [ONE; 3]
-                })
-                .collect()
+                        [ONE; 3]
+                    })
+                    .collect()
             }
             Node::Tile { h, v } => {
                 if *h <= 0 || *v <= 0 {
@@ -1000,14 +1122,21 @@ impl Evaluator<'_> {
             }
             Node::Interpolate => (0..n * n)
                 .map(|i| {
-                    let mask = if op.mono { Self::px(children, 2, i, 0) } else { Self::px(children, 2, i, 0) };
+                    let mask = if op.mono {
+                        Self::px(children, 2, i, 0)
+                    } else {
+                        Self::px(children, 2, i, 0)
+                    };
                     if mask == ONE {
                         children[0][i]
                     } else if mask == 0 {
                         children[1][i]
                     } else {
                         let inv = ONE - mask;
-                        std::array::from_fn(|c| (inv * Self::px(children, 1, i, c) + mask * Self::px(children, 0, i, c)) >> 12)
+                        std::array::from_fn(|c| {
+                            (inv * Self::px(children, 1, i, c) + mask * Self::px(children, 0, i, c))
+                                >> 12
+                        })
                     }
                 })
                 .collect(),
@@ -1033,9 +1162,17 @@ impl Evaluator<'_> {
                         let dr = (max - r << 12) / delta;
                         let db = (max - b << 12) / delta;
                         h = if r == max {
-                            if min == g { db + 20480 } else { -dg + 4096 }
+                            if min == g {
+                                db + 20480
+                            } else {
+                                -dg + 4096
+                            }
                         } else if max == g {
-                            if min == b { dr + 4096 } else { -db + 12288 }
+                            if min == b {
+                                dr + 4096
+                            } else {
+                                -db + 12288
+                            }
                         } else if min == r {
                             dg + 12288
                         } else {
@@ -1156,7 +1293,8 @@ impl Evaluator<'_> {
                                 };
                                 let pixel = src[(yy * width + xx) as usize];
                                 for c in 0..3 {
-                                    sum[c] += pixel[if op.mono { 0 } else { c }].clamp(-65536, 65536);
+                                    sum[c] +=
+                                        pixel[if op.mono { 0 } else { c }].clamp(-65536, 65536);
                                 }
                             }
                             sum.map(|v| ((i64::from(v) * i64::from(factor)) >> 16) as i32)
@@ -1164,6 +1302,22 @@ impl Evaluator<'_> {
                         .collect();
                 }
                 pass
+            }
+            Node::Perlin { .. } => {
+                let mut pixels = vec![[0; 3]; n * n];
+                for row in 0..n {
+                    let mut line = vec![0i32; n];
+                    op.node.perlin_row(
+                        row,
+                        &self.width_fractions,
+                        &self.height_fractions,
+                        &mut line,
+                    );
+                    for (col, value) in line.into_iter().enumerate() {
+                        pixels[row * n + col] = [value; 3];
+                    }
+                }
+                pixels
             }
             Node::Unsupported(_) => return None,
         };
@@ -1241,4 +1395,339 @@ pub fn render_texture(cache: &DiskCache, id: u16, size: usize) -> Option<Vec<u8>
 pub fn texture_flags(cache: &DiskCache, id: u16) -> Option<GlFlags> {
     let bytes = cache.read_data(9, id).ok()?;
     Some(Graph::decode(&bytes)?.flags)
+}
+
+/// `smoothstepLookup`, the 4096 entry table `MonochromeImageCache` builds.
+fn smoothstep_lookup() -> &'static [i32] {
+    static LOOKUP: std::sync::OnceLock<Vec<i32>> = std::sync::OnceLock::new();
+    LOOKUP.get_or_init(|| {
+        (0..4096)
+            .map(|x| {
+                let cubed = x * (x * x >> 12) >> 12;
+                let linear = x * 6 - 61440;
+                let factor = (x * linear >> 12) + 40960;
+                cubed * factor >> 12
+            })
+            .collect()
+    })
+}
+
+/// `java.util.Random`, which `TextureOpVoronoi.getPermutationTable` seeds.
+struct JavaRandom {
+    seed: i64,
+}
+
+const RANDOM_MASK: i64 = (1 << 48) - 1;
+
+impl JavaRandom {
+    fn new(seed: i32) -> Self {
+        Self {
+            seed: (i64::from(seed) ^ 0x5DE_ECE6_6D) & RANDOM_MASK,
+        }
+    }
+
+    fn next_bits(&mut self, bits: u32) -> i32 {
+        self.seed = (self.seed.wrapping_mul(0x5DE_ECE6_6D).wrapping_add(0xB)) & RANDOM_MASK;
+        (self.seed >> (48 - bits)) as i32
+    }
+
+    fn next_int(&mut self) -> i32 {
+        self.next_bits(32)
+    }
+
+    /// `RandomUtils.nextInt`.
+    fn next_int_bound(&mut self, bound: i32) -> i32 {
+        if bound <= 0 {
+            return 0;
+        }
+        if bound & (bound - 1) == 0 {
+            let sample = self.next_int() as u32 as u64;
+            return (sample * bound as u64 >> 32) as i32;
+        }
+        let threshold = i32::MIN.wrapping_sub((0x1_0000_0000u64 % bound as u64) as i32);
+        let mut sample = self.next_int();
+        while threshold <= sample {
+            sample = self.next_int();
+        }
+        // `RandomUtils.shuffle`
+        let correction = (bound - 1) & (sample >> 31);
+        correction + (sample + (sample >> 31)) % bound
+    }
+}
+
+/// `TextureOpVoronoi.getPermutationTable`.
+fn permutation_table(seed: i32) -> Arc<[u8; 512]> {
+    let mut rng = JavaRandom::new(seed);
+    let mut table = [0u8; 512];
+    for i in 0..255usize {
+        table[i] = i as u8;
+    }
+    for i in 0..255usize {
+        let remaining = 255 - i;
+        let swap = rng.next_int_bound(remaining as i32) as usize;
+        let tmp = table[swap];
+        table[swap] = table[remaining];
+        table[remaining] = tmp;
+        table[511 - i] = tmp;
+    }
+    Arc::new(table)
+}
+
+impl Node {
+    /// `TextureOpPerlinNoise.postDecode`.
+    #[allow(clippy::too_many_arguments)]
+    fn perlin(
+        normalize: bool,
+        mut octaves: i32,
+        persistence: i32,
+        stored: Vec<i16>,
+        freq_x: i32,
+        freq_y: i32,
+        seed: i32,
+    ) -> Node {
+        let count = octaves.max(0) as usize;
+        let mut amplitudes = Vec::new();
+        let mut frequencies = vec![0i16; count];
+        if persistence > 0 {
+            amplitudes = vec![0i16; count];
+            for i in 0..count {
+                let ratio = persistence as f64 / 4096.0;
+                amplitudes[i] = (ratio.powi(i as i32) * 4096.0) as i16;
+                frequencies[i] = (2.0f64.powi(i as i32)) as i16;
+            }
+        } else if stored.len() == count {
+            amplitudes = stored;
+            for (i, slot) in frequencies.iter_mut().enumerate() {
+                *slot = (2.0f64.powi(i as i32)) as i16;
+            }
+        }
+        // Trailing octaves whose amplitude is inaudible are dropped.
+        for i in (1..amplitudes.len()).rev() {
+            let amplitude = amplitudes[i];
+            if amplitude > 8 || amplitude < -8 {
+                break;
+            }
+            octaves -= 1;
+        }
+        Node::Perlin {
+            normalize,
+            octaves,
+            freq_x,
+            freq_y,
+            amplitudes,
+            frequencies,
+            permutation: permutation_table(seed),
+        }
+    }
+
+    /// `TextureOpPerlinNoise.getNoiseRow`.
+    fn perlin_row(
+        &self,
+        row: usize,
+        width_fractions: &[i32],
+        height_fractions: &[i32],
+        output: &mut [i32],
+    ) {
+        let (normalize, octaves, freq_x, freq_y) = match self {
+            Node::Perlin {
+                normalize,
+                octaves,
+                freq_x,
+                freq_y,
+                ..
+            } => (*normalize, *octaves, *freq_x, *freq_y),
+            _ => return,
+        };
+        let (amplitudes, frequencies, perm) = match self {
+            Node::Perlin {
+                amplitudes,
+                frequencies,
+                permutation,
+                ..
+            } => (amplitudes, frequencies, permutation),
+            _ => return,
+        };
+        let lookup = smoothstep_lookup();
+        let scaled_y = freq_y * height_fractions[row];
+        let count = octaves.max(0) as usize;
+        if count == 0 || amplitudes.len() < count {
+            output.fill(2048);
+            return;
+        }
+        let sample = |x_pos: i32,
+                      perm_y_next: i32,
+                      perm_y: i32,
+                      scaled_freq_x: i32,
+                      y_frac: i32,
+                      smooth_y: i32|
+         -> i32 {
+            let y_frac_neg = y_frac - 4096;
+            let cell_x = x_pos >> 12;
+            let mut cell_x_next = cell_x + 1;
+            let cell_x_masked = cell_x & 0xFF;
+            if cell_x_next >= scaled_freq_x {
+                cell_x_next = 0;
+            }
+            let x_frac = x_pos & 0xFFF;
+            let index = |a: i32, b: i32| perm[((a + b) & 0x1FF) as usize] & 0x3;
+            let grad_at = |a: i32, b: i32| -> i32 {
+                // `permutationTable[a + b]` with both already masked to a byte.
+                perm.as_ref()[(((a & 0xFF) + (b & 0xFF)) & 0x1FF) as usize] as i32 & 0x3
+            };
+            let _ = index;
+            let smooth_x = lookup[x_frac as usize];
+            let mut grad = grad_at(cell_x_masked, perm_y);
+            let mut dot0 = if grad > 1 {
+                if grad == 2 {
+                    x_frac - y_frac
+                } else {
+                    -x_frac - y_frac
+                }
+            } else if grad == 0 {
+                y_frac + x_frac
+            } else {
+                -x_frac + y_frac
+            };
+            let cell_x_next = cell_x_next & 0xFF;
+            let x_frac_neg = x_frac - 4096;
+            grad = grad_at(cell_x_next, perm_y);
+            let dot1 = if grad <= 1 {
+                if grad == 0 {
+                    y_frac + x_frac_neg
+                } else {
+                    -x_frac_neg + y_frac
+                }
+            } else if grad == 2 {
+                x_frac_neg - y_frac
+            } else {
+                -x_frac_neg - y_frac
+            };
+            grad = grad_at(cell_x_masked, perm_y_next);
+            let interp_top = dot0 + ((dot1 - dot0) * smooth_x >> 12);
+            dot0 = if grad > 1 {
+                if grad == 2 {
+                    x_frac - y_frac_neg
+                } else {
+                    -x_frac - y_frac_neg
+                }
+            } else if grad == 0 {
+                x_frac + y_frac_neg
+            } else {
+                y_frac_neg - x_frac
+            };
+            grad = grad_at(perm_y_next, cell_x_next);
+            let dot1 = if grad > 1 {
+                if grad == 2 {
+                    x_frac_neg - y_frac_neg
+                } else {
+                    -y_frac_neg - x_frac_neg
+                }
+            } else if grad == 0 {
+                x_frac_neg + y_frac_neg
+            } else {
+                y_frac_neg - x_frac_neg
+            };
+            let interp_bottom = dot0 + ((dot1 - dot0) * smooth_x >> 12);
+            interp_top + (smooth_y * (interp_bottom - interp_top) >> 12)
+        };
+        if count == 1 {
+            let amplitude = i32::from(amplitudes[0]);
+            let scale = i32::from(frequencies[0]) << 12;
+            let y_pos = scaled_y * scale >> 12;
+            let scaled_freq_x = freq_x * scale >> 12;
+            let scaled_freq_y = scale * freq_y >> 12;
+            let cell_y = y_pos >> 12;
+            let perm_y = i32::from(perm[(cell_y & 0xFF) as usize]);
+            let y_frac = y_pos & 0xFFF;
+            let smooth_y = lookup[y_frac as usize];
+            let mut cell_y_next = cell_y + 1;
+            if scaled_freq_y <= cell_y_next {
+                cell_y_next = 0;
+            }
+            let perm_y_next = i32::from(perm[(cell_y_next & 0xFF) as usize]);
+            for (col, slot) in output.iter_mut().take(width_fractions.len()).enumerate() {
+                let raw_x = freq_x * width_fractions[col];
+                let noise = sample(
+                    scale * raw_x >> 12,
+                    perm_y_next,
+                    perm_y,
+                    scaled_freq_x,
+                    y_frac,
+                    smooth_y,
+                );
+                let noise = amplitude * noise >> 12;
+                *slot = if normalize {
+                    (noise >> 1) + 2048
+                } else {
+                    noise
+                };
+            }
+            return;
+        }
+        let amplitude = i32::from(amplitudes[0]);
+        if amplitude > 8 || amplitude < -8 {
+            let scale = i32::from(frequencies[0]) << 12;
+            let scaled_freq_y = scale * freq_y >> 12;
+            let scaled_freq_x = freq_x * scale >> 12;
+            let y_pos = scaled_y * scale >> 12;
+            let cell_y = y_pos >> 12;
+            let mut cell_y_next = cell_y + 1;
+            let perm_y = i32::from(perm[(cell_y & 0xFF) as usize]);
+            let y_frac = y_pos & 0xFFF;
+            let smooth_y = lookup[y_frac as usize];
+            if cell_y_next >= scaled_freq_y {
+                cell_y_next = 0;
+            }
+            let perm_y_next = i32::from(perm[(cell_y_next & 0xFF) as usize]);
+            for (col, slot) in output.iter_mut().take(width_fractions.len()).enumerate() {
+                let raw_x = width_fractions[col] * freq_x;
+                let noise = sample(
+                    raw_x * scale >> 12,
+                    perm_y_next,
+                    perm_y,
+                    scaled_freq_x,
+                    y_frac,
+                    smooth_y,
+                );
+                *slot = noise * amplitude >> 12;
+            }
+        }
+        for octave in 1..count {
+            let amplitude = i32::from(amplitudes[octave]);
+            if amplitude <= 8 && amplitude >= -8 {
+                continue;
+            }
+            let scale = i32::from(frequencies[octave]) << 12;
+            let y_pos = scale * scaled_y >> 12;
+            let cell_y = y_pos >> 12;
+            let perm_y = i32::from(perm[(cell_y & 0xFF) as usize]);
+            let scaled_freq_x = freq_x * scale >> 12;
+            let mut cell_y_next = cell_y + 1;
+            let y_frac = y_pos & 0xFFF;
+            let smooth_y = lookup[y_frac as usize];
+            let scaled_freq_y = freq_y * scale >> 12;
+            if cell_y_next >= scaled_freq_y {
+                cell_y_next = 0;
+            }
+            let perm_y_next = i32::from(perm[(cell_y_next & 0xFF) as usize]);
+            let last = normalize && octave == count - 1;
+            for col in 0..width_fractions.len().min(output.len()) {
+                let raw_x = width_fractions[col] * freq_x;
+                let noise = sample(
+                    scale * raw_x >> 12,
+                    perm_y_next,
+                    perm_y,
+                    scaled_freq_x,
+                    y_frac,
+                    smooth_y,
+                );
+                if last {
+                    let noise = (amplitude * noise >> 12) + output[col];
+                    output[col] = (noise >> 1) + 2048;
+                } else {
+                    output[col] += noise * amplitude >> 12;
+                }
+            }
+        }
+    }
 }
