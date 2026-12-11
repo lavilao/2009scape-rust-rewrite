@@ -928,6 +928,8 @@ pub struct TerrainTile {
     pub height: u8,
     /// Overlay id (opcode 2..=49 + following byte); 0 = none.
     pub overlay: u8,
+    /// Overlay geometry index (`(opcode - 2) / 4`). Zero fills the tile.
+    pub overlay_shape: u8,
     /// Underlay id (opcode 82..); 0 = none.
     pub underlay: u8,
     /// Terrain flag (opcode 50..=81 minus 49): bit 0 = blocked,
@@ -1030,6 +1032,7 @@ pub fn decode_terrain(data: &[u8]) -> Result<(TerrainChunk, usize), CacheError> 
                                 return Err(CacheError::CorruptTerrain("truncated overlay".into()));
                             }
                             tile.overlay = data[pos];
+                            tile.overlay_shape = (opcode - 2) / 4;
                             pos += 1;
                         }
                         50..=81 => {
@@ -1090,11 +1093,11 @@ impl TextureColors {
 type Rgb = (u8, u8, u8);
 
 /// Base colors of the 530 floor materials (config index 2, groups 1 and 4).
-/// The renderer uses solid colors instead of sampling terrain textures.
+/// Original floor colors and texture ids, also used for the minimap.
 #[derive(Debug, Default)]
 pub struct FloorColors {
-    underlays: HashMap<u8, Rgb>,
-    overlays: HashMap<u8, Rgb>,
+    underlays: HashMap<u8, FloorMaterial>,
+    overlays: HashMap<u8, FloorMaterial>,
 }
 
 impl FloorColors {
@@ -1107,7 +1110,7 @@ impl FloorColors {
                 .filter_map(|(id, bytes)| {
                     // Map tiles store one-based ids (0 means no layer).
                     let id = u8::try_from(id.checked_add(1)?).ok()?;
-                    Some((id, decode_floor_color(&bytes, overlay)?))
+                    Some((id, decode_floor_material(&bytes, overlay)?))
                 })
                 .collect()
         };
@@ -1122,20 +1125,47 @@ impl FloorColors {
     pub fn color(&self, underlay: u8, overlay: u8) -> (u8, u8, u8) {
         self.overlays
             .get(&overlay)
-            .or_else(|| self.underlays.get(&underlay))
-            .copied()
+            .and_then(|mat| mat.color)
+            .or_else(|| self.underlays.get(&underlay).and_then(|mat| mat.color))
             .unwrap_or_else(|| terrain_palette_color(underlay, overlay))
+    }
+
+    pub fn texture(&self, underlay: u8, overlay: u8) -> Option<(u16, u16)> {
+        let material = self
+            .overlays
+            .get(&overlay)
+            .filter(|mat| mat.texture.is_some() || mat.color.is_some())
+            .or_else(|| self.underlays.get(&underlay))?;
+        Some((material.texture?, material.scale))
     }
 }
 
-fn decode_floor_color(mut data: &[u8], overlay: bool) -> Option<Rgb> {
+#[derive(Debug)]
+struct FloorMaterial {
+    color: Option<Rgb>,
+    texture: Option<u16>,
+    scale: u16,
+}
+
+#[cfg(test)]
+fn decode_floor_color(data: &[u8], overlay: bool) -> Option<Rgb> {
+    decode_floor_material(data, overlay)?.color
+}
+
+fn decode_floor_material(mut data: &[u8], overlay: bool) -> Option<FloorMaterial> {
+    let mut texture = None;
+    let mut scale = 128;
     let mut base = None;
     let mut secondary = None;
     let mut water = None;
     while let Some((&opcode, rest)) = data.split_first() {
         if opcode == 0 {
             // Magenta is the client's "no color" sentinel, not a tint.
-            return base.or(secondary).or(water);
+            return Some(FloorMaterial {
+                color: base.or(secondary).or(water),
+                texture,
+                scale,
+            });
         }
         let len = match (overlay, opcode) {
             (_, 1) | (true, 7 | 13) => 3,
@@ -1145,6 +1175,15 @@ fn decode_floor_color(mut data: &[u8], overlay: bool) -> Option<Rgb> {
             _ => return None,
         };
         let (field, remaining) = rest.split_at_checked(len)?;
+        match (overlay, opcode, field) {
+            (true, 2, [id]) => texture = Some(u16::from(*id)),
+            (true, 3, [a, b]) | (false, 2, [a, b]) => {
+                let id = u16::from_be_bytes([*a, *b]);
+                texture = (id != u16::MAX).then_some(id);
+            }
+            (true, 9, [a, b]) | (false, 3, [a, b]) => scale = u16::from_be_bytes([*a, *b]),
+            _ => {}
+        }
         if let [r, g, b] = field {
             let rgb = (*r, *g, *b);
             let color = (!overlay || rgb != (255, 0, 255)).then_some(rgb);
@@ -1198,6 +1237,17 @@ pub fn hsl_to_rgb(h: u32, s: u32, l: u32) -> (u8, u8, u8) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rt4_floor_texture_id_and_scale_survive_without_a_flat_color() {
+        let under = decode_floor_material(&[2, 1, 95, 3, 0, 96, 0], false).unwrap();
+        assert_eq!(
+            (under.texture, under.scale, under.color),
+            (Some(351), 96, None)
+        );
+        let overlay = decode_floor_material(&[2, 17, 9, 1, 0, 0], true).unwrap();
+        assert_eq!((overlay.texture, overlay.scale), (Some(17), 256));
+    }
 
     #[test]
     fn encrypted_map_excludes_unencrypted_revision_footer() {

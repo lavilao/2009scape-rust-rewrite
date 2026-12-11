@@ -181,6 +181,16 @@ impl WorldMap {
         }
     }
 
+    /// Partial overlays still use the existing flat preview until the scene
+    /// builds their shaped triangles; do not stretch textures over them.
+    pub(crate) fn tile_texture(&mut self, x: u16, y: u16, plane: u8) -> Option<(u16, u16)> {
+        let tile = self.tile(x, y, plane)?;
+        if tile.overlay != 0 && tile.overlay_shape != 0 {
+            return None;
+        }
+        self.floor_colors.texture(tile.underlay, tile.overlay)
+    }
+
     /// Whether a tile blocks movement according to the terrain (best effort).
     pub fn blocked(&mut self, x: u16, y: u16, plane: u8) -> bool {
         let chunk_x = (x as i32) / 64;

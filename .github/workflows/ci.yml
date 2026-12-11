@@ -56,11 +56,12 @@ jobs:
           tail=$(grep -E 'panicked|assertion|left:|right:|error\[|FAILED|test result: FAILED' /tmp/test.log | tail -30 | tr '\n' '|' | cut -c1-3000)
           echo "::error title=Test log tail::$tail"
 
-      - name: Test HUD on headless Vulkan (Mesa)
+      - name: Test HUD and world textures on headless Vulkan (Mesa)
         run: |
           export XDG_RUNTIME_DIR="$RUNNER_TEMP/xdg-runtime"
           mkdir -m 700 -p "$XDG_RUNTIME_DIR"
           cargo test -p rs2009-client --lib hud_preserves_screen_pixel_positions -- --ignored
+          cargo test -p rs2009-client --lib world_texture_reaches_frame -- --ignored
 
       - name: cargo build --release
         run: cargo build --release --workspace

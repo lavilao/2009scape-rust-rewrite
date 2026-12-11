@@ -23,7 +23,12 @@ impl MeshBuilder {
     }
 
     fn vert(&mut self, pos: [f32; 3], color: [f32; 3]) -> u32 {
-        self.verts.push(GpuVertex { pos, color });
+        self.verts.push(GpuVertex {
+            pos,
+            color,
+            uv: [0.0; 2],
+            material: 0,
+        });
         (self.verts.len() - 1) as u32
     }
 
@@ -48,6 +53,14 @@ impl MeshBuilder {
         self.idx.extend_from_slice(&[ia, ib, ic, ia, ic, id]);
     }
 
+    fn texture_last_quad(&mut self, material: u16, uv: [[f32; 2]; 4]) {
+        let i = self.verts.len() - 4;
+        for (v, at) in self.verts[i..].iter_mut().zip(uv) {
+            v.material = u32::from(material) + 1;
+            v.uv = at;
+        }
+    }
+
     /// A flat diamond marker on the ground at the center of `tile`, used for
     /// player/NPC/item/object indicators in the 3D world (colors mirror the
     /// 2D renderer's blips). `y` is the terrain height to hover over.
@@ -69,6 +82,7 @@ impl MeshBuilder {
 /// [`WorldMap::corner_height`], the color from the same palette the 2D
 /// renderer uses, so both views agree.
 pub fn terrain_tile(builder: &mut MeshBuilder, map: &mut WorldMap, plane: u8, x: u16, y: u16) {
+    let texture = map.tile_texture(x, y, plane);
     let (r, g, b) = map.tile_color(x, y, plane);
     let color = [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
     let (x, y) = (x as i32, y as i32);
@@ -84,6 +98,11 @@ pub fn terrain_tile(builder: &mut MeshBuilder, map: &mut WorldMap, plane: u8, x:
     let ne = [(x + 1) as f32, h(map, x + 1, y + 1), (y + 1) as f32];
     let nw = [x as f32, h(map, x, y + 1), (y + 1) as f32];
     builder.quad(sw, se, ne, nw, color);
+    if let Some((id, scale)) = texture {
+        let f = 128.0 / f32::from(scale.max(1));
+        let coords = [sw, se, ne, nw].map(|p| [p[0] * f, p[2] * f]);
+        builder.texture_last_quad(id, coords);
+    }
 }
 
 /// Builds the terrain mesh for the `radius`-tile square around `(cx, cy)`

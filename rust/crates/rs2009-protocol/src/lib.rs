@@ -94,4 +94,5 @@ mod tests {
     }
 }
 
+pub mod texture;
 pub mod tutorial;
