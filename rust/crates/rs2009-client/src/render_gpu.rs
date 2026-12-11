@@ -390,6 +390,120 @@ impl WorldAtlas {
     }
 }
 
+fn world_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    cache_dir: Option<&std::path::Path>,
+) -> (
+    WorldAtlas,
+    wgpu::Buffer,
+    wgpu::BindGroup,
+    wgpu::RenderPipeline,
+) {
+    let atlas = WorldAtlas::new(device, cache_dir);
+    let atlas_view = atlas.image.create_view(&Default::default());
+    // ---- world pipeline (uniform: view_proj + sun) ----------------------
+    let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("world-uniform-layout"),
+        entries: &[
+            wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: wgpu::BufferSize::new(std::mem::size_of::<Uniforms>() as u64),
+                },
+                count: None,
+            },
+            wgpu::BindGroupLayoutEntry {
+                binding: 1,
+                visibility: wgpu::ShaderStages::FRAGMENT,
+                count: None,
+                ty: wgpu::BindingType::Texture {
+                    sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                    view_dimension: wgpu::TextureViewDimension::D2,
+                    multisampled: false,
+                },
+            },
+        ],
+    });
+    let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+        label: Some("world-uniforms"),
+        contents: bytemuck::bytes_of(&Uniforms {
+            view_proj: [[0.0; 4]; 4],
+            sun: [SUN[0], SUN[1], SUN[2], 0.0],
+        }),
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+    });
+    let world_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("world-bind"),
+        layout: &uniform_layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniform_buf.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::TextureView(&atlas_view),
+            },
+        ],
+    });
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("world.wgsl"),
+        source: wgpu::ShaderSource::Wgsl(WORLD_WGSL.into()),
+    });
+    let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("world-layout"),
+        bind_group_layouts: &[Some(&uniform_layout)],
+        immediate_size: 0,
+    });
+    let world_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("world-pipeline"),
+        layout: Some(&layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_main"),
+            buffers: &[Some(GpuVertex::layout())],
+            compilation_options: Default::default(),
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_main"),
+            targets: &[Some(wgpu::ColorTargetState {
+                format: format,
+                blend: None,
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants: &[(
+                    "srgb_target",
+                    if is_srgb_surface_format(format) {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                )],
+                ..Default::default()
+            },
+        }),
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: Some(wgpu::DepthStencilState {
+            format: DEPTH_FORMAT,
+            depth_write_enabled: Some(true),
+            depth_compare: Some(wgpu::CompareFunction::Less),
+            stencil: Default::default(),
+            bias: Default::default(),
+        }),
+        multisample: wgpu::MultisampleState::default(),
+        multiview_mask: None,
+        cache: None,
+    });
+
+    (atlas, uniform_buf, world_bind, world_pipe)
+}
+
 pub struct GpuRenderer {
     atlas: WorldAtlas,
     device: wgpu::Device,
@@ -472,109 +586,8 @@ impl GpuRenderer {
         surface.configure(&device, &config);
         let depth = Self::make_depth(&device, config.width, config.height);
 
-        let atlas = WorldAtlas::new(&device, cache_dir);
-        let atlas_view = atlas.image.create_view(&Default::default());
-        // ---- world pipeline (uniform: view_proj + sun) ----------------------
-        let uniform_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("world-uniform-layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::VERTEX | wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Buffer {
-                        ty: wgpu::BufferBindingType::Uniform,
-                        has_dynamic_offset: false,
-                        min_binding_size: wgpu::BufferSize::new(
-                            std::mem::size_of::<Uniforms>() as u64
-                        ),
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    count: None,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                },
-            ],
-        });
-        let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("world-uniforms"),
-            contents: bytemuck::bytes_of(&Uniforms {
-                view_proj: [[0.0; 4]; 4],
-                sun: [SUN[0], SUN[1], SUN[2], 0.0],
-            }),
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-        });
-        let world_bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("world-bind"),
-            layout: &uniform_layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: uniform_buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&atlas_view),
-                },
-            ],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("world.wgsl"),
-            source: wgpu::ShaderSource::Wgsl(WORLD_WGSL.into()),
-        });
-        let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("world-layout"),
-            bind_group_layouts: &[Some(&uniform_layout)],
-            immediate_size: 0,
-        });
-        let world_pipe = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("world-pipeline"),
-            layout: Some(&layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("vs_main"),
-                buffers: &[Some(GpuVertex::layout())],
-                compilation_options: Default::default(),
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("fs_main"),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: config.format,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-                compilation_options: wgpu::PipelineCompilationOptions {
-                    constants: &[(
-                        "srgb_target",
-                        if is_srgb_surface_format(config.format) {
-                            1.0
-                        } else {
-                            0.0
-                        },
-                    )],
-                    ..Default::default()
-                },
-            }),
-            primitive: wgpu::PrimitiveState::default(),
-            depth_stencil: Some(wgpu::DepthStencilState {
-                format: DEPTH_FORMAT,
-                depth_write_enabled: Some(true),
-                depth_compare: Some(wgpu::CompareFunction::Less),
-                stencil: Default::default(),
-                bias: Default::default(),
-            }),
-            multisample: wgpu::MultisampleState::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-
+        let (atlas, uniform_buf, world_bind, world_pipe) =
+            world_pipeline(&device, config.format, cache_dir);
         let hud = Hud::new(&device, config.format);
 
         let empty = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -948,8 +961,146 @@ mod tests {
     }
 
     #[test]
-    fn vertex_layout_is_24_bytes_tight() {
-        assert_eq!(std::mem::size_of::<GpuVertex>(), 24);
-        assert_eq!(GpuVertex::layout().array_stride, 24);
+    #[ignore = "needs a Vulkan adapter; exercised with Mesa in CI"]
+    fn world_texture_reaches_frame() {
+        let mut desc = wgpu::InstanceDescriptor::new_without_display_handle();
+        desc.backends = wgpu::Backends::VULKAN;
+        let instance = wgpu::Instance::new(desc);
+        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+        let (device, queue) =
+            pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+        let (w, h) = (2, 1);
+        let size = wgpu::Extent3d {
+            width: w,
+            height: h,
+            depth_or_array_layers: 1,
+        };
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("world texture verification"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let depth = GpuRenderer::make_depth(&device, w, h);
+        let view = target.create_view(&Default::default());
+        let (atlas, uniform, bind, pipeline) = world_pipeline(&device, format, None);
+        let mut rgba = Vec::with_capacity((TILE_PIXELS * TILE_PIXELS * 4) as usize);
+        for _ in 0..TILE_PIXELS {
+            for x in 0..TILE_PIXELS {
+                rgba.extend(if x < TILE_PIXELS / 2 {
+                    [255, 0, 0, 255]
+                } else {
+                    [0, 255, 0, 255]
+                });
+            }
+        }
+        atlas.upload(&queue, 6, rgba);
+        let test_uniform = Uniforms {
+            view_proj: [
+                [1., 0., 0., 0.],
+                [0., 1., 0., 0.],
+                [0., 0., 1., 0.],
+                [0., 0., 0., 1.],
+            ],
+            sun: [0., 0., 1., 0.],
+        };
+        queue.write_buffer(&uniform, 0, bytemuck::bytes_of(&test_uniform));
+        let vertex = |x, y, u, v| GpuVertex {
+            pos: [x, y, 0.5],
+            color: [0., 0., 1.],
+            uv: [u, v],
+            material: 7,
+        };
+        let vertices = [
+            vertex(-1., -1., 0., 0.),
+            vertex(1., -1., 1., 0.),
+            vertex(1., 1., 1., 1.),
+            vertex(-1., -1., 0., 0.),
+            vertex(1., 1., 1., 1.),
+            vertex(-1., 1., 0., 1.),
+        ];
+        let vb = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("world texture verification vertices"),
+            contents: bytemuck::cast_slice(&vertices),
+            usage: wgpu::BufferUsages::VERTEX,
+        });
+        let pitch = wgpu::COPY_BYTES_PER_ROW_ALIGNMENT;
+        let readback = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("world texture verification readback"),
+            size: u64::from(pitch),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        {
+            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &depth,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Discard,
+                    }),
+                    stencil_ops: None,
+                }),
+                ..Default::default()
+            });
+            pass.set_pipeline(&pipeline);
+            pass.set_bind_group(0, &bind, &[]);
+            pass.set_vertex_buffer(0, vb.slice(..));
+            pass.draw(0..6, 0..1);
+        }
+        encoder.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &readback,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(pitch),
+                    rows_per_image: None,
+                },
+            },
+            size,
+        );
+        queue.submit(Some(encoder.finish()));
+        let slice = readback.slice(..);
+        let (send, recv) = std::sync::mpsc::channel();
+        slice.map_async(wgpu::MapMode::Read, move |result| {
+            send.send(result).unwrap()
+        });
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        recv.recv().unwrap().unwrap();
+        let pixels = slice.get_mapped_range().unwrap();
+        // The flat face color is blue; the fragments must come from two
+        // different areas of the authored texture instead.
+        assert!(
+            pixels[0] > 130 && pixels[1] == 0 && pixels[2] == 0,
+            "left {:?}",
+            &pixels[..4]
+        );
+        assert!(
+            pixels[4] == 0 && pixels[5] > 130 && pixels[6] == 0,
+            "right {:?}",
+            &pixels[4..8]
+        );
+    }
+
+    #[test]
+    fn vertex_layout_is_36_bytes_tight() {
+        assert_eq!(std::mem::size_of::<GpuVertex>(), 36);
+        assert_eq!(GpuVertex::layout().array_stride, 36);
     }
 }
