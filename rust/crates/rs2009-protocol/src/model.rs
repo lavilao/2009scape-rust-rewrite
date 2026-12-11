@@ -18,6 +18,9 @@
 //! * **Frame application** — upstream `Model.method825`/`method811`: pivot,
 //!   translate, rotate (2048-unit angles) and scale per label.
 
+mod projection;
+
+use self::projection::{Projection, Projector};
 use crate::cache::{CacheError, DiskCache};
 
 /// Where definitions live in the 530 cache (from the upstream 2009scape
@@ -140,7 +143,7 @@ pub struct ModelData {
     pub tri_material: Vec<FaceMaterial>,
     /// Per-triangle alpha (0 = opaque), when present.
     pub tri_alpha: Option<Vec<u8>>,
-    /// Per-face texture coordinates in original model space (RT4 planar
+    /// Per-face texture coordinates in original model space (RT4
     /// or implicit mappings). Empty for an untextured model.
     pub tri_uv: Vec<Option<[[f32; 2]; 3]>>,
 }
@@ -352,6 +355,7 @@ fn apply_texture_mappings(
     model: &mut ModelData,
     pointers: &[Option<usize>],
     mappings: &[Option<[u16; 3]>],
+    projections: &[Option<Projection>],
 ) {
     if !model
         .tri_material
@@ -360,6 +364,11 @@ fn apply_texture_mappings(
     {
         return;
     }
+    let projectors: Vec<_> = projections
+        .iter()
+        .zip(projection::centers(model, pointers, projections.len()))
+        .map(|(&projection, center)| projection.map(|p| Projector::new(p, center)))
+        .collect();
     model.tri_uv = model
         .tri
         .iter()
@@ -371,7 +380,13 @@ fn apply_texture_mappings(
             }
             match pointer {
                 None => face_uv(model, face, None),
-                Some(index) => face_uv(model, face, Some((*mappings.get(*index)?)?)),
+                Some(index) => {
+                    if let Some(Some(projector)) = projectors.get(*index) {
+                        projector.uv(face.map(|v| projection::point(model, v)))
+                    } else {
+                        face_uv(model, face, Some((*mappings.get(*index)?)?))
+                    }
+                }
             }
         })
         .collect();
@@ -628,7 +643,7 @@ fn decode_model_old(data: &[u8]) -> Result<ModelData, CacheError> {
         for _ in 0..textured_triangle_count {
             mappings.push(Some([r.u16()? as u16, r.u16()? as u16, r.u16()? as u16]));
         }
-        apply_texture_mappings(&mut model, &texture_pointers, &mappings);
+        apply_texture_mappings(&mut model, &texture_pointers, &mappings, &[]);
     }
     Ok(model)
 }
@@ -739,10 +754,8 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
     let vertices_z_at = off;
     off += vz_sub;
     let face_mappings_at = off;
-    // trailing texture geometry sections, fit byte-exact against the real
-    // cache: type-0 faces carry 6 bytes, types 1..=3 carry 15 and type-2
-    // faces carry 2 more (RuneLite's decoder targets the later OSRS layout
-    // and counts 17 for all of types 1..=3).
+    // Type 0 stores three vertex indices; projected types store an axis,
+    // scale, rotation, direction and speed. Type 2 adds two translation bytes.
     off += t_flat * 6 + t_geo * 15 + t_geo2 * 2;
     if off != n - 23 {
         return Err(CacheError::CorruptModel(format!(
@@ -892,18 +905,53 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
             }
         }
     }
-    let mut r = Cursor::new(data, face_mappings_at);
-    let mut mappings = Vec::with_capacity(tex_faces);
-    for kind in mapping_types {
-        // Cylindrical, cube and spherical HD mappings need a different
-        // transform. Keep their original average colors until supported.
-        mappings.push(if kind == 0 {
-            Some([r.u16()? as u16, r.u16()? as u16, r.u16()? as u16])
-        } else {
-            None
-        });
+    // The complex mappings are stored in separate streams, not packed
+    // records. Their P/M/N values are axes, rather than vertex indices.
+    let axis_at = face_mappings_at + t_flat * 6;
+    let scale_at = axis_at + t_geo * 6;
+    let rotation_at = scale_at + t_geo * 6;
+    let direction_at = rotation_at + t_geo;
+    let speed_at = direction_at + t_geo;
+    let mut simple = Cursor::new(data, face_mappings_at);
+    let mut axes = Cursor::new(data, axis_at);
+    let mut scales = Cursor::new(data, scale_at);
+    let mut rotations = Cursor::new(data, rotation_at);
+    let mut directions = Cursor::new(data, direction_at);
+    let mut speeds = Cursor::new(data, speed_at);
+    let mut mappings = vec![None; tex_faces];
+    let mut projections = vec![None; tex_faces];
+    for (i, kind) in mapping_types.into_iter().enumerate() {
+        match kind {
+            0 => {
+                mappings[i] = Some([
+                    simple.u16()? as u16,
+                    simple.u16()? as u16,
+                    simple.u16()? as u16,
+                ])
+            }
+            1..=3 => {
+                projections[i] = Some(Projection {
+                    kind,
+                    axis: [axes.u16()? as i16, axes.u16()? as i16, axes.u16()? as i16],
+                    scale: [
+                        scales.u16()? as i16,
+                        scales.u16()? as i16,
+                        scales.u16()? as i16,
+                    ],
+                    rotation: rotations.u8()? as u8,
+                    direction: directions.u8()? as i8,
+                    speed: speeds.u8()? as i8,
+                    translation: if kind == 2 {
+                        [speeds.u8()? as i8, speeds.u8()? as i8]
+                    } else {
+                        [0; 2]
+                    },
+                });
+            }
+            _ => {}
+        }
     }
-    apply_texture_mappings(&mut model, &texture_pointers, &mappings);
+    apply_texture_mappings(&mut model, &texture_pointers, &mappings, &projections);
     Ok(model)
 }
 
@@ -913,7 +961,7 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
 /// recolours and placement.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LocDef {
-    /// Model ids paired with [`Self::types`] (opcode 1) or unpiped (5).
+    /// Model ids paired with [`Self::types`] (opcode 1) or combined (opcode 5).
     pub models: Vec<u16>,
     /// Loc types the models map to, when typed.
     pub types: Option<Vec<u8>>,
@@ -928,6 +976,8 @@ pub struct LocDef {
     pub animation_id: Option<u16>,
     pub rotated: bool,
     pub adjust_to_terrain: bool,
+    /// Distance, in model units, that a wall pushes its decorations inward.
+    pub wall_offset: u8,
     pub offset_x: i16,
     pub offset_height: i16,
     pub offset_y: i16,
@@ -937,23 +987,24 @@ pub struct LocDef {
 }
 
 impl LocDef {
-    /// The model id for a loc of `loc_type` (upstream
-    /// `GameObjectDefinition.createObjectModel`). `None` when this
-    /// definition has no model for that shape.
-    pub fn model_for_type(&self, loc_type: u8) -> Option<u16> {
-        match &self.types {
-            None => {
-                if loc_type == 10 {
-                    self.models.first().copied()
-                } else {
-                    None
-                }
-            }
-            Some(types) => {
-                let idx = types.iter().position(|&t| t == loc_type)?;
-                self.models.get(idx).copied()
-            }
+    /// The models used for this shape. Typed definitions select one;
+    /// untyped scenery combines every model in the list.
+    pub fn models_for_type(&self, loc_type: u8) -> &[u16] {
+        if let Some(types) = &self.types {
+            types
+                .iter()
+                .position(|&shape| shape == loc_type)
+                .and_then(|index| self.models.get(index))
+                .map_or(&[], std::slice::from_ref)
+        } else if loc_type == 10 {
+            &self.models
+        } else {
+            &[]
         }
+    }
+
+    pub fn model_for_type(&self, loc_type: u8) -> Option<u16> {
+        self.models_for_type(loc_type).first().copied()
     }
 }
 
@@ -965,6 +1016,7 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
         size_y: 1,
         solid: true,
         walkable: true,
+        wall_offset: 16,
         model_size_x: 128,
         model_size_height: 128,
         model_size_y: 128,
@@ -1010,14 +1062,13 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
                 let _ = d.u8()?; // has actions
             }
             21 => def.adjust_to_terrain = true,
+            22 | 23 | 27 | 64 | 73 | 74 | 82 | 88..=91 | 94..=98 => {}
             24 => {
                 let id = d.u16()? as u16;
                 def.animation_id = (id != 0xFFFF).then_some(id);
             }
-            28 | 75 => {
-                let _ = d.u8()?;
-            }
-            29 | 39 | 100 | 101 => {
+            28 => def.wall_offset = d.u8()? as u8,
+            29 | 39 | 69 | 75 | 81 | 101 => {
                 let _ = d.u8()?;
             }
             30..=34 => {
@@ -1052,13 +1103,13 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
             65 => def.model_size_x = d.u16()? as u16,
             66 => def.model_size_height = d.u16()? as u16,
             67 => def.model_size_y = d.u16()? as u16,
-            69 | 78 => {
-                let _ = d.u8()?;
-            }
             70 => def.offset_x = d.u16()? as i16,
             71 => def.offset_height = d.u16()? as i16,
             72 => def.offset_y = d.u16()? as i16,
-            73 | 74 => {} // obstructs ground / hollow
+            78 => {
+                let _ = d.u16()?; // ambient sound
+                let _ = d.u8()?; // sound range
+            }
             79 => {
                 let _ = d.u16()?;
                 let _ = d.u16()?;
@@ -1080,21 +1131,12 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
                     let _ = d.u16()?; // child ids
                 }
             }
-            81 => {
-                let _ = d.u8()?;
-            }
-            82 | 88 => {}
-            89 | 90 | 91 => {}
             93 => {
                 let _ = d.u16()?;
             }
-            94 | 95 | 96 | 97 => {}
-            100 => {
+            99 | 100 => {
                 let _ = d.u8()?;
                 let _ = d.u16()?;
-            }
-            101 => {
-                let _ = d.u8()?;
             }
             102 => {
                 let _ = d.u16()?;

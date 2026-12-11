@@ -7,7 +7,7 @@
 use crate::mesh::MeshBuilder;
 use rs2009_protocol::buffer::PacketReader;
 use rs2009_protocol::cache::{hsl_to_rgb, DiskCache, TextureColors};
-use rs2009_protocol::model::{FaceMaterial, ModelData, NpcDef, SeqDef, Skeleton};
+use rs2009_protocol::model::{FaceMaterial, LocDef, ModelData, NpcDef, SeqDef, Skeleton};
 use rs2009_protocol::packets::CharacterDesign;
 use std::collections::HashMap;
 use std::path::Path;
@@ -214,7 +214,8 @@ pub struct ModelCache {
     kits: HashMap<u16, IdentityKit>,
     player_design: Option<(CharacterDesign, Arc<CompositeMesh>)>,
     models: HashMap<u16, Option<Arc<ModelMesh>>>,
-    loc_models: HashMap<(u16, u8), Option<Arc<ModelMesh>>>, // (obj, loc type)
+    loc_defs: HashMap<u16, Option<Arc<LocDef>>>,
+    loc_models: HashMap<(u16, u8, u8), Option<Arc<ModelMesh>>>,
     npc_defs: HashMap<u16, Option<NpcDef>>,
     npcs: HashMap<u16, Arc<CompositeMesh>>,
     seqs: HashMap<u16, Option<Arc<SeqDef>>>,
@@ -245,6 +246,7 @@ impl ModelCache {
             kits,
             player_design: None,
             models: HashMap::new(),
+            loc_defs: HashMap::new(),
             loc_models: HashMap::new(),
             npc_defs: HashMap::new(),
             npcs: HashMap::new(),
@@ -313,24 +315,44 @@ impl ModelCache {
         mesh
     }
 
-    /// The mesh of object `obj_id` for loc shape `loc_type`
-    /// (recolors applied). `None` when the object has no model for that
-    /// shape or the cache is absent.
-    pub fn loc_model(&mut self, obj_id: u16, loc_type: u8) -> Option<Arc<ModelMesh>> {
-        let key = (obj_id, loc_type);
-        if let Some(m) = self.loc_models.get(&key) {
-            return m.clone();
+    pub(crate) fn loc_def(&mut self, id: u16) -> Option<Arc<LocDef>> {
+        if let Some(def) = self.loc_defs.get(&id) {
+            return def.clone();
         }
-        let resolved = self.disk().and_then(|c| {
-            let def = c.loc_def(obj_id).ok().flatten()?;
-            let model_id = def.model_for_type(loc_type)?;
-            let raw = c.model(model_id).ok().flatten()?;
-            Some(Arc::new(ModelMesh::from_model(
-                &raw,
-                &def.recolors,
-                &def.retextures,
-                &self.texture_colors,
-            )))
+        let def = self.disk()?.loc_def(id).ok().flatten().map(Arc::new);
+        self.loc_defs.insert(id, def.clone());
+        def
+    }
+
+    /// Builds the map object's mesh for the given model shape and orientation.
+    /// RT4 mirrors, rotates, resizes and translates it before scene placement.
+    pub(crate) fn loc_model(&mut self, id: u16, shape: u8, angle: u8) -> Option<Arc<ModelMesh>> {
+        let key = (id, shape, angle);
+        if let Some(mesh) = self.loc_models.get(&key) {
+            return mesh.clone();
+        }
+        let resolved = self.loc_def(id).and_then(|def| {
+            let cache = self.disk()?;
+            let mut parts = def
+                .models_for_type(shape)
+                .iter()
+                .map(|&model| {
+                    let raw = cache.model(model).ok().flatten()?;
+                    Some(ModelMesh::from_model(
+                        &raw,
+                        &def.recolors,
+                        &def.retextures,
+                        &self.texture_colors,
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            let mut mesh = match parts.len() {
+                0 => return None,
+                1 => parts.pop()?,
+                _ => CompositeMesh::from_parts(&parts, None).mesh,
+            };
+            transform_loc(&mut mesh, &def, shape, angle);
+            Some(Arc::new(mesh))
         });
         self.loc_models.insert(key, resolved.clone());
         resolved
@@ -406,6 +428,46 @@ impl ModelCache {
 }
 
 // ---- placement -------------------------------------------------------------
+
+/// Geometry order from LocType.getGlModel. UVs stay attached to their
+/// original vertices when an instance is rotated or mirrored.
+fn transform_loc(mesh: &mut ModelMesh, def: &LocDef, shape: u8, angle: u8) {
+    let mirror = def.rotated ^ (shape == 2 && angle >= 4);
+    let rotate45 = |x: i32, z: i32| ((x + z) * 46340 >> 16, (z - x) * 46340 >> 16);
+    for point in &mut mesh.verts {
+        let [mut x, y, mut z] = point.map(|v| v as i32);
+        if mirror {
+            z = -z;
+        }
+        if shape == 4 && angle >= 4 {
+            (x, z) = rotate45(x, z);
+            x += 45;
+            z -= 45;
+        }
+        (x, z) = match angle & 3 {
+            0 => (x, z),
+            1 => (z, -x),
+            2 => (-x, -z),
+            _ => (-z, x),
+        };
+        x = (x * i32::from(def.model_size_x) >> 7) + i32::from(def.offset_x);
+        let y = (y * i32::from(def.model_size_height) >> 7) + i32::from(def.offset_height);
+        z = (z * i32::from(def.model_size_y) >> 7) + i32::from(def.offset_y);
+        if shape == 10 && angle >= 4 {
+            // Map shape 11 draws the regular scenery model with a 45° turn.
+            (x, z) = rotate45(x, z);
+        }
+        *point = [x as f32, y as f32, z as f32];
+    }
+    if mirror {
+        for (triangle, texture) in mesh.tri.iter_mut().zip(&mut mesh.textures) {
+            triangle.swap(0, 2);
+            if let Some((_, uv)) = texture {
+                uv.swap(0, 2);
+            }
+        }
+    }
+}
 
 /// Adds a model to `builder` at tile `(x, y)` with ground height `ground`:
 /// model units scale to tiles (/128), the mesh rotates a quarter turn
