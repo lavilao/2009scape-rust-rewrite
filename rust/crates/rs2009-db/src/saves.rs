@@ -75,6 +75,10 @@ pub struct PlayerSave {
     /// Quest points earned.
     #[serde(default)]
     pub quest_points: u16,
+    /// Boss kill counters (#111): (boss family ordinal, kills). Entries with
+    /// zero kills are not stored; older saves default to an empty list.
+    #[serde(default)]
+    pub boss_kills: Vec<(u8, u32)>,
 }
 
 impl Default for PlayerSave {
@@ -143,6 +147,7 @@ impl Default for PlayerSave {
             run_energy: 100,
             quests: Vec::new(),
             quest_points: 0,
+            boss_kills: Vec::new(),
         }
     }
 }
@@ -264,6 +269,24 @@ mod tests {
 
         let loaded = load_save(&db, account.uid).unwrap().unwrap();
         assert_eq!(loaded, save);
+    }
+
+    #[test]
+    fn boss_kills_persist_and_old_saves_still_load() {
+        let db = Db::open_in_memory().unwrap();
+        let account =
+            create_account(&db, "bosser", "pw", Rights::Player, IronManMode::None).unwrap();
+        let mut save = PlayerSave::default();
+        save.boss_kills = vec![(0, 12), (14, 3)];
+        store_save(&db, account.uid, &save).unwrap();
+        let loaded = load_save(&db, account.uid).unwrap().unwrap();
+        assert_eq!(loaded.boss_kills, vec![(0, 12), (14, 3)]);
+
+        // a save written before #111 has no boss_kills field at all
+        let mut old = serde_json::to_value(&save).unwrap();
+        old.as_object_mut().unwrap().remove("boss_kills");
+        let parsed: PlayerSave = serde_json::from_value(old).unwrap();
+        assert!(parsed.boss_kills.is_empty());
     }
 
     #[test]

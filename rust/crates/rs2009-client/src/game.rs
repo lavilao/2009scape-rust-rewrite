@@ -948,6 +948,33 @@ impl PackLayout {
     }
 }
 
+/// Removes the `<col=......>` / `</col>` colour tags the server sends in
+/// messages: the chat box draws plain text, so tags would show as garbage.
+pub fn strip_colour_tags(line: &str) -> String {
+    let mut out = String::with_capacity(line.len());
+    let mut rest = line;
+    while let Some(start) = rest.find('<') {
+        out.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let tag_len = if tail.starts_with("</col>") {
+            Some(6)
+        } else if tail.starts_with("<col=") {
+            tail.find('>').map(|i| i + 1)
+        } else {
+            None
+        };
+        match tag_len {
+            Some(len) => rest = &tail[len..],
+            None => {
+                out.push('<');
+                rest = &tail[1..];
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
 /// Everything the playing screen needs.
 pub struct GameState {
     pub(crate) tutorial_step: Option<u8>,
@@ -1248,7 +1275,7 @@ impl GameState {
         if self.chat.len() >= 10 {
             self.chat.pop_front();
         }
-        self.chat.push_back(line.to_string());
+        self.chat.push_back(strip_colour_tags(line));
     }
 
     /// Types one character into the chat input (when open).
@@ -4673,6 +4700,19 @@ mod tests {
         }
         assert_eq!(s.chat.len(), 10);
         assert_eq!(s.chat.front().unwrap(), "line 5");
+    }
+
+    #[test]
+    fn chat_hides_server_colour_tags() {
+        let mut s = state();
+        s.push_chat("Your King Black Dragon killcount is now: <col=ff0000>1</col>.");
+        assert_eq!(
+            s.chat.back().unwrap(),
+            "Your King Black Dragon killcount is now: 1."
+        );
+        // a lone '<' is not a tag and stays
+        assert_eq!(strip_colour_tags("a < b and <col=x"), "a < b and <col=x");
+        assert_eq!(strip_colour_tags("plain"), "plain");
     }
 
     #[test]

@@ -1978,6 +1978,14 @@ impl WorldState {
                         quest_teleports.push((name.clone(), *dest));
                     }
                 }
+                // boss kill counters (#111): tracked bosses report the
+                // running count in the real upstream line
+                if let Some(boss) = crate::bosses::boss_for(npc_id) {
+                    if let Some(player) = self.players.get_mut(&name) {
+                        let count = player.record_boss_kill(boss);
+                        chat.push((name.clone(), crate::bosses::kill_message(boss, count)));
+                    }
+                }
             } else {
                 let view = self
                     .npcs
@@ -7836,5 +7844,95 @@ mod tests {
         let p = world.players.get("sir").unwrap();
         assert_eq!(p.quests.get(&10).copied(), Some(100));
         assert_eq!(p.count_item(995), 775, "25 + 300 + 450 coins");
+    }
+
+    #[test]
+    fn killing_a_boss_counts_it_and_sends_the_upstream_message() {
+        let mut world = test_world();
+        world.login_player("bosser", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        assert!(world.attach_session("bosser", tx));
+        let pos = world.players.get("bosser").unwrap().position;
+        // a King Black Dragon (id 50) standing on the player's tile
+        world.npcs.push(LiveNpc {
+            index: 60_000,
+            npc_id: 50,
+            spawn: pos,
+            position: pos,
+            wander_radius: 0,
+            hp: 0, // the next landed swing is lethal
+            respawn_at: None,
+            wander_cooldown: 0,
+            target: None,
+        });
+        for expected in 1..=2u32 {
+            {
+                let npc = world.npcs.iter_mut().find(|n| n.index == 60_000).unwrap();
+                npc.respawn_at = None;
+                npc.hp = 0;
+                npc.target = None;
+            }
+            {
+                let player = world.players.get_mut("bosser").unwrap();
+                player.position = pos;
+                player.combat_target = None;
+                player.combat_cooldown = 0;
+            }
+            assert!(world.attack_npc("bosser", 60_000));
+            world.step_tick();
+            assert_eq!(
+                world.players.get("bosser").unwrap().boss_kills[0],
+                expected,
+                "King Black Dragon kill {expected}"
+            );
+            let msg =
+                format!("Your King Black Dragon killcount is now: <col=ff0000>{expected}</col>.");
+            let mut sent = false;
+            while let Ok(frame) = rx.try_recv() {
+                if frame.windows(msg.len()).any(|w| w == msg.as_bytes()) {
+                    sent = true;
+                }
+            }
+            assert!(sent, "kill message for count {expected} sent");
+        }
+        // other bosses keep their own counter
+        assert_eq!(world.players.get("bosser").unwrap().boss_kills[14], 0);
+    }
+
+    #[test]
+    fn boss_kills_survive_a_logout_and_login() {
+        let mut world = test_world();
+        world.login_player("persist", "pw").unwrap();
+        world.players.get_mut("persist").unwrap().boss_kills[13] = 7;
+        assert!(world.logout_player("persist").unwrap());
+        world.login_player("persist", "pw").unwrap();
+        let player = world.players.get("persist").unwrap();
+        assert_eq!(player.boss_kills[13], 7, "Corporeal Beast count kept");
+        assert_eq!(player.boss_kills[0], 0);
+    }
+
+    #[test]
+    fn a_non_boss_kill_leaves_the_boss_counters_alone() {
+        let mut world = test_world();
+        world.login_player("mankiller", "pw").unwrap();
+        let pos = world.players.get("mankiller").unwrap().position;
+        world.npcs.push(LiveNpc {
+            index: 60_001,
+            npc_id: 2, // a man
+            spawn: pos,
+            position: pos,
+            wander_radius: 0,
+            hp: 0,
+            respawn_at: None,
+            wander_cooldown: 0,
+            target: None,
+        });
+        assert!(world.attack_npc("mankiller", 60_001));
+        world.step_tick();
+        let player = world.players.get("mankiller").unwrap();
+        assert!(
+            player.boss_kills.iter().all(|k| *k == 0),
+            "no boss counter moved"
+        );
     }
 }
