@@ -77,6 +77,9 @@ pub struct Player {
     /// Enchanted jewellery awaiting a destination choice (#107):
     /// (inventory slot, family index into `jewellery::JEWELLERY`).
     pub pending_jewellery: Option<(u8, u8)>,
+    /// Boss kill counters (#111), indexed by the family ordinal in
+    /// [`crate::bosses::BOSSES`].
+    pub boss_kills: [u32; crate::bosses::BOSS_COUNT],
 }
 
 impl Player {
@@ -126,6 +129,15 @@ impl Player {
             pending_fletch: None,
             pending_lamp: None,
             pending_jewellery: None,
+            boss_kills: {
+                let mut counts = [0u32; crate::bosses::BOSS_COUNT];
+                for (boss, kills) in save.boss_kills.iter() {
+                    if let Some(slot) = counts.get_mut(*boss as usize) {
+                        *slot = *kills;
+                    }
+                }
+                counts
+            },
         };
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
@@ -147,7 +159,21 @@ impl Player {
             run_energy: self.run_energy,
             quests: self.quests.iter().map(|(q, s)| (*q, *s)).collect(),
             quest_points: self.quest_points,
+            boss_kills: self
+                .boss_kills
+                .iter()
+                .enumerate()
+                .filter(|(_, kills)| **kills > 0)
+                .map(|(boss, kills)| (boss as u8, *kills))
+                .collect(),
         }
+    }
+
+    /// Records one kill of a tracked boss family and returns the new count.
+    pub fn record_boss_kill(&mut self, boss: usize) -> u32 {
+        let slot = &mut self.boss_kills[boss];
+        *slot = slot.saturating_add(1);
+        *slot
     }
 
     /// Consumes run energy for a distance. 1 energy per tile run is the
