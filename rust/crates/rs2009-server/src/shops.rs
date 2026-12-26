@@ -42,29 +42,7 @@ const RAW: &str = include_str!("../../../game/data/shops.json");
 /// The real shop table, parsed once.
 pub fn shops() -> &'static [ShopDef] {
     static TABLE: OnceLock<Vec<ShopDef>> = OnceLock::new();
-    TABLE.get_or_init(|| {
-        let mut table = parse_shops(RAW).unwrap_or_default();
-        // Aggie's dyes are not in the upstream JSON but Goblin Diplomacy
-        // needs them, so keep the curated shop.
-        if !table.iter().any(|s| s.npcs.contains(&922)) {
-            table.push(ShopDef {
-                id: 10_001,
-                npcs: vec![922],
-                name: "Aggie's Dyes".to_string(),
-                items: [1763u16, 1765, 1767, 1769]
-                    .into_iter()
-                    .map(|item_id| ShopItem {
-                        item_id,
-                        default_amount: 10,
-                        restock_ticks: 100,
-                    })
-                    .collect(),
-                general_store: false,
-                currency: 995,
-            });
-        }
-        table
-    })
+    TABLE.get_or_init(|| parse_shops(RAW).unwrap_or_default())
 }
 
 /// Parses the upstream array (all fields are strings).
@@ -224,7 +202,11 @@ mod tests {
         assert_eq!(shop_of_npc(521), Some(general));
         let bob = shop_of_npc(519).expect("Bob's axes");
         assert_eq!(shops()[bob].name, "Bob's Brilliant Axes");
-        assert_eq!(shop_of_npc(922), Some(shops().len() - 1), "Aggie dyes");
+        assert_eq!(
+            shop_of_npc(922),
+            None,
+            "Aggie brews dyes (they are not in shops.json)"
+        );
         assert_eq!(shop_of_npc(278), None, "the cook is not a shopkeeper");
     }
 
