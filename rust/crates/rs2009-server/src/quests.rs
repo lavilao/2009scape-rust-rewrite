@@ -468,6 +468,11 @@ pub enum Target {
     /// Special: teleport the player to the Rune Essence mine (#59 —
     /// Sedridor/Aubury after Rune Mysteries).
     EssenceMine,
+    /// Special: Aggie brews a dye from her real ingredients (#109):
+    /// 0 red, 1 yellow, 2 blue.
+    AggieDye(u8),
+    /// Special: Aggie's fine for calling her a witch (#109).
+    AggieFine,
 }
 
 /// One dialogue node: a speaker line plus up to four options.
@@ -1043,15 +1048,54 @@ const GENERALS_DONE: Tree = Tree {
     }],
 };
 
-const AGGIE_SHOP: Tree = Tree {
+/// Aggie's real dye dialogue (upstream `AggieDialogue.java`): she brews
+/// red, yellow and blue dye from the ingredients the player brings.
+const AGGIE_TREE: Tree = Tree {
     entry: 0,
     nodes: &[
         Node {
-            line: "What do you want with old Aggie? I brew dyes for those with the coin — red, yellow, blue, orange.",
+            line: "What can I help you with?",
             options: &[
-                ("Show me your dyes.", Target::Shop),
-                ("Nothing, thanks.", Target::End),
+                ("What could you make for me?", Target::Node(1)),
+                ("Cool, do you turn people into frogs?", Target::Node(2)),
+                ("You mad old witch, you can't help me.", Target::Node(3)),
+                ("Can you make dyes for me please?", Target::Node(4)),
             ],
+        },
+        Node {
+            line: "I mostly make what I find pretty. I sometimes make dye for the women's clothes to brighten the place up. I can make red, yellow and blue dyes. If you'd like some, just bring me the appropriate ingredients.",
+            options: &[("Okay, thanks.", Target::End)],
+        },
+        Node {
+            line: "Oh, not for years, but if you meet a talking chicken, you have probably met the professor in the manor north of here. A few years ago it was flying fish. That machine is a menace.",
+            options: &[("Interesting.", Target::End)],
+        },
+        Node {
+            line: "Oh, you like to call a witch names do you?",
+            options: &[
+                ("Please don't turn me into a frog!", Target::AggieFine),
+                ("I'll be going.", Target::End),
+            ],
+        },
+        Node {
+            line: "What sort of dye would you like? Red, yellow or blue?",
+            options: &[
+                ("What do you need to make a red dye?", Target::Node(5)),
+                ("What do you need to make yellow dye?", Target::Node(6)),
+                ("What do you need to make blue dye?", Target::Node(7)),
+            ],
+        },
+        Node {
+            line: "3 lots of redberries and 5 coins to you.",
+            options: &[("Okay, make me some red dye please.", Target::AggieDye(0))],
+        },
+        Node {
+            line: "Yellow is a strange colour to get, comes from onion skins. I need 2 onions and 5 coins to make yellow dye.",
+            options: &[("Okay, make me some yellow dye please.", Target::AggieDye(1))],
+        },
+        Node {
+            line: "2 woad leaves and 5 coins to you.",
+            options: &[("Okay, make me some blue dye please.", Target::AggieDye(2))],
         },
     ],
 };
@@ -1913,14 +1957,14 @@ pub fn tree_for(quest: u8, npc_id: u16, stage: u8) -> Option<&'static Tree> {
         (quest_id::IMP_CATCHER, 706, STAGE_NOT_STARTED) => Some(&MIZGOG_INTRO),
         (quest_id::IMP_CATCHER, 706, 1) => Some(&MIZGOG_PROGRESS),
         (quest_id::IMP_CATCHER, 706, STAGE_COMPLETE) => Some(&MIZGOG_DONE),
-        // Goblin Diplomacy — both Generals start/finish it; Aggie sells dyes
+        // Goblin Diplomacy — both Generals start/finish it; Aggie brews dyes
         (quest_id::GOBLIN_DIPLOMACY, 3391, STAGE_NOT_STARTED) => Some(&WARTFACE_INTRO),
         (quest_id::GOBLIN_DIPLOMACY, 3391, 1) => Some(&GENERALS_PROGRESS),
         (quest_id::GOBLIN_DIPLOMACY, 3391, STAGE_COMPLETE) => Some(&GENERALS_DONE),
         (quest_id::GOBLIN_DIPLOMACY, 3392, STAGE_NOT_STARTED) => Some(&BENTNOZE_INTRO),
         (quest_id::GOBLIN_DIPLOMACY, 3392, 1) => Some(&GENERALS_PROGRESS),
         (quest_id::GOBLIN_DIPLOMACY, 3392, STAGE_COMPLETE) => Some(&GENERALS_DONE),
-        (quest_id::GOBLIN_DIPLOMACY, 922, _) => Some(&AGGIE_SHOP),
+        (quest_id::GOBLIN_DIPLOMACY, 922, _) => Some(&AGGIE_TREE),
         // Witch's Potion
         (quest_id::WITCHS_POTION, 307, STAGE_NOT_STARTED) => Some(&HETTY_INTRO),
         (quest_id::WITCHS_POTION, 307, 1) => Some(&HETTY_PROGRESS),

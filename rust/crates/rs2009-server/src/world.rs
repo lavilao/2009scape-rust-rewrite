@@ -2930,6 +2930,10 @@ impl WorldState {
         if let Some(row) = crate::fletching::bolt_pair(a, b) {
             return self.finish_bolts(username, row);
         }
+        // item dyes (#109): mixing, capes and goblin mail
+        if let Some(handled) = self.dye_pair(username, used, target, a, b) {
+            return handled;
+        }
         // clean herb + vial of water -> unfinished potion
         if let Some(row) = crate::herblore::unfinished_pair(a, b) {
             if level < row.level {
@@ -2996,6 +3000,76 @@ impl WorldState {
         }
         self.message(username, "Nothing interesting happens.");
         true
+    }
+
+    /// Two items in the pack used together for a dye recipe (#109): two
+    /// dyes mix, a dye colours a cape or a goblin mail. `None` = not a dye
+    /// recipe, so the caller keeps looking.
+    fn dye_pair(&mut self, username: &str, used: u8, target: u8, a: u16, b: u16) -> Option<bool> {
+        // dye + dye: red+yellow, yellow+blue, blue+red (upstream mixes)
+        if crate::dyes::is_dye(a) && crate::dyes::is_dye(b) {
+            let Some(mix) = crate::dyes::mix_pair(a, b) else {
+                self.message(username, crate::dyes::MIX_FAIL);
+                return Some(true);
+            };
+            let added = {
+                let player = self.players.get_mut(username)?;
+                consume_two(player, used, target);
+                player.add_item(mix.product, 1)
+            };
+            if added {
+                self.message(username, &crate::dyes::mix_message(mix.name));
+                self.send_item_panels(username);
+            }
+            return Some(true);
+        }
+        // goblin mail + dye -> the dyed goblin mail
+        let mail = if a == ITEM_GOBLIN_MAIL {
+            Some((used, b, target))
+        } else if b == ITEM_GOBLIN_MAIL {
+            Some((target, a, used))
+        } else {
+            None
+        };
+        if let Some((mail_slot, dye_id, dye_slot)) = mail {
+            let Some((product, colour)) = crate::dyes::mail_for_dye(dye_id) else {
+                return Some(false);
+            };
+            let added = {
+                let player = self.players.get_mut(username)?;
+                consume_two(player, dye_slot, mail_slot);
+                player.add_item(product, 1)
+            };
+            if added {
+                self.message(username, &crate::dyes::mail_message(colour));
+                self.send_item_panels(username);
+            }
+            return Some(true);
+        }
+        // any dyeable cape + dye -> the coloured cape (and an empty vial)
+        let cape = if crate::dyes::is_cape(a) && crate::dyes::cape_for_dye(b).is_some() {
+            Some((used, b, target))
+        } else if crate::dyes::is_cape(b) && crate::dyes::cape_for_dye(a).is_some() {
+            Some((target, a, used))
+        } else {
+            None
+        };
+        if let Some((cape_slot, dye_id, dye_slot)) = cape {
+            let Some(product) = crate::dyes::cape_for_dye(dye_id) else {
+                return Some(false);
+            };
+            let added = {
+                let player = self.players.get_mut(username)?;
+                consume_two(player, dye_slot, cape_slot);
+                player.add_item(product, 1) && player.add_item(crate::dyes::VIAL, 1)
+            };
+            if added {
+                self.message(username, crate::dyes::CAPE_DYED_MSG);
+                self.send_item_panels(username);
+            }
+            return Some(true);
+        }
+        None
     }
 
     // ---- fletching (#65) -----------------------------------------------------
@@ -3677,14 +3751,9 @@ impl WorldState {
             let Some(stack) = player.inventory.get(slot as usize).copied() else {
                 return;
             };
-            let result = match stack.id {
-                1763 => Some(9054), // red dye -> red goblin mail
-                1767 => Some(287),  // blue dye -> blue goblin mail
-                1769 => Some(286),  // orange dye -> orange goblin mail
-                _ => None,
-            };
+            let result = crate::dyes::mail_for_dye(stack.id);
             match result {
-                Some(out) if player.count_item(MAIL) >= 1 => {
+                Some((out, colour)) if player.count_item(MAIL) >= 1 => {
                     // consume one dye from this slot + one goblin mail
                     if stack.amount > 1 {
                         player.inventory[slot as usize].amount -= 1;
@@ -3693,22 +3762,47 @@ impl WorldState {
                     }
                     remove_items(player, MAIL, 1);
                     player.add_item(out, 1);
-                    Outcome::Dyed(crate::world::item_name(out))
+                    Outcome::Dyed(colour)
                 }
                 Some(_) => Outcome::NoMail,
                 None => Outcome::Nothing,
             }
         };
         match outcome {
-            Outcome::Dyed(name) => {
-                self.message(
-                    username,
-                    &format!("You dye the goblin mail. You now have {name}."),
-                );
+            Outcome::Dyed(colour) => {
+                self.message(username, &crate::dyes::mail_message(colour));
                 self.send_item_panels(username);
             }
             Outcome::NoMail => self.message(username, "You need a goblin mail to dye."),
             Outcome::Nothing => self.message(username, "Nothing interesting happens."),
+        }
+    }
+
+    /// Aggie brews one dye (#109, upstream `AggieDialogue`): 5 coins plus
+    /// the real ingredients, or her "you need" line.
+    fn aggie_brew_dye(&mut self, username: &str, colour: u8) {
+        let Some(brew) = crate::dyes::brew(colour) else {
+            return;
+        };
+        let brewed = {
+            let Some(player) = self.players.get_mut(username) else {
+                return;
+            };
+            if player.count_item(995) < brew.coins
+                || player.count_item(brew.ingredient) < brew.amount
+            {
+                false
+            } else {
+                remove_items(player, 995, brew.coins);
+                remove_items(player, brew.ingredient, brew.amount);
+                player.add_item(brew.product, 1)
+            }
+        };
+        if brewed {
+            self.message(username, brew.success);
+            self.send_item_panels(username);
+        } else {
+            self.message(username, brew.failure);
         }
     }
 
@@ -3937,6 +4031,36 @@ impl WorldState {
                     player.dialogue = None;
                 }
                 self.complete_quest(username, quest);
+            }
+            crate::quests::Target::AggieDye(colour) => {
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = None;
+                }
+                self.aggie_brew_dye(username, colour);
+            }
+            crate::quests::Target::AggieFine => {
+                if let Some(player) = self.players.get_mut(username) {
+                    player.dialogue = None;
+                }
+                let paid = match self.players.get_mut(username) {
+                    Some(player) if player.count_item(995) >= 20 => {
+                        remove_items(player, 995, 20);
+                        true
+                    }
+                    _ => false,
+                };
+                if paid {
+                    self.message(
+                        username,
+                        "Aggie waves her hands about, and you seem to be 20 coins poorer.",
+                    );
+                    self.send_item_panels(username);
+                } else {
+                    self.message(
+                        username,
+                        "You should be careful about insulting a witch. You never know what shape you could wake up in.",
+                    );
+                }
             }
             crate::quests::Target::Shop => {
                 if let Some(player) = self.players.get_mut(username) {
@@ -7934,5 +8058,122 @@ mod tests {
             player.boss_kills.iter().all(|k| *k == 0),
             "no boss counter moved"
         );
+    }
+
+    #[test]
+    fn aggie_brews_dyes_from_the_real_ingredients() {
+        let mut world = test_world();
+        world.login_player("dyer", "pw").unwrap();
+        let (aggie, aggie_pos) = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == 922)
+            .map(|n| (n.index, n.position))
+            .expect("Aggie spawned");
+        world.players.get_mut("dyer").unwrap().position = aggie_pos;
+        let (coins0, berries0) = {
+            let p = world.players.get_mut("dyer").unwrap();
+            let coins = p.count_item(995);
+            let berries = p.count_item(1951);
+            p.add_item(995, 15);
+            p.add_item(1951, 3);
+            p.add_item(1957, 2);
+            p.add_item(1793, 2);
+            (coins + 15, berries + 3)
+        };
+        // red: menu -> "Can you make dyes for me please?" -> red recipe -> make
+        assert!(world.talk_to("dyer", aggie));
+        world.dialogue_choice("dyer", 3);
+        world.dialogue_choice("dyer", 0);
+        world.dialogue_choice("dyer", 0);
+        {
+            let p = world.players.get("dyer").unwrap();
+            assert_eq!(p.count_item(1763), 1, "red dye");
+            assert_eq!(p.count_item(1951), berries0 - 3, "3 redberries used");
+            assert_eq!(p.count_item(995), coins0 - 5, "5 coins paid");
+        }
+        // yellow: 2 onions + 5 coins
+        assert!(world.talk_to("dyer", aggie));
+        world.dialogue_choice("dyer", 3);
+        world.dialogue_choice("dyer", 1);
+        world.dialogue_choice("dyer", 0);
+        {
+            let p = world.players.get("dyer").unwrap();
+            assert_eq!(p.count_item(1765), 1, "yellow dye");
+            assert_eq!(p.count_item(1957), 0, "2 onions used");
+            assert_eq!(p.count_item(995), coins0 - 10);
+        }
+        // blue without 5 coins: no dye, woad leaves stay in the pack
+        {
+            let p = world.players.get_mut("dyer").unwrap();
+            let coins = p.count_item(995);
+            remove_items(p, 995, coins);
+        }
+        assert!(world.talk_to("dyer", aggie));
+        world.dialogue_choice("dyer", 3);
+        world.dialogue_choice("dyer", 2);
+        world.dialogue_choice("dyer", 0);
+        {
+            let p = world.players.get("dyer").unwrap();
+            assert_eq!(p.count_item(1767), 0, "no blue dye without coins");
+            assert_eq!(p.count_item(1793), 2, "woad leaves kept");
+        }
+    }
+
+    #[test]
+    fn dyes_mix_and_dye_capes_and_goblin_mail() {
+        let mut world = test_world();
+        world.login_player("mixer", "pw").unwrap();
+        {
+            let p = world.players.get_mut("mixer").unwrap();
+            p.inventory.clear();
+            p.add_item(crate::dyes::RED, 1);
+            p.add_item(crate::dyes::YELLOW, 1);
+        }
+        assert!(world.use_item_on_item("mixer", 0, 1));
+        {
+            let p = world.players.get("mixer").unwrap();
+            assert_eq!(p.count_item(crate::dyes::ORANGE), 1, "red + yellow");
+            assert_eq!(p.count_item(crate::dyes::RED), 0);
+            assert_eq!(p.count_item(crate::dyes::YELLOW), 0);
+        }
+        // orange + blue does not mix: both dyes stay
+        {
+            let p = world.players.get_mut("mixer").unwrap();
+            p.add_item(crate::dyes::BLUE, 1);
+        }
+        assert!(world.use_item_on_item("mixer", 0, 1));
+        {
+            let p = world.players.get("mixer").unwrap();
+            assert_eq!(p.count_item(crate::dyes::ORANGE), 1, "kept");
+            assert_eq!(p.count_item(crate::dyes::BLUE), 1, "kept");
+        }
+        // cape + red dye = red cape + empty vial
+        {
+            let p = world.players.get_mut("mixer").unwrap();
+            p.inventory.clear();
+            p.add_item(1019, 1);
+            p.add_item(crate::dyes::RED, 1);
+        }
+        assert!(world.use_item_on_item("mixer", 0, 1));
+        {
+            let p = world.players.get("mixer").unwrap();
+            assert_eq!(p.count_item(1007), 1, "red cape");
+            assert_eq!(p.count_item(crate::dyes::VIAL), 1, "vial returned");
+            assert_eq!(p.count_item(1019), 0);
+        }
+        // goblin mail + blue dye = blue goblin mail
+        {
+            let p = world.players.get_mut("mixer").unwrap();
+            p.inventory.clear();
+            p.add_item(ITEM_GOBLIN_MAIL, 1);
+            p.add_item(crate::dyes::BLUE, 1);
+        }
+        assert!(world.use_item_on_item("mixer", 0, 1));
+        {
+            let p = world.players.get("mixer").unwrap();
+            assert_eq!(p.count_item(287), 1, "blue goblin mail");
+            assert_eq!(p.count_item(ITEM_GOBLIN_MAIL), 0);
+        }
     }
 }

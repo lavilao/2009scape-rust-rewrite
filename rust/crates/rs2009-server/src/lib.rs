@@ -16,6 +16,7 @@
 
 pub mod bosses;
 pub mod combat;
+pub mod dyes;
 pub mod fletching;
 pub mod ge;
 pub mod herblore;

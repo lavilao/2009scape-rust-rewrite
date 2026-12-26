@@ -292,6 +292,9 @@ pub fn item_name(id: u16) -> &'static str {
         1765 => "Yellow dye",
         1767 => "Blue dye",
         1769 => "Orange dye",
+        1771 => "Green dye",
+        1773 => "Purple dye",
+        6955 => "Pink dye",
         1957 => "Onion",
         300 => "Rat's tail",
         221 => "Eye of newt",
@@ -415,6 +418,9 @@ pub fn item_examine(id: u16) -> &'static str {
         1765 => "A little bottle of yellow dye.",
         1767 => "A little bottle of blue dye",
         1769 => "A little bottle of orange dye.",
+        1771 => "A little bottle of green dye.",
+        1773 => "A little bottle of purple dye.",
+        6955 => "A little bottle of pink dye.",
         1957 => "A strong smelling onion.",
         1965 => "Yuck, I don't like cabbage.",
         2132 => "I need to cook this first.",
@@ -565,8 +571,8 @@ pub fn item_action_for(item_id: u16) -> u8 {
         1511 | 1521 => item_action::LIGHT,
         // raw fish + raw beef
         317 | 327 | 331 | 335 | 341 | 345 | 349 | 359 | 371 | 377 | 2132 => item_action::COOK,
-        // dyes (Goblin Diplomacy): rub on a goblin mail
-        1763 | 1765 | 1767 | 1769 => item_action::DYE,
+        // dyes: use on a goblin mail or cape, or mix two dyes (#109)
+        1763 | 1765 | 1767 | 1769 | 1771 | 1773 | 6955 => item_action::DYE,
         // experience lamps (upstream Lamps.java, #112): rub to pick a skill
         2528 | 4447 | 12627 | 12628 | 13227 | 11137 | 11139 | 11141 | 11753 | 11754 | 11755
         | 11185 | 11186 | 11187 | 14574 | 14575 | 14576 | 14580 | 14581 | 14582 | 14633 | 14634
