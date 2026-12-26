@@ -36,16 +36,17 @@ pub struct Mix {
 /// The upstream mixes: red+yellow, yellow+blue, blue+red (order free).
 pub fn mix_pair(a: u16, b: u16) -> Option<Mix> {
     let pair = if a < b { (a, b) } else { (b, a) };
+    // `pair` is sorted by id: red 1763, yellow 1765, blue 1767
     match pair {
         (RED, YELLOW) => Some(Mix {
             product: ORANGE,
             name: "orange",
         }),
-        (BLUE, YELLOW) => Some(Mix {
+        (YELLOW, BLUE) => Some(Mix {
             product: GREEN,
             name: "green",
         }),
-        (BLUE, RED) => Some(Mix {
+        (RED, BLUE) => Some(Mix {
             product: PURPLE,
             name: "purple",
         }),
