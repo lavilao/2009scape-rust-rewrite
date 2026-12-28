@@ -510,6 +510,10 @@ async fn run_singleplayer(
     ensure_port_free(client_cfg.js5_port)?;
 
     let client_jar = game_dir.join("client.jar");
+    if !server_only && client_jar.exists() && !props.use_rsa {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidInput,
+            "client.jar requires useRsa=true and a matching data/rt4-private.pem. Move the jar out of game/ to use the native client.").into());
+    }
     if !server_only && client_jar.exists() && !skip_java_check {
         check_java8(java_cmd)?;
     }
@@ -543,6 +547,12 @@ async fn run_singleplayer(
 
     // Give the listeners a moment, then report.
     tokio::time::sleep(Duration::from_millis(500)).await;
+    if server_handle.is_finished() {
+        return server_handle
+            .await
+            .map_err(std::io::Error::other)?
+            .map_err(Into::into);
+    }
     info!(
         game = client_cfg.server_port,
         wl = client_cfg.wl_port,

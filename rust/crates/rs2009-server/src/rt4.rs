@@ -166,29 +166,50 @@ pub async fn serve(
     let mut state = View::default();
     let (tx, mut rx) = mpsc::unbounded_channel();
     world.write().await.attach_session(&name, tx);
-    let result=async {
- {let w=world.read().await;
- state.snapshot(&w,&name,cache.as_deref(),&mut initial,Some(&login))?;}
- chat(&mut initial,&message)?;
- stream.write_all(&initial).await?;
- let (mut read,mut write)=stream.split();
- let mut interval=tokio::time::interval(Duration::from_millis(GAME_TICK_MS));
- interval.tick().await;
- loop {
- // Keep a partially consumed packet alive across broadcasts and ticks.
- let receive=rt4::read_frame(&mut read,&FROM_CLIENT);tokio::pin!(receive);
- loop {
- let mut out=Vec::new();
- tokio::select!{
- frame=&mut receive=>{let (op,data)=frame?;
- if command(&mut *world.write().await,&name,op,&data)?{write.write_all(&[86]).await?;return Ok::<(),NetError>(())}break;},
- Some(frame)=rx.recv()=>{if frame.first()==Some(&packets::OPCODE_MESSAGE){if let Ok(text)=packets::decode_chat(&frame[1..]){chat(&mut out,&text)?;}}},
- _=interval.tick()=>{state.snapshot(&*world.read().await,&name,cache.as_deref(),&mut out,None)?;}
- }
- if !out.is_empty(){timeout(Duration::from_secs(15),write.write_all(&out)).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))??;}
- }
- }
- }.await;
+    let result = async {
+        {
+            let w = world.read().await;
+            state.snapshot(&w, &name, cache.as_deref(), &mut initial, Some(&login))?;
+        }
+        chat(&mut initial, &message)?;
+        stream.write_all(&initial).await?;
+        let (mut read, mut write) = stream.split();
+        let mut interval = tokio::time::interval(Duration::from_millis(GAME_TICK_MS));
+        interval.tick().await;
+        loop {
+            // Keep a partially consumed packet alive across broadcasts and ticks.
+            let receive = rt4::read_frame(&mut read, &FROM_CLIENT);
+            tokio::pin!(receive);
+            loop {
+                let mut out = Vec::new();
+                tokio::select! {
+                    frame = &mut receive => {
+                        let (op, data) = frame?;
+                        let logout = command(&mut *world.write().await, &name, op, &data)?;
+                        if logout {
+                            write.write_all(&[86]).await?;
+                            return Ok::<(), NetError>(());
+                        }
+                        break;
+                    },
+                    Some(frame) = rx.recv() => {
+                        if frame.first() == Some(&packets::OPCODE_MESSAGE) {
+                            if let Ok(text) = packets::decode_chat(&frame[1..]) {
+                                chat(&mut out, &text)?;
+                            }
+                        }
+                    },
+                    _ = interval.tick() => {
+                        state.snapshot(&*world.read().await, &name, cache.as_deref(), &mut out, None)?;
+                    }
+                }
+                if !out.is_empty() {
+                    timeout(Duration::from_secs(15), write.write_all(&out))
+                        .await.map_err(|_| io::Error::from(io::ErrorKind::TimedOut))??;
+                }
+            }
+        }
+    }.await;
     world
         .write()
         .await

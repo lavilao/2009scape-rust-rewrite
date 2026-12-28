@@ -81,7 +81,7 @@ async fn main() -> Result<(), Box<dyn Error>> {
     if props.use_rsa || args.rt4_key.is_some() || args.rt4_port.is_some() {
         let port = args
             .rt4_port
-            .or_else(|| cfg.server_port.checked_add(props.world_id))
+            .or_else(|| cfg.server_port.checked_add(cfg.world))
             .ok_or("RT4 port overflow")?;
         let path = args
             .rt4_key

@@ -261,13 +261,17 @@ pub(crate) async fn run(
         tokio::pin!(receive);
         let (op, data) = loop {
             tokio::select! {
-            next=&mut receive=>break next?,
-            _=ping.tick()=>write.write_all(&[93]).await?,
-            _=poll.tick()=>match commands.try_recv(){
-            Ok(Command::PlayMusic(_))|Err(mpsc::TryRecvError::Empty)=>(),
-            Err(mpsc::TryRecvError::Disconnected)=>return Ok(()),
-            Ok(cmd)=>if let Some((op,body))=state.encode(cmd){write.write_all(&rt4::frame(op,&body,&FROM_CLIENT)?).await?;}else{let _=events.send(SessionEvent::Message("Action unavailable over RT4.".into()));},
-            }
+                next = &mut receive => break next?,
+                _ = ping.tick() => write.write_all(&[93]).await?,
+                _ = poll.tick() => match commands.try_recv() {
+                    Ok(Command::PlayMusic(_)) | Err(mpsc::TryRecvError::Empty) => (),
+                    Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                    Ok(cmd) => if let Some((op, body)) = state.encode(cmd) {
+                        write.write_all(&rt4::frame(op, &body, &FROM_CLIENT)?).await?;
+                    } else {
+                        let _ = events.send(SessionEvent::Message("Action unavailable over RT4.".into()));
+                    },
+                }
             }
         };
         if let Some(event) = state.receive(op, &data)? {

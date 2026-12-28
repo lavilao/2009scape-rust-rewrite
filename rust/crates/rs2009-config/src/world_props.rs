@@ -90,7 +90,7 @@ pub struct WorldProps {
     pub preload_map: bool,
     #[serde(alias = "useAuth")]
     pub use_auth: bool,
-    /// Enable the standalone server's loopback RT4 listener.
+    /// Enable the loopback RT4 listener.
     #[serde(alias = "useRsa")]
     pub use_rsa: bool,
     #[serde(alias = "persistAccounts")]

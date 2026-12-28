@@ -110,7 +110,18 @@ pub async fn run_singleplayer_server(
     game_dir: PathBuf,
 ) -> Result<(), ServerError> {
     client_cfg.validate()?;
-    let listeners = net::Listeners::bind_local(&client_cfg).await?;
+    let mut listeners = net::Listeners::bind_local(&client_cfg).await?;
+    if props.use_rsa {
+        let key = game_dir.join(&props.data_path).join("rt4-private.pem");
+        let port = client_cfg
+            .server_port
+            .checked_add(client_cfg.world)
+            .ok_or_else(|| ServerError::Other("RT4 port overflow".into()))?;
+        listeners
+            .enable_rt4(port, &key)
+            .await
+            .map_err(|e| ServerError::Other(e.to_string()))?;
+    }
     let cache_dir = game_dir.join(&props.cache_path);
     run_with_listeners(listeners, props, db, shutdown, cache_dir).await
 }
