@@ -1,0 +1,318 @@
+//! Adapter between 530 packets and the UI's existing session events.
+use crate::{
+    game::{item_name, Command, SessionEvent},
+    session::{Rt4Config, SessionError},
+};
+use rs2009_protocol::{
+    packets::{item_action, InvItemView, NpcView},
+    rt4::{
+        self, login,
+        scene::{self, Scene},
+        sizes::{FROM_CLIENT, FROM_SERVER},
+    },
+    DiskCache, PacketReader, PacketWriter, ProtocolError,
+};
+use std::{sync::mpsc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::TcpStream,
+    time::{interval, timeout},
+};
+
+#[derive(Default)]
+struct State {
+    scene: Scene,
+    npcs: Vec<NpcView>,
+    inventory: Vec<InvItemView>,
+    equipment: Vec<InvItemView>,
+    bank: Vec<InvItemView>,
+}
+impl State {
+    fn items(
+        &mut self,
+        full: bool,
+        mut r: PacketReader<'_>,
+    ) -> Result<Option<SessionEvent>, ProtocolError> {
+        let hash = r.read_i32()?;
+        let id = r.read_u16()?;
+        if hash < -70000 {
+            return Ok(None);
+        }
+        let items = match id {
+            93 => &mut self.inventory,
+            94 => &mut self.equipment,
+            95 => &mut self.bank,
+            _ => return Ok(None),
+        };
+        let mut slots = if full {
+            items.clear();
+            r.read_u16()?
+        } else {
+            0
+        };
+        let total = slots;
+        while if full { slots != 0 } else { r.remaining() != 0 } {
+            let (slot, raw, amount) = if full {
+                let slot = total - slots;
+                slots -= 1;
+                let amount = r.read_u8_s()?;
+                let amount = if amount == 255 {
+                    r.read_u32()?
+                } else {
+                    amount.into()
+                };
+                (slot, r.read_u16()?, amount)
+            } else {
+                let slot = r.read_smart()?;
+                let raw = r.read_u16()?;
+                let amount = if raw == 0 { 0 } else { r.read_u8()? };
+                (
+                    slot,
+                    raw,
+                    if amount == 255 {
+                        r.read_u32()?
+                    } else {
+                        amount.into()
+                    },
+                )
+            };
+            let Ok(slot) = u8::try_from(slot) else {
+                continue;
+            };
+            items.retain(|i| i.slot != slot);
+            if let Some(item_id) = raw.checked_sub(1) {
+                items.push(InvItemView {
+                    slot,
+                    item_id,
+                    amount,
+                    name: item_name(item_id).into(),
+                });
+            }
+        }
+        items.sort_by_key(|i| i.slot);
+        Ok(Some(match id {
+            93 => SessionEvent::Inventory(items.clone()),
+            94 => SessionEvent::Equipment(items.clone()),
+            _ => SessionEvent::Bank(items.clone()),
+        }))
+    }
+    fn receive(&mut self, op: u8, data: &[u8]) -> Result<Option<SessionEvent>, ProtocolError> {
+        let mut r = PacketReader::new(data);
+        Ok(Some(match op {
+            162 => {
+                self.scene = Scene::parse(data)?;
+                let t = self.scene.tile;
+                SessionEvent::Region {
+                    x: t.x,
+                    y: t.y,
+                    plane: t.plane,
+                }
+            }
+            225 => {
+                self.scene.update(data)?;
+                let t = self.scene.tile;
+                SessionEvent::PlayerPos {
+                    x: t.x,
+                    y: t.y,
+                    plane: t.plane,
+                }
+            }
+            32 => {
+                self.npcs = scene::npcs(self.scene.tile, &self.npcs, data)?;
+                SessionEvent::NpcList(self.npcs.clone())
+            }
+            38 => {
+                let level = r.read_u8_c()?;
+                let xp = r.read_u32()?.rotate_left(16) as i32;
+                let skill = r.read_u8()?;
+                SessionEvent::Skill { skill, level, xp }
+            }
+            70 => SessionEvent::Message(r.read_jagstr()?),
+            234 => SessionEvent::RunEnergy(r.read_u8()?),
+            105 | 22 => return self.items(op == 105, r),
+            86 => SessionEvent::Disconnected("Logged out".into()),
+            _ => return Ok(None),
+        }))
+    }
+    fn encode(&self, cmd: Command) -> Option<(u8, Vec<u8>)> {
+        Some(match cmd {
+            Command::Walk { x, y, run } => (215, rt4::walk(x, y, run)),
+            Command::NpcTalk(id) => (78, id.to_le_bytes().to_vec()),
+            Command::AttackNpc(id) => (3, (id ^ 128).to_le_bytes().to_vec()),
+            Command::Chat(text) => {
+                let cmd = text.strip_prefix("::")?;
+                if cmd.len() > 254 || cmd.contains('\0') {
+                    return None;
+                }
+                let mut w = PacketWriter::new();
+                w.write_jagstr(cmd);
+                (44, w.into_bytes())
+            }
+            Command::ItemAction { slot, action } => {
+                let id = self.inventory.iter().find(|i| i.slot == slot)?.item_id;
+                let slot = u16::from(slot);
+                let hash: u32 = 149 << 16;
+                let mut w = PacketWriter::new();
+                let op = match action {
+                    item_action::EQUIP => {
+                        w.write_u16_le(id);
+                        w.write_u16(slot ^ 128);
+                        w.write_u32(hash.rotate_left(16));
+                        55
+                    }
+                    item_action::DROP => {
+                        w.write_u16(id ^ 128);
+                        w.write_u16(slot ^ 128);
+                        w.write_u32_me(hash);
+                        135
+                    }
+                    item_action::EAT | item_action::BURY | item_action::CLEAN => {
+                        w.write_u16_le(slot ^ 128);
+                        w.write_u16(id ^ 128);
+                        w.write_u32_le(hash);
+                        156
+                    }
+                    _ => return None,
+                };
+                (op, w.into_bytes())
+            }
+            Command::Logout => (10, vec![0, 182, 0, 6]),
+            _ => return None,
+        })
+    }
+}
+async fn connect(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    events: &mpsc::Sender<SessionEvent>,
+    config: Rt4Config,
+) -> Result<(TcpStream, State), SessionError> {
+    let key = login::public_key(config.public_key.as_deref())?;
+    let mut crcs = config
+        .cache_dir
+        .and_then(DiskCache::open_optional)
+        .map(|c| rt4::cache::references(&c).0)
+        .unwrap_or_default();
+    crcs[28] = 0;
+    let name = login::name37(username)?;
+    let mut stream = TcpStream::connect((host, port)).await?;
+    stream.set_nodelay(true)?;
+    let _ = events.send(SessionEvent::Connected);
+    stream.write_all(&[14, ((name >> 16) & 31) as u8]).await?;
+    let response = stream.read_u8().await?;
+    if response != 0 {
+        return Err(SessionError::LoginRejected(response));
+    }
+    let seed = stream.read_u64().await?;
+    stream
+        .write_all(&login::request(&key, username, password, seed, &crcs)?)
+        .await?;
+    let response = stream.read_u8().await?;
+    if response != 2 {
+        return Err(SessionError::LoginRejected(response));
+    }
+    let mut header = [0; 11];
+    stream.read_exact(&mut header).await?;
+    let (op, data) = rt4::read_frame(&mut stream, &FROM_SERVER).await?;
+    if op != 162 {
+        return Err(rt4::invalid("expected normal scene rebuild").into());
+    }
+    let mut state = State::default();
+    let region = state.receive(op, &data)?;
+    let _ = events.send(SessionEvent::LoginOk {
+        rights: header[0],
+        message: String::new(),
+    });
+    if let Some(event) = region {
+        let _ = events.send(event);
+    }
+    Ok((stream, state))
+}
+pub(crate) async fn run(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: &str,
+    events: mpsc::Sender<SessionEvent>,
+    commands: mpsc::Receiver<Command>,
+    config: Rt4Config,
+) -> Result<(), SessionError> {
+    let result = timeout(
+        Duration::from_secs(20),
+        connect(host, port, username, password, &events, config),
+    )
+    .await
+    .map_err(|_| SessionError::Disconnected("RT4 login timed out".into()))?;
+    let (mut stream, mut state) = match result {
+        Err(SessionError::LoginRejected(code)) => {
+            let _ = events.send(SessionEvent::LoginFailed(code));
+            return Ok(());
+        }
+        other => other?,
+    };
+    let (mut read, mut write) = stream.split();
+    let mut poll = interval(Duration::from_millis(30));
+    let mut ping = interval(Duration::from_secs(10));
+    ping.tick().await;
+    loop {
+        let receive = rt4::read_frame(&mut read, &FROM_SERVER);
+        tokio::pin!(receive);
+        let (op, data) = loop {
+            tokio::select! {
+                next = &mut receive => break next?,
+                _ = ping.tick() => write.write_all(&[93]).await?,
+                _ = poll.tick() => match commands.try_recv() {
+                    Ok(Command::PlayMusic(_)) | Err(mpsc::TryRecvError::Empty) => (),
+                    Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
+                    Ok(cmd) => if let Some((op, body)) = state.encode(cmd) {
+                        write.write_all(&rt4::frame(op, &body, &FROM_CLIENT)?).await?;
+                    } else {
+                        let _ = events.send(SessionEvent::Message("Action unavailable over RT4.".into()));
+                    },
+                }
+            }
+        };
+        if let Some(event) = state.receive(op, &data)? {
+            if events.send(event).is_err() || op == 86 {
+                return Ok(());
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn inventory_deltas_and_actions() {
+        let mut state = State::default();
+        let data = rt4::container(
+            93,
+            28,
+            &[InvItemView {
+                slot: 4,
+                item_id: 995,
+                amount: 1000,
+                name: String::new(),
+            }],
+        );
+        state.receive(105, &data).unwrap();
+        assert_eq!(state.inventory[0].amount, 1000);
+        state
+            .receive(22, &[0, 149, 0, 0, 0, 93, 1, 0, 2, 7, 4, 0, 0])
+            .unwrap();
+        assert_eq!(state.inventory.len(), 1);
+        assert_eq!(state.inventory[0].slot, 1);
+        assert_eq!(
+            state.encode(Command::ItemAction {
+                slot: 1,
+                action: item_action::DROP
+            }),
+            Some((135, vec![0, 129, 0, 129, 149, 0, 0, 0]))
+        );
+        assert!(state
+            .receive(22, &[0, 149, 0, 0, 0, 93, 1, 0, 2, 255])
+            .is_err());
+    }
+}

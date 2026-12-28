@@ -8,3 +8,6 @@ coverage/
 !.env.example
 target/
 *.zip
+
+# Local RT4 key configuration
+*.pem

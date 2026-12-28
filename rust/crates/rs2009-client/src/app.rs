@@ -121,6 +121,7 @@ pub struct App {
     pub renderer: RendererChoice,
     pub host: String,
     pub port: u16,
+    pub rt4: Option<crate::session::Rt4Config>,
     pub cache_dir: Option<std::path::PathBuf>,
     pub world_name: String,
     /// The music engine (#54): starts with the login theme, area track in game.
@@ -172,6 +173,7 @@ impl App {
             },
             game: None,
             session: None,
+            rt4: None,
             screen: Screen::new(1024, 768),
             font: Font::embedded(),
             mouse: (0.0, 0.0),
@@ -214,7 +216,13 @@ impl App {
     fn connect(&mut self, event_loop: &ActiveEventLoop) {
         let username = self.login.username.trim().to_string();
         let password = self.login.password.clone();
-        let handle = SessionHandle::spawn(self.host.clone(), self.port, username.clone(), password);
+        let handle = SessionHandle::connect(
+            self.host.clone(),
+            self.port,
+            username.clone(),
+            password,
+            self.rt4.clone(),
+        );
         self.session = Some(handle);
         self.login.status = "Connecting...".into();
         self.state = ClientState::Connecting;

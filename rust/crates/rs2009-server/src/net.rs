@@ -53,6 +53,7 @@ pub struct Listeners {
     pub game: TcpListener,
     pub wl: TcpListener,
     pub js5: TcpListener,
+    pub(crate) rt4: Option<crate::rt4::Endpoint>,
 }
 
 impl Listeners {
@@ -70,7 +71,29 @@ impl Listeners {
         let game = TcpListener::bind(bind(cfg.server_port)).await?;
         let wl = TcpListener::bind(bind(cfg.wl_port)).await?;
         let js5 = TcpListener::bind(bind(cfg.js5_port)).await?;
-        Ok(Self { game, wl, js5 })
+        Ok(Self {
+            game,
+            wl,
+            js5,
+            rt4: None,
+        })
+    }
+    pub async fn enable_rt4(
+        &mut self,
+        port: u16,
+        key_path: &std::path::Path,
+    ) -> Result<(), NetError> {
+        let key = rs2009_protocol::rt4::login::private_key(key_path)?;
+        let listener = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).await?;
+        info!(
+            port = listener.local_addr()?.port(),
+            "RT4 game and JS5 listening on loopback"
+        );
+        self.rt4 = Some(crate::rt4::Endpoint {
+            listener,
+            key: std::sync::Arc::new(key),
+        });
+        Ok(())
     }
 
     /// Binds all three on ephemeral ports (tests).
@@ -220,6 +243,14 @@ pub async fn handle_game_connection(
     // ---- step 4: authenticate via db
     let (result, message) = {
         let mut w = world.write().await;
+        if w.players
+            .keys()
+            .any(|n| n.eq_ignore_ascii_case(&attempt.block.username))
+        {
+            drop(w);
+            stream.write_all(&[5]).await?;
+            return Ok(());
+        }
         w.login_player(&attempt.block.username, &attempt.block.password)
             .map_err(|e| NetError::Server(e.to_string()))?
     };

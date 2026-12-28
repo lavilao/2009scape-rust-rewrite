@@ -400,6 +400,10 @@ impl<'a> PacketReader<'a> {
         self.bit_pos = Some(self.pos * 8);
     }
 
+    pub fn available_bits(&self) -> usize {
+        self.buf.len() * 8 - self.bit_pos.unwrap_or(self.pos * 8)
+    }
+
     /// Reads `num_bits` (1..=32) at the current bit position.
     pub fn read_bits(&mut self, num_bits: u8) -> Result<u32, ProtocolError> {
         let pos = self.bit_pos.ok_or_else(|| {

@@ -90,6 +90,9 @@ pub struct WorldProps {
     pub preload_map: bool,
     #[serde(alias = "useAuth")]
     pub use_auth: bool,
+    /// Enable the loopback RT4 listener.
+    #[serde(alias = "useRsa")]
+    pub use_rsa: bool,
     #[serde(alias = "persistAccounts")]
     pub persist_accounts: bool,
     #[serde(alias = "noauthDefaultAdmin")]
@@ -154,6 +157,7 @@ impl Default for WorldProps {
             msip: "127.0.0.1".to_string(),
             preload_map: false,
             use_auth: false,
+            use_rsa: false,
             persist_accounts: false,
             noauth_default_admin: true,
             world_name: "2009Scape".to_string(),
@@ -257,6 +261,9 @@ impl WorldProps {
         }
         if let Some(v) = map.get("server.preload_map") {
             props.preload_map = parse_bool(v, props.preload_map);
+        }
+        if let Some(v) = map.get("server.use_rsa") {
+            props.use_rsa = parse_bool(v, props.use_rsa);
         }
         if let Some(v) = map.get("server.use_auth") {
             props.use_auth = parse_bool(v, props.use_auth);

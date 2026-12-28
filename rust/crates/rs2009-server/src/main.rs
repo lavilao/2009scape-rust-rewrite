@@ -27,6 +27,12 @@ struct Args {
     /// Override the cache (JS5) listener port from config.json.
     #[arg(long)]
     js5_port: Option<u16>,
+    /// Enable the RT4 port using this PKCS#8 PEM private key.
+    #[arg(long)]
+    rt4_key: Option<PathBuf>,
+    /// RT4 game and JS5 port (defaults to game port plus world ID).
+    #[arg(long)]
+    rt4_port: Option<u16>,
 }
 
 fn configs(dir: &Path) -> Result<(ClientConfig, WorldProps), rs2009_config::ConfigError> {
@@ -71,7 +77,17 @@ async fn main() -> Result<(), Box<dyn Error>> {
     std::fs::create_dir_all(&data_dir)?;
     let db = Db::open(data_dir.join("global.db"))?;
     let cache = args.game_dir.join(&props.cache_path);
-    let listeners = Listeners::bind_local(&cfg).await?;
+    let mut listeners = Listeners::bind_local(&cfg).await?;
+    if props.use_rsa || args.rt4_key.is_some() || args.rt4_port.is_some() {
+        let port = args
+            .rt4_port
+            .or_else(|| cfg.server_port.checked_add(cfg.world))
+            .ok_or("RT4 port overflow")?;
+        let path = args
+            .rt4_key
+            .unwrap_or_else(|| data_dir.join("rt4-private.pem"));
+        listeners.enable_rt4(port, &path).await?;
+    }
     let (game, world_list, js5) = listeners.local_ports();
     tracing::info!(
         game,
