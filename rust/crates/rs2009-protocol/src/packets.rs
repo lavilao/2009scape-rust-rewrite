@@ -172,6 +172,36 @@ pub fn decode_npc_talk(payload: &[u8]) -> Result<u16, &'static str> {
     r.read_u16().map_err(|_| "index")
 }
 
+/// Client -> server: pickpocket an NPC (#70). Payload `[index u16]`.
+pub const OPCODE_PICKPOCKET: u8 = 109;
+
+/// Builds the pickpocket frame: `[opcode][index u16]`.
+pub fn encode_pickpocket(index: u16) -> Vec<u8> {
+    let mut w = super::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_PICKPOCKET);
+    w.write_u16(index);
+    w.into_bytes()
+}
+
+/// Decodes a pickpocket payload.
+pub fn decode_pickpocket(payload: &[u8]) -> Result<u16, &'static str> {
+    let mut r = super::buffer::PacketReader::new(payload);
+    r.read_u16().map_err(|_| "index")
+}
+
+#[cfg(test)]
+mod pickpocket_tests {
+    use super::*;
+
+    #[test]
+    fn pickpocket_frame_round_trips() {
+        let frame = encode_pickpocket(7);
+        assert_eq!(frame[0], OPCODE_PICKPOCKET);
+        assert_eq!(decode_pickpocket(&frame[1..]), Ok(7));
+        assert!(decode_pickpocket(&[0]).is_err());
+    }
+}
+
 /// Native character setup and persistent Tutorial Island state.
 pub const OPCODE_CHARACTER_DESIGN: u8 = 102;
 pub const OPCODE_INTRO: u8 = 103;

@@ -191,6 +191,7 @@ async fn run_session(
                 Command::Chat(text) => packets::encode_chat(&text),
                 Command::AttackNpc(index) => packets::encode_attack_npc(index),
                 Command::NpcTalk(index) => packets::encode_npc_talk(index),
+                Command::Pickpocket(index) => packets::encode_pickpocket(index),
                 Command::Pickup { x, y, item_id } => packets::encode_pickup(x, y, item_id),
                 Command::ItemAction { slot, action } => packets::encode_item_action(slot, action),
                 Command::UseItem { used, target } => packets::encode_use_item_on_item(used, target),

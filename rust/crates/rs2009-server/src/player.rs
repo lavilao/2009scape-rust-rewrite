@@ -90,6 +90,8 @@ pub struct Player {
     pub pending_book: Option<u8>,
     /// Jossik's book-sale menu is open (#108).
     pub pending_jossik: bool,
+    /// Tick until which the player is stunned by a failed pickpocket (#70).
+    pub stunned_until: u64,
 }
 
 impl Player {
@@ -153,6 +155,7 @@ impl Player {
             god_pages: save.god_pages,
             pending_book: None,
             pending_jossik: false,
+            stunned_until: 0,
         };
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)

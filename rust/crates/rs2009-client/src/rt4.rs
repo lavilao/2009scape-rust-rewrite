@@ -138,6 +138,7 @@ impl State {
         Some(match cmd {
             Command::Walk { x, y, run } => (215, rt4::walk(x, y, run)),
             Command::NpcTalk(id) => (78, id.to_le_bytes().to_vec()),
+            Command::Pickpocket(_) => return None,
             Command::AttackNpc(id) => (3, (id ^ 128).to_le_bytes().to_vec()),
             Command::Chat(text) => {
                 let cmd = text.strip_prefix("::")?;

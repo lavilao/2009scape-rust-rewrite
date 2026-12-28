@@ -66,6 +66,7 @@ pub enum Command {
     Chat(String),
     AttackNpc(u16),
     NpcTalk(u16),
+    Pickpocket(u16),
     Pickup {
         x: u16,
         y: u16,
@@ -448,10 +449,92 @@ pub fn object_verb(obj_id: u16) -> &'static str {
         3014..=3026 => "Open",
         3028 | 3030 => "Climb-up",
         3029 | 3031 => "Climb-down", // range
-        2644 => "Spin",              // spinning wheel
-        2716 => "Operate",           // mill hopper
+        4706 | 4708 | 2561 | 6163 | 34384 | 4874 | 6166 | 635 | 6574 | 34383 | 2560 | 14011
+        | 7053 | 34387 | 2563 | 4278 | 4277 | 4705 | 4707 | 17031 | 2565 | 6164 | 34382 | 34386
+        | 2562 | 6162 | 34385 | 4878 | 4877 | 4876 | 4875 | 19127 => "Steal-from",
+        2566..=2570 | 2573 => "Search", // thievable chests (#70)
+        2644 => "Spin",                 // spinning wheel
+        2716 => "Operate",              // mill hopper
         _ => "Use",
     }
+}
+
+/// True when the NPC has a "Pickpocket" option (#70), mirroring the
+/// upstream `Pickpockets.kt` id lists.
+pub fn is_pickpocketable(npc_id: u16) -> bool {
+    matches!(
+        npc_id,
+        1..=6
+            | 16
+            | 24
+            | 25
+            | 170
+            | 1086
+            | 2683
+            | 2684
+            | 3224
+            | 3915
+            | 3226
+            | 3227
+            | 5924
+            | 5923
+            | 7
+            | 1757
+            | 1758
+            | 1714
+            | 1715
+            | 15
+            | 18
+            | 187
+            | 2267..=2269
+            | 8122
+            | 5752..=5768
+            | 2234
+            | 2235
+            | 3299
+            | 9
+            | 32
+            | 206
+            | 296..=299
+            | 344..=346
+            | 368
+            | 678
+            | 812
+            | 2699..=2703
+            | 3228..=3233
+            | 3241
+            | 3407
+            | 3408
+            | 4307..=4311
+            | 5919
+            | 5920
+            | 1305
+            | 1306
+            | 1308..=1314
+            | 2462
+            | 1880
+            | 1881
+            | 6174
+            | 1926
+            | 1921
+            | 23
+            | 26
+            | 34
+            | 1905
+            | 20
+            | 2256
+            | 66..=68
+            | 159..=161
+            | 168
+            | 169
+            | 2249..=2251
+            | 2371
+            | 2649
+            | 2650
+            | 6002
+            | 6004
+            | 21
+    )
 }
 
 /// The display name of a seeded world object (issue #92).
@@ -475,6 +558,25 @@ pub fn object_name(obj_id: u16) -> &'static str {
         3045 => "Bank booth",
         2644 => "Spinning wheel",
         2716 => "Hopper",
+        4706 | 4708 => "Vegetable stall",
+        2561 | 6163 | 34384 => "Baker's stall",
+        4874 | 6166 => "Crafting stall",
+        635 | 6574 => "Tea stall",
+        34383 | 2560 => "Silk stall",
+        14011 => "Wine stall",
+        7053 => "Market stall",
+        34387 | 2563 | 4278 => "Fur stall",
+        4277 | 4705 | 4707 => "Fish stall",
+        17031 => "Crossbow stall",
+        2565 | 6164 | 34382 => "Silver stall",
+        34386 => "Spice stall",
+        2562 | 6162 | 34385 => "Gem stall",
+        4878 => "Scimitar stall",
+        4877 => "Magic stall",
+        4876 => "General stall",
+        4875 => "Food stall",
+        19127 => "Candles stall",
+        2566..=2570 | 2573 => "Chest",
         _ => "Object",
     }
 }
@@ -854,6 +956,7 @@ pub enum MenuAction {
     Walk(u16, u16),
     Attack(u16),
     Talk(u16),
+    Pickpocket(u16),
     Pickup(u16, u16, u16),
     Examine(String),
     Tab(&'static str),
@@ -1745,6 +1848,13 @@ impl GameState {
                         action: MenuAction::Talk(index),
                     });
                 }
+                if is_pickpocketable(view.npc_id) {
+                    entries.push(MenuEntry {
+                        action_label: "Pickpocket",
+                        target: name.clone(),
+                        action: MenuAction::Pickpocket(index),
+                    });
+                }
                 entries.push(MenuEntry {
                     action_label: "Attack",
                     target: name.clone(),
@@ -1846,6 +1956,7 @@ impl GameState {
                 Some(Command::AttackNpc(index))
             }
             MenuAction::Talk(index) => Some(Command::NpcTalk(index)),
+            MenuAction::Pickpocket(index) => Some(Command::Pickpocket(index)),
             MenuAction::Pickup(x, y, item) => Some(Command::Pickup {
                 x,
                 y,
@@ -4411,6 +4522,24 @@ mod tests {
             object_examine(2452),
             "There's something behind these roots."
         );
+    }
+
+    #[test]
+    fn pickpocket_menu_and_stall_objects_are_wired() {
+        // upstream Pickpockets id lists reach the client menu (#70)
+        assert!(is_pickpocketable(1)); // Man
+        assert!(is_pickpocketable(1714)); // male H.A.M. member
+        assert!(is_pickpocketable(21)); // Hero
+        assert!(!is_pickpocketable(0)); // Hans
+        assert!(!is_pickpocketable(50)); // King Black Dragon
+                                         // stalls use the "Steal-from" verb and their real names
+        assert_eq!(object_verb(4706), "Steal-from");
+        assert_eq!(object_name(4706), "Vegetable stall");
+        assert_eq!(object_verb(14011), "Steal-from");
+        assert_eq!(object_name(14011), "Wine stall");
+        // thievable chests are searchable
+        assert_eq!(object_verb(2566), "Search");
+        assert_eq!(object_name(2570), "Chest");
     }
 
     #[test]
