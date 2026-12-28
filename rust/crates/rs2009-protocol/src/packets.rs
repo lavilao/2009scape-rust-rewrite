@@ -106,6 +106,10 @@ pub mod item_action {
     pub const CLEAN: u8 = 12;
     /// Extinguish a lit light source (#110).
     pub const EXTINGUISH: u8 = 13;
+    /// Check the pages of a damaged god book (#108).
+    pub const CHECK: u8 = 14;
+    /// Preach from a filled god book (#108).
+    pub const PREACH: u8 = 15;
 }
 
 /// Server → client: darkness overlay in a dark zone (#110). Payload
@@ -1398,6 +1402,8 @@ mod tests {
         assert!(decode_use_item_on_item(&[1]).is_err());
         assert_eq!(item_action::CLEAN, 12);
         assert_eq!(item_action::EXTINGUISH, 13);
+        assert_eq!(item_action::CHECK, 14);
+        assert_eq!(item_action::PREACH, 15);
 
         let overlay = encode_overlay(96);
         assert_eq!(overlay[0], OPCODE_OVERLAY);
