@@ -66,7 +66,9 @@ jobs:
       - name: cargo build --release
         run: cargo build --release --workspace
 
-- name: Native and RT4 sessions on a shared save
+      - name: Native and RT4 sessions on a shared save
+        run: bash tests/rt4.sh
+
       - name: Upload Linux binaries for smoke testing
         uses: actions/upload-artifact@v4
         with:
