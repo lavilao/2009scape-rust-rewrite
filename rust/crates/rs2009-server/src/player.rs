@@ -80,6 +80,8 @@ pub struct Player {
     /// Boss kill counters (#111), indexed by the family ordinal in
     /// [`crate::bosses::BOSSES`].
     pub boss_kills: [u32; crate::bosses::BOSS_COUNT],
+    /// Last darkness overlay id sent to this player (#110); 255 = none sent.
+    pub dark_overlay: u8,
 }
 
 impl Player {
@@ -138,6 +140,7 @@ impl Player {
                 }
                 counts
             },
+            dark_overlay: 255,
         };
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
