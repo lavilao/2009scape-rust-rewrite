@@ -653,6 +653,137 @@ mod tests {
     }
 
     #[test]
+    fn lessons_and_skip_both_graduate_once_and_persist() {
+        use Action::*;
+        for skip in [false, true] {
+            let mut world = WorldState::new(WorldProps::default(), Db::open_in_memory().unwrap());
+            world.tutorial_enabled = true;
+            world.login_player("newbie", "pw").unwrap();
+            world.finish_character_design("newbie", CharacterDesign::default());
+            world.chat("newbie", "::home");
+            assert_eq!(world.players["newbie"].position, START);
+            if skip {
+                talk(&mut world, 2796);
+                assert_eq!(world.players["newbie"].position, SKIP_DESTINATION);
+            } else {
+                // Replay skill and scenery events. Use actual NPC spawns, dialogue
+                // choices, handouts and equipment checks for the lessons.
+                while let Some(step) = world.players["newbie"].tutorial_step {
+                    if step == FINAL_STAGE {
+                        break;
+                    }
+                    let instructor = match step {
+                        2 => 945,
+                        4 | 11 => 943,
+                        18 => 942,
+                        28 => 949,
+                        30 | 34 | 40 => 948,
+                        44 | 47 | 53 => 944,
+                        58 => 947,
+                        60 | 62 | 65 => 954,
+                        67 | 69 => 946,
+                        _ => 0,
+                    };
+                    if instructor != 0 {
+                        talk(&mut world, instructor);
+                        continue;
+                    }
+                    let action = match step {
+                        3 => Scenery(3014),
+                        6 => Scenery(3033),
+                        7 => Gather(1511),
+                        8 => FinishingFire,
+                        12 => Scenery(952),
+                        13 => Gather(317),
+                        14 => CookShrimp(false),
+                        15 => CookShrimp(true),
+                        16 => Scenery(3015),
+                        17 => Scenery(3017),
+                        19 => Dough,
+                        20 => Scenery(3039),
+                        22 => Scenery(3018),
+                        24 => Emote,
+                        25 => Run,
+                        26 => Scenery(3019),
+                        29 => Scenery(3029),
+                        31 | 35 => Scenery(3043),
+                        33 => Scenery(3042),
+                        36 => Gather(438),
+                        37 => Gather(436),
+                        38 => Gather(2349),
+                        41 => Scenery(2783),
+                        42 => Gather(1205),
+                        43 => Scenery(3020),
+                        46 => Wear(1205),
+                        48 => {
+                            for id in [1277, 1171] {
+                                let slot = world.players["newbie"]
+                                    .inventory
+                                    .iter()
+                                    .position(|i| i.id == id)
+                                    .unwrap();
+                                assert!(world.equip_item("newbie", slot as u8));
+                            }
+                            assert_eq!(world.players["newbie"].tutorial_step, Some(49));
+                            continue;
+                        }
+                        50 => Scenery(3022),
+                        51 => Scenery(86),
+                        52 => Kill(86, Combat::Melee),
+                        54 => Kill(86, Combat::Ranged),
+                        55 => Scenery(3030),
+                        56 => Bank,
+                        57 => Scenery(3024),
+                        59 => Scenery(3025),
+                        66 => Scenery(3026),
+                        70 => Kill(41, Combat::Magic),
+                        _ => Tab(rs2009_protocol::tutorial::flashing_tab(step)
+                            .expect("missing tutorial objective")),
+                    };
+                    world.tutorial_event("newbie", action);
+                    assert!(
+                        world.players["newbie"].tutorial_step.unwrap() > step,
+                        "stuck at {step}"
+                    );
+                }
+            }
+            assert_eq!(world.players["newbie"].tutorial_step, Some(FINAL_STAGE));
+            talk(&mut world, 946);
+            world.logout_player("newbie").unwrap();
+            world.login_player("newbie", "pw").unwrap();
+            let player = &world.players["newbie"];
+            assert_eq!(player.tutorial_step, None);
+            assert_eq!(player.position, MAINLAND);
+            assert_eq!(player.count_item(882), 25);
+            assert_eq!(player.count_item(1351), 1);
+            assert_eq!(
+                player.bank,
+                vec![ItemStack {
+                    id: 995,
+                    amount: 25
+                }]
+            );
+        }
+    }
+
+    fn talk(world: &mut WorldState, id: u16) {
+        let npc = world
+            .npcs
+            .iter()
+            .find(|n| n.npc_id == id && on_island(n.position))
+            .unwrap();
+        let index = npc.index;
+        world.players.get_mut("newbie").unwrap().position = npc.position;
+        assert!(world.talk_to("newbie", index));
+        let prior = world.players["newbie"].tutorial_step;
+        world.dialogue_choice("newbie", 0);
+        assert_ne!(
+            world.players["newbie"].tutorial_step, prior,
+            "stalled at NPC {id}"
+        );
+    }
+
+    #[test]
     fn gate_checks_specific_action_and_correct_object_or_item() {
         assert_eq!(advance(3, Action::Scenery(3014)), Some(4));
         assert_eq!(advance(3, Action::Scenery(3017)), None);
