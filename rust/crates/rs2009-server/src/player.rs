@@ -82,6 +82,14 @@ pub struct Player {
     pub boss_kills: [u32; crate::bosses::BOSS_COUNT],
     /// Last darkness overlay id sent to this player (#110); 255 = none sent.
     pub dark_overlay: u8,
+    /// God book being filled (#108): index into `godbooks::BOOKS`, or 255.
+    pub god_book: u8,
+    /// Pages already in that book as a 4-bit mask (#108).
+    pub god_pages: u8,
+    /// Filled book chosen for the preach menu (#108).
+    pub pending_book: Option<u8>,
+    /// Jossik's book-sale menu is open (#108).
+    pub pending_jossik: bool,
 }
 
 impl Player {
@@ -141,6 +149,10 @@ impl Player {
                 counts
             },
             dark_overlay: 255,
+            god_book: save.god_book,
+            god_pages: save.god_pages,
+            pending_book: None,
+            pending_jossik: false,
         };
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
@@ -169,6 +181,8 @@ impl Player {
                 .filter(|(_, kills)| **kills > 0)
                 .map(|(boss, kills)| (boss as u8, *kills))
                 .collect(),
+            god_book: self.god_book,
+            god_pages: self.god_pages,
         }
     }
 

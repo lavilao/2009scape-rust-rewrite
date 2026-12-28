@@ -19,6 +19,7 @@ pub mod combat;
 pub mod dyes;
 pub mod fletching;
 pub mod ge;
+pub mod godbooks;
 pub mod herblore;
 pub mod items;
 pub mod jewellery;

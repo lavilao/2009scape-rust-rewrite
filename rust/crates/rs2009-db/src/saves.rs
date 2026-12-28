@@ -79,6 +79,17 @@ pub struct PlayerSave {
     /// zero kills are not stored; older saves default to an empty list.
     #[serde(default)]
     pub boss_kills: Vec<(u8, u32)>,
+    /// God book progress (#108): index of the damaged book whose pages
+    /// are being collected (`0..3`, or `255` for none) and the page bitmask.
+    #[serde(default = "no_god_book")]
+    pub god_book: u8,
+    #[serde(default)]
+    pub god_pages: u8,
+}
+
+/// Serde default for [`PlayerSave::god_book`] (no book in progress).
+pub fn no_god_book() -> u8 {
+    255
 }
 
 impl Default for PlayerSave {
@@ -148,6 +159,8 @@ impl Default for PlayerSave {
             quests: Vec::new(),
             quest_points: 0,
             boss_kills: Vec::new(),
+            god_book: no_god_book(),
+            god_pages: 0,
         }
     }
 }
@@ -287,6 +300,30 @@ mod tests {
         old.as_object_mut().unwrap().remove("boss_kills");
         let parsed: PlayerSave = serde_json::from_value(old).unwrap();
         assert!(parsed.boss_kills.is_empty());
+    }
+
+    #[test]
+    fn god_book_progress_persists_and_old_saves_default_to_none() {
+        let db = Db::open_in_memory().unwrap();
+        let account =
+            create_account(&db, "booker", "pw", Rights::Player, IronManMode::None).unwrap();
+        let mut save = PlayerSave::default();
+        assert_eq!(save.god_book, no_god_book());
+        save.god_book = 1;
+        save.god_pages = 0b1010;
+        store_save(&db, account.uid, &save).unwrap();
+        let loaded = load_save(&db, account.uid).unwrap().unwrap();
+        assert_eq!(loaded.god_book, 1);
+        assert_eq!(loaded.god_pages, 0b1010);
+
+        // saves written before #108 have neither field
+        let mut old = serde_json::to_value(&save).unwrap();
+        let obj = old.as_object_mut().unwrap();
+        obj.remove("god_book");
+        obj.remove("god_pages");
+        let parsed: PlayerSave = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.god_book, 255);
+        assert_eq!(parsed.god_pages, 0);
     }
 
     #[test]

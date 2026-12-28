@@ -587,6 +587,10 @@ pub fn item_action_for(item_id: u16) -> u8 {
         33 | 32 | 594 | 4531 | 4534 | 4524 | 4539 | 4550 | 4702 | 9065 | 5013 => {
             item_action::EXTINGUISH
         }
+        // damaged god books (#108): left-click checks the pages
+        3839 | 3841 | 3843 => item_action::CHECK,
+        // filled god books (#108): left-click preaches
+        3840 | 3842 | 3844 => item_action::PREACH,
         _ => item_action::EQUIP,
     }
 }
@@ -604,6 +608,8 @@ pub fn item_action_label(item_id: u16) -> &'static str {
         item_action::LOCATE => "Locate",
         item_action::CLEAN => "Clean",
         item_action::EXTINGUISH => "Extinguish",
+        item_action::CHECK => "Check",
+        item_action::PREACH => "Preach",
         item_action::SMELT => "Smelt",
         item_action::SMITH => "Smith",
         item_action::DROP => "Drop",
@@ -4955,7 +4961,11 @@ mod tests {
         assert_eq!(item_action_for(4539), item_action::EXTINGUISH); // lit oil lantern
         assert_eq!(item_action_label(4550), "Extinguish"); // bullseye lantern
         assert_eq!(item_action_for(36), item_action::EQUIP); // unlit candle
-                                                             // every upstream lamp (#112) rubs instead of equipping
+        assert_eq!(item_action_for(3839), item_action::CHECK); // damaged book
+        assert_eq!(item_action_label(3841), "Check");
+        assert_eq!(item_action_for(3840), item_action::PREACH); // holy book
+        assert_eq!(item_action_label(3844), "Preach");
+        // every upstream lamp (#112) rubs instead of equipping
         for lamp in [
             2528, 4447, 12627, 12628, 13227, 11137, 11139, 11141, 11753, 11754, 11755, 11185,
             11186, 11187, 14574, 14575, 14576, 14580, 14581, 14582, 14633, 14634, 14635,

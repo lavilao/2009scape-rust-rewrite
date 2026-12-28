@@ -2722,6 +2722,8 @@ impl WorldState {
             packets::item_action::CLEAN => self.clean_herb(username, slot),
             packets::item_action::LIGHT => self.light_item(username, slot),
             packets::item_action::EXTINGUISH => self.extinguish_source(username, slot),
+            packets::item_action::CHECK => self.check_book(username, slot),
+            packets::item_action::PREACH => self.preach_menu(username, slot),
             packets::item_action::COOK => self.cook_from_pack(username, slot),
             packets::item_action::SMELT | packets::item_action::SMITH => {
                 // smelting/smithing happen at the furnace/anvil objects;
@@ -2954,6 +2956,13 @@ impl WorldState {
         }
         if let Some(row) = crate::fletching::bolt_pair(a, b) {
             return self.finish_bolts(username, row);
+        }
+        // god books (#108): page into damaged book, book on symbol
+        if let Some((book_idx, page_idx)) = crate::godbooks::page_pair(a, b) {
+            return self.insert_god_page(username, used, target, a, b, book_idx, page_idx);
+        }
+        if let Some((book_idx, symbol, product)) = crate::godbooks::bless_pair(a, b) {
+            return self.bless_symbol(username, used, target, a, b, book_idx, symbol, product);
         }
         // item dyes (#109): mixing, capes and goblin mail
         if let Some(handled) = self.dye_pair(username, used, target, a, b) {
@@ -3347,6 +3356,275 @@ impl WorldState {
         self.send_item_panels(username);
         self.award_xp(username, skill_id::FLETCHING, xp);
         true
+    }
+
+    // ---- god books (#108) ----------------------------------------------------
+
+    /// "Check" on a damaged book: reports which of the four pages are in.
+    fn check_book(&mut self, username: &str, slot: u8) -> bool {
+        let (book_idx, pages) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return false;
+            };
+            let Some(book_idx) = crate::godbooks::book_for_damaged(stack.id) else {
+                return false;
+            };
+            let pages = if player.god_book == book_idx as u8 {
+                player.god_pages
+            } else {
+                0
+            };
+            (book_idx, pages)
+        };
+        for line in crate::godbooks::check_lines(book_idx, pages) {
+            self.message(username, &line);
+        }
+        true
+    }
+
+    /// "Preach" on a filled book: opens the sermon menu.
+    fn preach_menu(&mut self, username: &str, slot: u8) -> bool {
+        let book_idx = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return false;
+            };
+            let Some(book_idx) = crate::godbooks::book_for_filled(stack.id) else {
+                return false;
+            };
+            book_idx
+        };
+        let book = &crate::godbooks::BOOKS[book_idx];
+        if let Some(player) = self.players.get_mut(username) {
+            player.pending_book = Some(book_idx as u8);
+            player.pending_fletch = None;
+            player.pending_lamp = None;
+            player.pending_jewellery = None;
+            player.pending_jossik = false;
+        }
+        let options = vec![
+            "Weddings".to_string(),
+            "Last Rites".to_string(),
+            "Blessings".to_string(),
+            "Preaching".to_string(),
+        ];
+        self.send_to(
+            username,
+            &packets::encode_dialogue(&packets::DialogueView {
+                npc_index: 0,
+                name: book.name.into(),
+                line: "Choose a sermon.".into(),
+                options,
+            }),
+        );
+        true
+    }
+
+    /// Plays the chosen sermon: upstream `HOLY_DIALOGUE.say` (animation,
+    /// the line, then the "Amen" line for a preaching).
+    fn preach_sermon(&mut self, username: &str, book_idx: u8, option: u8) {
+        let Some(book) = crate::godbooks::BOOKS.get(book_idx as usize) else {
+            return;
+        };
+        let (line, preach) = match option {
+            0 => (book.wedding, false),
+            1 => (book.last_rites, false),
+            2 => (book.blessing, false),
+            3 => {
+                let idx = (self.tick_count as usize) % book.preachings.len();
+                (book.preachings[idx], true)
+            }
+            _ => return,
+        };
+        self.play_sequence(username, book.animation);
+        self.message(username, line);
+        if preach {
+            self.message(username, book.amen);
+        }
+    }
+
+    /// Puts a page into its damaged book (#108, `GodBook.insertPage`).
+    /// Completing the fourth page turns the damaged book into the filled
+    /// book and announces the symbols it can bless.
+    #[allow(clippy::too_many_arguments)]
+    fn insert_god_page(
+        &mut self,
+        username: &str,
+        used: u8,
+        target: u8,
+        a: u16,
+        b: u16,
+        book_idx: usize,
+        page_idx: usize,
+    ) -> bool {
+        let book = &crate::godbooks::BOOKS[book_idx];
+        let (book_id, filled_id, page_id) = (book.damaged, book.filled, book.pages[page_idx]);
+        let page_slot = if a == page_id { used } else { target };
+        let pages_before = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            if player.god_book == book_idx as u8 {
+                player.god_pages
+            } else {
+                0
+            }
+        };
+        if pages_before & (1 << page_idx) != 0 {
+            self.message(username, "The book already has that page.");
+            return true;
+        }
+        let pages = pages_before | (1 << page_idx);
+        let complete = pages == 0b1111;
+        let Some(player) = self.players.get_mut(username) else {
+            return false;
+        };
+        let remove_page = match player.inventory.get_mut(page_slot as usize) {
+            Some(stack) => {
+                stack.amount = stack.amount.saturating_sub(1);
+                stack.amount == 0
+            }
+            None => false,
+        };
+        if remove_page {
+            player.inventory.remove(page_slot as usize);
+        }
+        if complete {
+            if let Some(stack) = player.inventory.iter_mut().find(|s| s.id == book_id) {
+                stack.id = filled_id;
+            }
+            player.god_book = rs2009_db::saves::no_god_book();
+            player.god_pages = 0;
+        } else {
+            player.god_book = book_idx as u8;
+            player.god_pages = pages;
+        }
+        drop(player);
+        self.message(username, "You add the page to the book...");
+        if complete {
+            self.message(username, "The book is now complete!");
+            self.message(
+                username,
+                &format!(
+                    "You can now use it to bless {}!",
+                    crate::godbooks::bless_target_name(book_idx)
+                ),
+            );
+        }
+        self.send_item_panels(username);
+        true
+    }
+
+    /// Uses a filled book on a symbol (#108, `GodBookListeners.bless`):
+    /// needs Prayer 50 and 4 prayer points, drains the points and swaps
+    /// the symbol for its blessed version.
+    #[allow(clippy::too_many_arguments)]
+    fn bless_symbol(
+        &mut self,
+        username: &str,
+        used: u8,
+        target: u8,
+        a: u16,
+        b: u16,
+        _book_idx: usize,
+        symbol: u16,
+        product: u16,
+    ) -> bool {
+        let (level, points) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            (
+                player.skills.levels()[skill_id::PRAYER],
+                player.prayer_points,
+            )
+        };
+        if level < 50 {
+            self.message(
+                username,
+                "You need a Prayer level of at least 50 in order to do this.",
+            );
+            return true;
+        }
+        if points < 4 {
+            self.message(
+                username,
+                "You need at least 4 prayer points in order to do this.",
+            );
+            return true;
+        }
+        let symbol_slot = if a == symbol { used } else { target };
+        self.message(
+            username,
+            &format!("You bless the {}.", crate::godbooks::symbol_name(symbol)),
+        );
+        if let Some(player) = self.players.get_mut(username) {
+            player.prayer_points = player.prayer_points.saturating_sub(4);
+            if let Some(stack) = player.inventory.get_mut(symbol_slot as usize) {
+                stack.id = product;
+            }
+        }
+        self.send_item_panels(username);
+        true
+    }
+
+    /// Jossik's damaged-book sale (#108, `JossikDialogue`): each book
+    /// costs 5000 coins.
+    fn jossik_talk(&mut self, username: &str, index: u16) -> bool {
+        if let Some(player) = self.players.get_mut(username) {
+            player.pending_jossik = true;
+            player.pending_book = None;
+            player.pending_fletch = None;
+            player.pending_lamp = None;
+            player.pending_jewellery = None;
+        }
+        let mut options: Vec<String> = crate::godbooks::BOOKS
+            .iter()
+            .map(|b| b.name.to_string())
+            .collect();
+        options.push("Don't buy anything.".to_string());
+        self.send_to(
+            username,
+            &packets::encode_dialogue(&packets::DialogueView {
+                npc_index: index,
+                name: "Jossik".into(),
+                line: "Funnily enough I have! I found some books in caskets just the other day! I'll sell one to you for 5000 coins; what do you say?".into(),
+                options,
+            }),
+        );
+        true
+    }
+
+    /// Buys one damaged book from Jossik (option 3 = cancel).
+    fn buy_god_book(&mut self, username: &str, option: u8) {
+        let Some(book) = crate::godbooks::BOOKS.get(option as usize) else {
+            return;
+        };
+        let (coins, has_space) = {
+            let Some(player) = self.players.get(username) else {
+                return;
+            };
+            (player.count_item(995), player.inventory.len() < 28)
+        };
+        if coins < crate::godbooks::BOOK_PRICE {
+            self.message(username, "Sorry, I don't seem to have enough coins.");
+            return;
+        }
+        if !has_space {
+            self.message(username, "Sorry, I don't have enough inventory space.");
+            return;
+        }
+        if let Some(player) = self.players.get_mut(username) {
+            remove_items(player, 995, crate::godbooks::BOOK_PRICE);
+            player.add_item(book.damaged, 1);
+        }
+        self.message(username, "Here you go!");
+        self.send_item_panels(username);
     }
 
     /// Lights a light source with a tinderbox (#110, upstream
@@ -3797,6 +4075,9 @@ impl WorldState {
         if let Some(player) = self.players.get_mut(username) {
             player.tutorial_talking = None;
         }
+        if npc_id == crate::godbooks::JOSSIK {
+            return self.jossik_talk(username, index);
+        }
         let Some(player) = self.players.get(username) else {
             return false;
         };
@@ -4040,6 +4321,24 @@ impl WorldState {
             .and_then(|player| player.pending_jewellery.take());
         if let Some((slot, family)) = pending_jewellery {
             self.teleport_with_jewellery(username, slot, family as usize, option);
+            return;
+        }
+        // god book sermon menu (#108)
+        let pending_book = self
+            .players
+            .get_mut(username)
+            .and_then(|player| player.pending_book.take());
+        if let Some(book_idx) = pending_book {
+            self.preach_sermon(username, book_idx, option);
+            return;
+        }
+        // Jossik's book sale menu (#108)
+        let pending_jossik = self
+            .players
+            .get_mut(username)
+            .is_some_and(|player| std::mem::take(&mut player.pending_jossik));
+        if pending_jossik {
+            self.buy_god_book(username, option);
             return;
         }
         let state = {
@@ -8515,5 +8814,188 @@ mod tests {
             .ground_items
             .iter()
             .any(|g| g.item_id == 5014 && g.position == SPAWN));
+    }
+
+    #[test]
+    fn god_book_pages_fill_the_book_check_and_preach() {
+        let mut world = test_world();
+        world.login_player("reader", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("reader", tx);
+        {
+            let player = world.players.get_mut("reader").unwrap();
+            player.inventory.clear();
+            player.add_item(3839, 1); // damaged Holy Book of Saradomin
+        }
+        // insert the four pages; the book stays in slot 0, the page in slot 1
+        for (n, page) in [3827u16, 3828, 3829, 3830].into_iter().enumerate() {
+            world.players.get_mut("reader").unwrap().add_item(page, 1);
+            assert!(world.use_item_on_item("reader", 0, 1));
+            if n == 0 {
+                // check reports the first page present, the second missing
+                assert!(world.item_action("reader", 0, packets::item_action::CHECK));
+                let (texts, _) = light_frames(&mut rx);
+                assert!(
+                    texts.iter().any(|t| t == "The first page is in the book."),
+                    "got {texts:?}"
+                );
+                assert!(
+                    texts.iter().any(|t| t == "The second page is missing."),
+                    "got {texts:?}"
+                );
+                // the same page again is refused
+                world.players.get_mut("reader").unwrap().add_item(page, 1);
+                assert!(world.use_item_on_item("reader", 0, 1));
+                let (texts, _) = light_frames(&mut rx);
+                assert!(
+                    texts.iter().any(|t| t == "The book already has that page."),
+                    "got {texts:?}"
+                );
+                assert_eq!(world.players["reader"].count_item(page), 1, "page kept");
+                world
+                    .players
+                    .get_mut("reader")
+                    .unwrap()
+                    .inventory
+                    .retain(|s| s.id != page);
+            }
+        }
+        let (texts, _) = light_frames(&mut rx);
+        assert!(texts.iter().any(|t| t == "You add the page to the book..."));
+        assert!(texts.iter().any(|t| t == "The book is now complete!"));
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You can now use it to bless holy symbols!"),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["reader"].count_item(3840), 1);
+        assert_eq!(world.players["reader"].count_item(3839), 0);
+
+        // preach opens the sermon menu; Weddings says the Saradomin line
+        assert!(world.item_action("reader", 0, packets::item_action::PREACH));
+        assert_eq!(world.players["reader"].pending_book, Some(0));
+        let _ = light_frames(&mut rx);
+        world.dialogue_choice("reader", 0);
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == crate::godbooks::BOOKS[0].wedding),
+            "got {texts:?}"
+        );
+        assert!(world.players["reader"].pending_book.is_none());
+        // Preaching ends with the real Amen line
+        assert!(world.item_action("reader", 0, packets::item_action::PREACH));
+        let _ = light_frames(&mut rx);
+        world.dialogue_choice("reader", 3);
+        let (texts, _) = light_frames(&mut rx);
+        let book = &crate::godbooks::BOOKS[0];
+        assert!(
+            texts.iter().any(|t| book.preachings.contains(&t.as_str())),
+            "got {texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == book.amen), "got {texts:?}");
+    }
+
+    #[test]
+    fn god_books_bless_symbols_and_jossik_sells_damaged_books() {
+        let mut world = test_world();
+        world.login_player("priest", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("priest", tx);
+        {
+            let player = world.players.get_mut("priest").unwrap();
+            player.inventory.clear();
+            player.add_item(3840, 1); // filled Holy Book
+            player.add_item(1716, 1); // unblessed symbol
+        }
+        // Prayer 1: refused
+        assert!(world.use_item_on_item("priest", 1, 0));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| { t == "You need a Prayer level of at least 50 in order to do this." }),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["priest"].count_item(1716), 1);
+        // level 50 with enough prayer points blesses it for 4 points
+        {
+            let player = world.players.get_mut("priest").unwrap();
+            player.skills.add_xp(skill_id::PRAYER, 200_000.0, 1.0);
+            player.prayer_points = 20;
+        }
+        assert!(world.use_item_on_item("priest", 1, 0));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You bless the unblessed symbol."),
+            "got {texts:?}"
+        );
+        let player = world.players.get("priest").unwrap();
+        assert_eq!(player.count_item(1718), 1, "holy symbol");
+        assert_eq!(player.count_item(1716), 0);
+        assert_eq!(player.prayer_points, 16);
+
+        // Unholy Book blesses an unpowered symbol; needs 4 prayer points
+        {
+            let player = world.players.get_mut("priest").unwrap();
+            player.inventory.clear();
+            player.add_item(3842, 1); // filled Unholy Book
+            player.add_item(1722, 1); // unpowered symbol
+            player.prayer_points = 2;
+        }
+        assert!(world.use_item_on_item("priest", 1, 0));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You need at least 4 prayer points in order to do this."),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["priest"].count_item(1722), 1);
+        world.players.get_mut("priest").unwrap().prayer_points = 10;
+        assert!(world.use_item_on_item("priest", 1, 0));
+        let player = world.players.get("priest").unwrap();
+        assert_eq!(player.count_item(1724), 1, "unholy symbol");
+        assert_eq!(player.prayer_points, 6);
+
+        // Jossik sells damaged books for 5000 coins
+        let idx = 60_000;
+        world.npcs.push(LiveNpc {
+            index: idx,
+            npc_id: crate::godbooks::JOSSIK,
+            spawn: p(3222, 3220),
+            position: p(3222, 3220),
+            wander_radius: 0,
+            hp: 10,
+            respawn_at: None,
+            wander_cooldown: 0,
+            target: None,
+        });
+        {
+            let player = world.players.get_mut("priest").unwrap();
+            player.position = p(3222, 3221);
+            player.inventory.clear();
+            player.add_item(995, 7500);
+        }
+        let _ = light_frames(&mut rx);
+        assert!(world.talk_to("priest", idx));
+        assert!(world.players["priest"].pending_jossik);
+        world.dialogue_choice("priest", 1); // Guthix's Book of Balance
+        let (texts, _) = light_frames(&mut rx);
+        assert!(texts.iter().any(|t| t == "Here you go!"), "got {texts:?}");
+        let player = world.players.get("priest").unwrap();
+        assert_eq!(player.count_item(3843), 1, "damaged Guthix book");
+        assert_eq!(player.count_item(995), 2500);
+        // only 2500 coins left: the next book is refused
+        assert!(world.talk_to("priest", idx));
+        world.dialogue_choice("priest", 0); // Holy Book of Saradomin
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| { t == "Sorry, I don't seem to have enough coins." }),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["priest"].count_item(3839), 0);
     }
 }
