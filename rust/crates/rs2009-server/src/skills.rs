@@ -75,6 +75,15 @@ impl SkillSet {
         self.xp.iter().map(|&x| x as u64).sum()
     }
 
+    /// Temporarily drains a skill level (disease, #75). Never lowers a level
+    /// below 1 and never touches Hitpoints (skill 3).
+    pub fn drain_level(&mut self, skill: usize, amount: u8) {
+        if skill >= SKILL_COUNT || skill == 3 {
+            return;
+        }
+        self.levels[skill] = self.levels[skill].saturating_sub(amount).max(1);
+    }
+
     /// Adds XP (times the world's XP rate) and returns the amount actually
     /// gained. Returns the new level if the level-up crossed a boundary.
     pub fn add_xp(&mut self, skill: usize, base_xp: f64, xp_rate: f64) -> SkillGain {

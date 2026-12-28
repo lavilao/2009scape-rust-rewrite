@@ -88,6 +88,27 @@ pub struct PlayerSave {
     /// Completed Agility course laps (#66). Older saves default to 0.
     #[serde(default)]
     pub agility_laps: u32,
+    /// Poison severity (#75): 0 = not poisoned. Older saves default to 0.
+    #[serde(default)]
+    pub poison_severity: u16,
+    /// Ticks until the next poison hit (#75).
+    #[serde(default)]
+    pub poison_ticks: u16,
+    /// Remaining disease hits (#75): 0 = healthy.
+    #[serde(default)]
+    pub disease_hits: u8,
+    /// Ticks until the next disease hit (#75).
+    #[serde(default)]
+    pub disease_ticks: u16,
+    /// Remaining poison immunity ticks (#75).
+    #[serde(default)]
+    pub poison_immunity_ticks: u32,
+    /// Remaining movement-lock ticks from bind/snare/entangle (#75).
+    #[serde(default)]
+    pub freeze_ticks: u16,
+    /// Remaining teleblock ticks (#75).
+    #[serde(default)]
+    pub teleblock_ticks: u16,
 }
 
 /// Serde default for [`PlayerSave::god_book`] (no book in progress).
@@ -165,6 +186,13 @@ impl Default for PlayerSave {
             god_book: no_god_book(),
             god_pages: 0,
             agility_laps: 0,
+            poison_severity: 0,
+            poison_ticks: 0,
+            disease_hits: 0,
+            disease_ticks: 0,
+            poison_immunity_ticks: 0,
+            freeze_ticks: 0,
+            teleblock_ticks: 0,
         }
     }
 }
@@ -376,6 +404,58 @@ mod tests {
             total_level,
             save.levels.iter().map(|&l| l as i64).sum::<i64>()
         );
+    }
+
+    #[test]
+    fn condition_state_persists_and_old_saves_default_to_healthy() {
+        let db = Db::open_in_memory().unwrap();
+        let account =
+            create_account(&db, "sicker", "pw", Rights::Player, IronManMode::None).unwrap();
+        let mut save = PlayerSave::default();
+        assert_eq!(save.poison_severity, 0);
+        assert_eq!(save.disease_hits, 0);
+        assert_eq!(save.poison_immunity_ticks, 0);
+        assert_eq!(save.freeze_ticks, 0);
+        assert_eq!(save.teleblock_ticks, 0);
+        save.poison_severity = 20;
+        save.poison_ticks = 12;
+        save.disease_hits = 9;
+        save.disease_ticks = 30;
+        save.poison_immunity_ticks = 150;
+        save.freeze_ticks = 9;
+        save.teleblock_ticks = 500;
+        store_save(&db, account.uid, &save).unwrap();
+        let loaded = load_save(&db, account.uid).unwrap().unwrap();
+        assert_eq!(loaded.poison_severity, 20);
+        assert_eq!(loaded.poison_ticks, 12);
+        assert_eq!(loaded.disease_hits, 9);
+        assert_eq!(loaded.disease_ticks, 30);
+        assert_eq!(loaded.poison_immunity_ticks, 150);
+        assert_eq!(loaded.freeze_ticks, 9);
+        assert_eq!(loaded.teleblock_ticks, 500);
+
+        // old saves written before #75 have none of the condition fields
+        let mut old = serde_json::to_value(&save).unwrap();
+        let obj = old.as_object_mut().unwrap();
+        for field in [
+            "poison_severity",
+            "poison_ticks",
+            "disease_hits",
+            "disease_ticks",
+            "poison_immunity_ticks",
+            "freeze_ticks",
+            "teleblock_ticks",
+        ] {
+            obj.remove(field);
+        }
+        let parsed: PlayerSave = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.poison_severity, 0);
+        assert_eq!(parsed.poison_ticks, 0);
+        assert_eq!(parsed.disease_hits, 0);
+        assert_eq!(parsed.disease_ticks, 0);
+        assert_eq!(parsed.poison_immunity_ticks, 0);
+        assert_eq!(parsed.freeze_ticks, 0);
+        assert_eq!(parsed.teleblock_ticks, 0);
     }
 
     #[test]

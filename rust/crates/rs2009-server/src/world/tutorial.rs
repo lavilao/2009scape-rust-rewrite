@@ -236,6 +236,8 @@ impl WorldState {
                 respawn_at: None,
                 wander_cooldown: 0,
                 target: None,
+                poison_severity: 0,
+                poison_ticks: 0,
             });
         }
         // Keep the original visible spot NPC; use the fishing engine at its tile.

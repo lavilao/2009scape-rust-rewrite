@@ -699,6 +699,11 @@ pub fn item_action_for(item_id: u16) -> u8 {
         315 | 319 | 325 | 333 | 339 | 347 | 355 | 361 | 373 | 379 | 385 | 1969 | 2309 => {
             item_action::EAT
         }
+        // poison cures / antidotes / karambwan (#75): clicked to eat/drink
+        464 | 465 | 2446 | 175 | 177 | 179 | 5943 | 5945 | 5947 | 5949 | 5952 | 5954 | 5956
+        | 5958 | 2448 | 181 | 183 | 185 | 10925 | 10927 | 10929 | 10931 | 4417 | 4419 | 4421
+        | 4423 | 4842 | 4844 | 4846 | 4848 | 11437 | 11439 | 11433 | 11435 | 11501 | 11503
+        | 11473 | 11475 | 3146 => item_action::EAT,
         // bones
         526 | 532 => item_action::BURY,
         // logs
@@ -731,6 +736,9 @@ pub fn item_action_for(item_id: u16) -> u8 {
 /// The menu label of an inventory item's primary action (issue #92) —
 /// the real 2009 option names.
 pub fn item_action_label(item_id: u16) -> &'static str {
+    if is_drink_item(item_id) {
+        return "Drink";
+    }
     match item_action_for(item_id) {
         item_action::EAT => "Eat",
         item_action::BURY => "Bury",
@@ -750,6 +758,48 @@ pub fn item_action_label(item_id: u16) -> &'static str {
         item_action::EQUIP => "Wear",
         _ => "Use",
     }
+}
+
+/// True for curative potion/mix items (#75): their menu verb is "Drink".
+pub fn is_drink_item(item_id: u16) -> bool {
+    matches!(
+        item_id,
+        2446 | 175
+            | 177
+            | 179
+            | 5943
+            | 5945
+            | 5947
+            | 5949
+            | 5952
+            | 5954
+            | 5956
+            | 5958
+            | 2448
+            | 181
+            | 183
+            | 185
+            | 10925
+            | 10927
+            | 10929
+            | 10931
+            | 4417
+            | 4419
+            | 4421
+            | 4423
+            | 4842
+            | 4844
+            | 4846
+            | 4848
+            | 11437
+            | 11439
+            | 11433
+            | 11435
+            | 11501
+            | 11503
+            | 11473
+            | 11475
+    )
 }
 
 /// True for the enchanted jewellery pieces of upstream
@@ -5442,5 +5492,23 @@ mod tests {
             walking,
             "run toggle changes the orb art"
         );
+    }
+
+    #[test]
+    fn condition_cure_items_are_eaten_and_potions_are_drunk() {
+        // antipoison / antidote / relicym potions use the Drink verb (#75)
+        assert_eq!(item_action_for(175), item_action::EAT);
+        assert_eq!(item_action_label(175), "Drink");
+        assert_eq!(item_action_for(2448), item_action::EAT);
+        assert_eq!(item_action_label(2448), "Drink");
+        assert_eq!(item_action_label(4842), "Drink");
+        assert_eq!(item_action_label(5952), "Drink");
+        // strange fruit and poison karambwan are eaten
+        assert_eq!(item_action_for(464), item_action::EAT);
+        assert_eq!(item_action_label(464), "Eat");
+        assert_eq!(item_action_for(3146), item_action::EAT);
+        assert_eq!(item_action_label(3146), "Eat");
+        // ordinary items still equip
+        assert_eq!(item_action_for(1205), item_action::EQUIP);
     }
 }

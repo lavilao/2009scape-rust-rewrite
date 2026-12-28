@@ -375,6 +375,10 @@ pub struct LiveNpc {
     pub wander_cooldown: u8,
     /// Player this NPC is fighting (retaliation target).
     pub target: Option<String>,
+    /// Poison severity applied to this NPC (#75): 0 = not poisoned.
+    pub poison_severity: u16,
+    /// Ticks until the next poison hit on this NPC (#75).
+    pub poison_ticks: u16,
 }
 
 impl LiveNpc {
@@ -428,6 +432,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .into_iter()
         .chain(crate::shops::shop_npc_spawns())
         .chain(farm_npc_spawns())
+        .chain(crate::conditions::condition_npc_spawns())
         .collect();
     // curated actors (quest/shop/farm) are authoritative: drop every
     // upstream spawn that shares one of their ids, so tests and players
@@ -792,6 +797,8 @@ impl WorldState {
                     respawn_at: None,
                     wander_cooldown: rand::thread_rng().gen_range(3..10),
                     target: None,
+                    poison_severity: 0,
+                    poison_ticks: 0,
                 });
             }
         }
@@ -838,6 +845,16 @@ impl WorldState {
                         amount: 1,
                         position: Position { x, y, plane: 0 },
                         despawn_at: u64::MAX, // quest items never despawn
+                    });
+                }
+                // condition slice (#75): antipoison + weapon poison on the
+                // Lumbridge Castle kitchen table so the feature is reachable
+                for &(item_id, amount, x, y) in crate::conditions::CONDITION_GROUND_ITEMS {
+                    items.push(GroundItem {
+                        item_id,
+                        amount,
+                        position: Position { x, y, plane: 0 },
+                        despawn_at: u64::MAX,
                     });
                 }
                 items
@@ -1332,6 +1349,183 @@ impl WorldState {
         }
     }
 
+    // ---- combat conditions (#75) ------------------------------------------
+
+    /// Applies poison with the given severity. Returns true when the poison
+    /// timer was newly started or raised (upstream `applyPoison`).
+    pub fn apply_poison(&mut self, username: &str, severity: u16) -> bool {
+        let newly = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if severity == 0 || player.poison_immunity_ticks > 0 {
+                return false;
+            }
+            if player.poison_severity > severity {
+                return false;
+            }
+            let newly = player.poison_severity == 0;
+            player.poison_severity = severity;
+            if newly {
+                player.poison_ticks = crate::conditions::POISON_INTERVAL;
+            }
+            newly
+        };
+        if newly {
+            self.message(username, "You have been poisoned.");
+        }
+        true
+    }
+
+    /// Applies disease: 25 hits every 30 ticks (upstream `Disease.kt`).
+    pub fn apply_disease(&mut self, username: &str) -> bool {
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if player.disease_hits > 0 {
+                return false;
+            }
+            player.disease_hits = crate::conditions::DISEASE_HITS;
+            player.disease_ticks = crate::conditions::DISEASE_INTERVAL;
+        }
+        self.message(username, "You have become diseased.");
+        true
+    }
+
+    /// Locks the player's movement for `ticks` (bind/snare/entangle, #75).
+    pub fn apply_bind(&mut self, username: &str, ticks: u16) -> bool {
+        let newly = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            let newly = player.freeze_ticks == 0;
+            player.freeze_ticks = player.freeze_ticks.max(ticks);
+            player.walk_target = None;
+            player.walk_path.clear();
+            newly
+        };
+        if newly {
+            self.message(username, "A magical force stops you from moving!");
+        }
+        true
+    }
+
+    /// Blocks all teleports for `ticks` (teleblock, #75).
+    pub fn apply_teleblock(&mut self, username: &str, ticks: u16) -> bool {
+        let newly = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            let newly = player.teleblock_ticks == 0;
+            player.teleblock_ticks = player.teleblock_ticks.max(ticks);
+            newly
+        };
+        if newly {
+            self.message(username, "You have been teleblocked.");
+        }
+        true
+    }
+
+    /// Handles a player death: keeps the 3 most valuable stacks, drops the
+    /// rest at the death tile under a 2-minute gravestone, clears conditions
+    /// and respawns the player (#75).
+    pub fn kill_player(&mut self, username: &str) {
+        let Some(player) = self.players.get(username) else {
+            return;
+        };
+        let death_pos = player.position;
+        let respawn = tutorial::respawn(player).unwrap_or(SPAWN);
+        let inv_len = player.inventory.len();
+        let combined: Vec<(u16, u32)> = player
+            .inventory
+            .iter()
+            .chain(player.equipment.iter())
+            .map(|s| (s.id, s.amount))
+            .collect();
+        let values: Vec<u32> = combined
+            .iter()
+            .map(|(id, _)| self.item_defs.get(*id).map(|d| d.shop_price).unwrap_or(0))
+            .collect();
+        let kept = crate::conditions::kept_indices(&values);
+        let mut keep_flags = vec![false; combined.len()];
+        for idx in kept {
+            if let Some(flag) = keep_flags.get_mut(idx) {
+                *flag = true;
+            }
+        }
+        let mut inv_new = Vec::new();
+        let mut equip_new = Vec::new();
+        let mut drops: Vec<(u16, u32)> = Vec::new();
+        for (i, (id, amount)) in combined.iter().enumerate() {
+            if keep_flags[i] {
+                if i < inv_len {
+                    inv_new.push(ItemStack {
+                        id: *id,
+                        amount: *amount,
+                    });
+                } else {
+                    equip_new.push(ItemStack {
+                        id: *id,
+                        amount: *amount,
+                    });
+                }
+            } else {
+                drops.push((*id, *amount));
+            }
+        }
+        let despawn_at = self.tick_count + crate::conditions::GRAVESTONE_TICKS;
+        let Some(player) = self.players.get_mut(username) else {
+            return;
+        };
+        player.inventory = inv_new;
+        player.equipment = equip_new;
+        player.current_hp = player.max_hp();
+        player.position = respawn;
+        player.walk_target = None;
+        player.walk_path.clear();
+        player.combat_target = None;
+        player.skill_action = None;
+        player.skilling_cooldown = 0;
+        player.stunned_until = 0;
+        player.poison_severity = 0;
+        player.poison_ticks = 0;
+        player.disease_hits = 0;
+        player.disease_ticks = 0;
+        player.poison_immunity_ticks = 0;
+        player.freeze_ticks = 0;
+        player.teleblock_ticks = 0;
+        player.active_prayers = 0;
+        for (item_id, amount) in drops.iter() {
+            self.ground_items.push(GroundItem {
+                item_id: *item_id,
+                amount: *amount,
+                position: death_pos,
+                despawn_at,
+            });
+            self.broadcast(&packets::encode_ground_item_spawn(&GroundItemView {
+                x: death_pos.x,
+                y: death_pos.y,
+                plane: death_pos.plane,
+                item_id: *item_id,
+                amount: *amount,
+            }));
+        }
+        self.message(username, "Oh dear, you are dead!");
+        if !drops.is_empty() {
+            self.message(
+                username,
+                "Because of your current gravestone, you have 2 minutes to get your items back.",
+            );
+        }
+        self.send_to(
+            username,
+            &packets::encode_player_pos(respawn.x, respawn.y, respawn.plane),
+        );
+        self.send_item_panels(username);
+        self.update_darkness(username);
+    }
+
     /// Moves the player to a course/shortcut destination without the
     /// teleport flavour message (#66).
     fn move_player_to(&mut self, username: &str, pos: Position) {
@@ -1488,13 +1682,11 @@ impl WorldState {
                 player.skill_action = None;
                 player.combat_target = None;
                 if player.current_hp <= 0 {
-                    player.current_hp = player.max_hp();
-                    player.position = tutorial::respawn(player).unwrap_or(SPAWN);
                     died = true;
                 }
             }
             if died {
-                self.message(username, "Oh dear, you are dead!");
+                self.kill_player(username);
             }
             return true;
         }
@@ -2012,6 +2204,8 @@ impl WorldState {
         let tick = self.tick_count;
         let mut moved: Vec<(String, Position)> = Vec::new();
         let mut energy_frames: Vec<(String, u8)> = Vec::new();
+        let mut condition_msgs: Vec<(String, String)> = Vec::new();
+        let mut condition_deaths: Vec<String> = Vec::new();
         for (name, player) in self.players.iter_mut() {
             // energy + hp regen
             let before = player.run_energy;
@@ -2026,8 +2220,77 @@ impl WorldState {
                 player.combat_cooldown -= 1;
             }
 
+            // poison immunity timer (#75)
+            if player.poison_immunity_ticks > 0 {
+                player.poison_immunity_ticks -= 1;
+                if player.poison_immunity_ticks == 0 {
+                    condition_msgs.push((
+                        name.clone(),
+                        "Your poison immunity has expired.".to_string(),
+                    ));
+                }
+            }
+            // poison timer: 30 ticks, damage from the current severity then
+            // severity drops by one (#75, upstream Poison.kt)
+            if player.poison_severity > 0 {
+                if player.poison_ticks <= 1 {
+                    let dmg = crate::conditions::poison_damage(player.poison_severity);
+                    player.current_hp -= dmg;
+                    player.poison_severity -= 1;
+                    if player.poison_severity == 0 {
+                        player.poison_ticks = 0;
+                        condition_msgs.push((name.clone(), "The poison has worn off.".to_string()));
+                    } else {
+                        player.poison_ticks = crate::conditions::POISON_INTERVAL;
+                    }
+                    if player.current_hp <= 0 {
+                        condition_deaths.push(name.clone());
+                        continue;
+                    }
+                } else {
+                    player.poison_ticks -= 1;
+                }
+            }
+            // disease timer: 25 hits, 1..=4 damage + random skill drain
+            if player.disease_hits > 0 {
+                if player.disease_ticks <= 1 {
+                    let mut rng = rand::thread_rng();
+                    let dmg = rng.gen_range(1..=4i32);
+                    player.current_hp -= dmg;
+                    let mut skill = rng.gen_range(0..24usize);
+                    if skill == 3 {
+                        skill = 2; // disease never drains Hitpoints
+                    }
+                    player.skills.drain_level(skill, dmg as u8);
+                    player.disease_hits -= 1;
+                    if player.disease_hits == 0 {
+                        player.disease_ticks = 0;
+                        condition_msgs
+                            .push((name.clone(), "The disease has wore off.".to_string()));
+                    } else {
+                        player.disease_ticks = crate::conditions::DISEASE_INTERVAL;
+                    }
+                    if player.current_hp <= 0 {
+                        condition_deaths.push(name.clone());
+                        continue;
+                    }
+                } else {
+                    player.disease_ticks -= 1;
+                }
+            }
+            if player.teleblock_ticks > 0 {
+                player.teleblock_ticks -= 1;
+            }
+
             // a failed pickpocket stuns the player for a few ticks (#70)
             if tick < player.stunned_until {
+                player.walk_target = None;
+                player.walk_path.clear();
+                continue;
+            }
+            // bind/snare/entangle locks movement (#75)
+            if player.freeze_ticks > 0 {
+                player.freeze_ticks -= 1;
                 player.walk_target = None;
                 player.walk_path.clear();
                 continue;
@@ -2089,6 +2352,14 @@ impl WorldState {
         for (name, energy) in energy_frames {
             self.send_to(&name, &packets::encode_run_energy(energy));
         }
+        for (name, text) in condition_msgs {
+            self.message(&name, &text);
+        }
+        condition_deaths.sort();
+        condition_deaths.dedup();
+        for name in condition_deaths {
+            self.kill_player(&name);
+        }
     }
 
     fn tick_npcs(&mut self) {
@@ -2096,6 +2367,7 @@ impl WorldState {
         let player_positions: Vec<Position> = self.players.values().map(|p| p.position).collect();
         let mut updates: Vec<(NpcView,)> = Vec::new();
         let mut removals: Vec<u16> = Vec::new();
+        let mut poison_deaths: Vec<(u16, Position)> = Vec::new();
         for npc in self.npcs.iter_mut() {
             if let Some(at) = npc.respawn_at {
                 if tick >= at {
@@ -2115,6 +2387,31 @@ impl WorldState {
                     .any(|p| chebyshev(p, &npc.position) <= 48)
             {
                 continue;
+            }
+            // poison timer on the NPC (#75): same 30-tick severity rule
+            if npc.poison_severity > 0 {
+                if npc.poison_ticks <= 1 {
+                    let dmg = crate::conditions::poison_damage(npc.poison_severity);
+                    npc.hp -= dmg as i16;
+                    npc.poison_severity -= 1;
+                    if npc.poison_severity == 0 {
+                        npc.poison_ticks = 0;
+                    } else {
+                        npc.poison_ticks = crate::conditions::POISON_INTERVAL;
+                    }
+                    if npc.hp <= 0 {
+                        npc.hp = 0;
+                        npc.respawn_at = Some(tick + 16);
+                        npc.target = None;
+                        removals.push(npc.index);
+                        poison_deaths.push((npc.npc_id, npc.position));
+                        continue;
+                    }
+                    updates.push((npc.view(),));
+                    continue;
+                } else {
+                    npc.poison_ticks -= 1;
+                }
             }
             // wander only when not in a fight
             if npc.target.is_some() {
@@ -2150,7 +2447,14 @@ impl WorldState {
                 updates.push((npc.view(),));
             }
         }
-        let _ = &removals;
+        for (npc_id, pos) in poison_deaths {
+            for (item_id, amount) in roll_npc_drops(npc_id) {
+                self.spawn_ground_item(item_id, amount, pos);
+            }
+        }
+        for idx in removals {
+            self.broadcast(&packets::encode_npc_remove(idx));
+        }
         for (view,) in updates {
             self.broadcast(&packets::encode_npc_update(&view));
         }
@@ -2173,6 +2477,7 @@ impl WorldState {
         let mut quest_teleports: Vec<(String, Position)> = Vec::new();
 
         let usernames: Vec<String> = self.players.keys().cloned().collect();
+        let mut first_attacker: HashMap<u16, String> = HashMap::new();
         for name in usernames {
             let Some(player) = self.players.get_mut(&name) else {
                 continue;
@@ -2190,9 +2495,41 @@ impl WorldState {
             }
             let npc_pos = npc.position;
             let npc_id = npc.npc_id;
+            // single-way combat: only one player may fight an NPC unless the
+            // player stands in a multi-way zone (#75, upstream checkMulti)
+            if !crate::conditions::in_multi_combat(player.position) {
+                if let Some(other) = first_attacker.get(&target_idx) {
+                    if other != &name {
+                        chat.push((
+                            name.clone(),
+                            "Someone else is already fighting this.".to_string(),
+                        ));
+                        player.combat_target = None;
+                        continue;
+                    }
+                } else {
+                    first_attacker.insert(target_idx, name.clone());
+                }
+            }
             let dist = chebyshev(&player.position, &npc_pos);
             // combat style by equipment/spell selection (#48)
             let style = combat_style(player, &self.item_defs);
+            // poisoned weapon severity (#75, upstream MeleeSwingHandler)
+            let weapon_poison = if style == CombatStyle::Melee {
+                player
+                    .equipment
+                    .iter()
+                    .find(|s| {
+                        self.item_defs
+                            .get(s.id)
+                            .is_some_and(|d| d.equipment_slot == crate::items::slot::WEAPON)
+                    })
+                    .and_then(|s| {
+                        crate::conditions::weapon_poison_severity(self.item_defs.name(s.id))
+                    })
+            } else {
+                None
+            };
             let reach = if style == CombatStyle::Melee { 1 } else { 8 };
             if dist > reach {
                 // chase one tile toward the target
@@ -2306,6 +2643,15 @@ impl WorldState {
                 npc.hp -= dmg as i16;
                 if def.retaliates {
                     npc.target = Some(name.clone());
+                }
+                // poisoned weapons poison NPCs on a hit: 40% chance (#75)
+                if dmg > 0 && npc.hp > 0 {
+                    if let Some(sev) = weapon_poison {
+                        if rand::thread_rng().gen_range(0..10) < 4 && npc.poison_severity <= sev {
+                            npc.poison_severity = sev;
+                            npc.poison_ticks = crate::conditions::POISON_INTERVAL;
+                        }
+                    }
                 }
                 (npc.hp <= 0, npc.hp)
             };
@@ -2457,12 +2803,22 @@ impl WorldState {
                     format!("The {} misses you.", def.name)
                 },
             ));
+            // poisonous monsters (Poison spider, #75): 40% chance on a hit
+            if dmg > 0 && npc.npc_id == crate::conditions::POISON_SPIDER_ID {
+                let poisonable = player.poison_immunity_ticks == 0
+                    && (player.poison_severity == 0 || player.poison_severity < 20);
+                if poisonable && rand::thread_rng().gen_range(0..10) < 4 {
+                    let newly = player.poison_severity == 0;
+                    player.poison_severity = 20;
+                    if newly {
+                        player.poison_ticks = crate::conditions::POISON_INTERVAL;
+                        chat.push((target.clone(), "You have been poisoned.".to_string()));
+                    }
+                }
+            }
             if player.current_hp <= 0 {
-                player.current_hp = player.max_hp();
-                player.position = tutorial::respawn(player).unwrap_or(SPAWN);
                 player.walk_target = None;
                 player.combat_target = None;
-                chat.push((target.clone(), "Oh dear, you are dead!".to_string()));
                 dead_players.push(target.clone());
             }
         }
@@ -2501,17 +2857,10 @@ impl WorldState {
         for idx in removals {
             self.broadcast(&packets::encode_npc_remove(idx));
         }
+        dead_players.sort();
+        dead_players.dedup();
         for name in dead_players {
-            if let Some(player) = self.players.get(&name) {
-                self.send_to(
-                    &name,
-                    &packets::encode_player_pos(
-                        player.position.x,
-                        player.position.y,
-                        player.position.plane,
-                    ),
-                );
-            }
+            self.kill_player(&name);
         }
         // quest kill hooks: journal refresh + the voyage home
         for (name, _, _) in &quest_updates {
@@ -3157,7 +3506,10 @@ impl WorldState {
 
     // ---- consumables / firemaking (#44 #49) ------------------------------------
 
-    /// Eats a food item: heals hitpoints by the food's value.
+    /// Eats a food item: heals hitpoints by the food's value. Curative items
+    /// (#75: antipoison, antidote, Sanfew, Relicym's, Guthix rest, strange
+    /// fruit) also cure poison/disease. Poison karambwan hurts the eater by
+    /// 5 when above 5 hitpoints (upstream `PoisonKarambwanEffect`).
     fn eat_item(&mut self, username: &str, slot: u8) -> bool {
         let (id, heal, name) = {
             let Some(player) = self.players.get(username) else {
@@ -3172,6 +3524,58 @@ impl WorldState {
                 self.item_defs.name(stack.id).to_string(),
             )
         };
+        // poison karambwan: 5 damage when above 5 hitpoints
+        if id == crate::conditions::POISON_KARAMBWAN {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if player.current_hp > 5 {
+                player.current_hp -= 5;
+            }
+            stack_decrement(player, slot);
+            self.message(username, &format!("You eat the {name}."));
+            self.send_item_panels(username);
+            return true;
+        }
+        // curative potions / fruit (#75)
+        if let Some(effect) = crate::conditions::cure_effect(id) {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if effect.cure_poison {
+                player.poison_severity = 0;
+                player.poison_ticks = 0;
+                if effect.immunity_ticks > 0 {
+                    player.poison_immunity_ticks = effect.immunity_ticks;
+                }
+            }
+            if effect.cure_disease {
+                player.disease_hits = 0;
+                player.disease_ticks = 0;
+            } else if effect.ease_disease && player.disease_hits > 0 {
+                player.disease_hits = player.disease_hits.saturating_sub(9);
+                if player.disease_hits == 0 {
+                    player.disease_ticks = 0;
+                }
+            }
+            if effect.heal > 0 {
+                player.current_hp = (player.current_hp + effect.heal).min(player.max_hp());
+            }
+            stack_decrement(player, slot);
+            let verb = if effect.potion { "drink" } else { "eat" };
+            let ease_msg = if effect.ease_disease && player.disease_hits > 0 {
+                " You feel slightly better."
+            } else if effect.ease_disease && effect.cure_poison {
+                ""
+            } else if effect.ease_disease {
+                " The disease has been cured."
+            } else {
+                ""
+            };
+            self.message(username, &format!("You {verb} the {name}.{ease_msg}"));
+            self.send_item_panels(username);
+            return true;
+        }
         if heal == 0 {
             self.message(username, "You can't eat that.");
             return true;
@@ -5804,6 +6208,15 @@ impl WorldState {
                 username,
                 "Finish or skip Tutorial Island through your instructor before teleporting.",
             );
+            return;
+        }
+        // teleblock (#75): no teleporting while the timer is active
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.teleblock_ticks > 0)
+        {
+            self.message(username, "A magical force prevents you from teleporting.");
             return;
         }
         let pos = Position { x, y, plane };
@@ -8872,6 +9285,8 @@ mod tests {
             respawn_at: None,
             wander_cooldown: 0,
             target: None,
+            poison_severity: 0,
+            poison_ticks: 0,
         });
         for expected in 1..=2u32 {
             {
@@ -8934,6 +9349,8 @@ mod tests {
             respawn_at: None,
             wander_cooldown: 0,
             target: None,
+            poison_severity: 0,
+            poison_ticks: 0,
         });
         assert!(world.attack_npc("mankiller", 60_001));
         world.step_tick();
@@ -9379,6 +9796,8 @@ mod tests {
             respawn_at: None,
             wander_cooldown: 0,
             target: None,
+            poison_severity: 0,
+            poison_ticks: 0,
         });
         {
             let player = world.players.get_mut("priest").unwrap();
@@ -9428,6 +9847,8 @@ mod tests {
             respawn_at: None,
             wander_cooldown: 0,
             target: None,
+            poison_severity: 0,
+            poison_ticks: 0,
         });
     }
 
@@ -9851,5 +10272,307 @@ mod tests {
         world.players.get_mut("climber").unwrap().position = p3(3224, 3221, 0);
         assert!(world.object_action("climber", 3225, 3221));
         assert_eq!(world.players["climber"].position, p3(3226, 3221, 0));
+    }
+
+    // ---- combat conditions (#75) tests ------------------------------------
+
+    #[test]
+    fn poison_ticks_damage_and_antipoison_cures_it() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "victim");
+        {
+            let pl = world.players.get_mut("victim").unwrap();
+            pl.current_hp = 10;
+            pl.inventory.clear();
+            let _ = pl.add_item(175, 1); // Antipoison(3)
+        }
+        let _ = light_frames(&mut rx);
+        assert!(world.apply_poison("victim", 20));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You have been poisoned."),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["victim"].poison_severity, 20);
+        // 29 ticks: no hit yet (timer fires every 30 ticks)
+        for _ in 0..29 {
+            world.step_tick();
+        }
+        assert_eq!(world.players["victim"].current_hp, 10);
+        // 30th tick: floor((20 + 4) / 5) = 4 damage, severity drops to 19
+        world.step_tick();
+        assert_eq!(world.players["victim"].current_hp, 6);
+        assert_eq!(world.players["victim"].poison_severity, 19);
+        assert_eq!(world.players["victim"].poison_ticks, 30);
+        // drink the antipoison: poison cleared, 90 s immunity
+        assert!(world.item_action("victim", 0, packets::item_action::EAT));
+        let pl = world.players.get("victim").unwrap();
+        assert_eq!(pl.poison_severity, 0);
+        assert_eq!(pl.poison_ticks, 0);
+        assert_eq!(pl.poison_immunity_ticks, 150);
+        assert_eq!(pl.count_item(175), 0);
+        // immunity blocks new poison
+        assert!(!world.apply_poison("victim", 40));
+        // immunity expires after 150 ticks with the upstream message
+        let _ = light_frames(&mut rx);
+        for _ in 0..150 {
+            world.step_tick();
+        }
+        assert_eq!(world.players["victim"].poison_immunity_ticks, 0);
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Your poison immunity has expired."),
+            "got {texts:?}"
+        );
+        // poison wears off after its severity reaches 0
+        assert!(world.apply_poison("victim", 1));
+        {
+            let pl = world.players.get_mut("victim").unwrap();
+            pl.current_hp = 10;
+        }
+        for _ in 0..30 {
+            world.step_tick();
+        }
+        let pl = world.players.get("victim").unwrap();
+        assert_eq!(pl.poison_severity, 0);
+        assert_eq!(pl.current_hp, 9);
+    }
+
+    #[test]
+    fn poison_death_drops_to_a_gravestone_and_keeps_three_items() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "doomed");
+        // give four items explicit values so the 3-item keep rule is clear
+        for (id, price) in [(1205u16, 10u32), (1277, 20), (1351, 30), (1265, 40)] {
+            world.item_defs.insert(crate::items::ItemDef {
+                id,
+                name: format!("Item {id}"),
+                examine: String::new(),
+                equipable: false,
+                equipment_slot: crate::items::SLOT_NONE,
+                melee_strength: 0,
+                shop_price: price,
+                two_handed: false,
+                requirements: Vec::new(),
+            });
+        }
+        {
+            let pl = world.players.get_mut("doomed").unwrap();
+            pl.position = p3(3222, 3218, 0);
+            pl.inventory.clear();
+            for id in [1205u16, 1277, 1351, 1265] {
+                let _ = pl.add_item(id, 1);
+            }
+            pl.current_hp = 1;
+        }
+        let _ = light_frames(&mut rx);
+        assert!(world.apply_poison("doomed", 20));
+        for _ in 0..30 {
+            world.step_tick();
+        }
+        let pl = world.players.get("doomed").unwrap();
+        assert_eq!(pl.position, SPAWN, "respawned at Lumbridge");
+        assert_eq!(pl.current_hp, pl.max_hp());
+        assert_eq!(pl.poison_severity, 0);
+        // the cheapest item (bronze dagger 1205, value 10) dropped; the
+        // other three stayed in the pack
+        assert_eq!(pl.count_item(1205), 0);
+        assert_eq!(pl.count_item(1277), 1);
+        assert_eq!(pl.count_item(1351), 1);
+        assert_eq!(pl.count_item(1265), 1);
+        let grave: Vec<&GroundItem> = world
+            .ground_items
+            .iter()
+            .filter(|g| g.item_id == 1205 && g.position == p3(3222, 3218, 0))
+            .collect();
+        assert_eq!(grave.len(), 1, "dropped item lies at the death tile");
+        assert_eq!(
+            grave[0].despawn_at,
+            world.tick_count + crate::conditions::GRAVESTONE_TICKS
+        );
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "Oh dear, you are dead!"),
+            "got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| {
+                t == "Because of your current gravestone, you have 2 minutes to get your items back."
+            }),
+            "got {texts:?}"
+        );
+        // the gravestone item decays after its 200-tick lifetime
+        for _ in 0..199 {
+            world.step_tick();
+        }
+        assert!(world
+            .ground_items
+            .iter()
+            .any(|g| g.item_id == 1205 && g.position == p3(3222, 3218, 0)));
+        world.step_tick();
+        assert!(!world
+            .ground_items
+            .iter()
+            .any(|g| g.item_id == 1205 && g.position == p3(3222, 3218, 0)));
+    }
+
+    #[test]
+    fn disease_ticks_drain_skills_and_relicym_cures_it() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "sick");
+        {
+            let pl = world.players.get_mut("sick").unwrap();
+            pl.current_hp = 10;
+            // give every skill a level above 1 so the drain is observable
+            for skill in 0..24usize {
+                pl.skills.add_xp(skill, 500.0, 1.0);
+            }
+            pl.inventory.clear();
+            let _ = pl.add_item(4842, 1); // Relicym's balm(4)
+        }
+        let total_before: u32 = world.players["sick"].skills.total_level();
+        let _ = light_frames(&mut rx);
+        assert!(world.apply_disease("sick"));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You have become diseased."),
+            "got {texts:?}"
+        );
+        for _ in 0..30 {
+            world.step_tick();
+        }
+        let pl = world.players.get("sick").unwrap();
+        assert_eq!(pl.disease_hits, 24);
+        assert!(pl.current_hp < 10, "disease deals 1..=4 damage");
+        assert!(
+            pl.skills.total_level() < total_before,
+            "disease drains a random skill"
+        );
+        // Relicym's balm eases 9 hits; at 9 remaining it cures completely
+        world.players.get_mut("sick").unwrap().disease_hits = 9;
+        let _ = light_frames(&mut rx);
+        assert!(world.item_action("sick", 0, packets::item_action::EAT));
+        let pl = world.players.get("sick").unwrap();
+        assert_eq!(pl.disease_hits, 0);
+        assert_eq!(pl.disease_ticks, 0);
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| {
+                t.starts_with("You drink the") && t.contains("The disease has been cured.")
+            }),
+            "got {texts:?}"
+        );
+    }
+
+    #[test]
+    fn teleblock_blocks_teleports_and_bind_locks_movement() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "bound");
+        {
+            let pl = world.players.get_mut("bound").unwrap();
+            pl.position = p3(3225, 3218, 0);
+        }
+        assert!(world.apply_teleblock("bound", 10));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You have been teleblocked."),
+            "got {texts:?}"
+        );
+        world.chat("bound", "::home");
+        assert_eq!(
+            world.players["bound"].position,
+            p3(3225, 3218, 0),
+            "teleblock stops ::home"
+        );
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "A magical force prevents you from teleporting."),
+            "got {texts:?}"
+        );
+        for _ in 0..10 {
+            world.step_tick();
+        }
+        assert_eq!(world.players["bound"].teleblock_ticks, 0);
+        world.chat("bound", "::home");
+        assert_eq!(world.players["bound"].position, SPAWN);
+
+        // bind: 9 ticks of no movement, matching BindSpell
+        {
+            let pl = world.players.get_mut("bound").unwrap();
+            pl.position = p3(3225, 3218, 0);
+        }
+        assert!(world.apply_bind("bound", 9));
+        assert!(world.set_walk_target("bound", 3230, 3218, false));
+        for _ in 0..9 {
+            world.step_tick();
+        }
+        assert_eq!(
+            world.players["bound"].position,
+            p3(3225, 3218, 0),
+            "bound player cannot move"
+        );
+        assert_eq!(world.players["bound"].freeze_ticks, 0);
+        assert!(world.set_walk_target("bound", 3230, 3218, false));
+        for _ in 0..3 {
+            world.step_tick();
+        }
+        assert_ne!(world.players["bound"].position, p3(3225, 3218, 0));
+    }
+
+    #[test]
+    fn single_way_combat_rejects_a_second_attacker() {
+        let mut world = test_world();
+        for name in ["first", "second"] {
+            world.login_player(name, "pw").unwrap();
+        }
+        let npc_idx = 61_500;
+        world.npcs.push(LiveNpc {
+            index: npc_idx,
+            npc_id: 2, // a man; high hp so the test fight lasts
+            spawn: p3(3222, 3219, 0),
+            position: p3(3222, 3219, 0),
+            wander_radius: 0,
+            hp: 500,
+            respawn_at: None,
+            wander_cooldown: 0,
+            target: None,
+            poison_severity: 0,
+            poison_ticks: 0,
+        });
+        for name in ["first", "second"] {
+            let pl = world.players.get_mut(name).unwrap();
+            pl.position = p3(3222, 3218, 0);
+            pl.current_hp = 10;
+            pl.combat_target = Some(npc_idx);
+            pl.combat_cooldown = 0;
+        }
+        world.step_tick();
+        let still_fighting = ["first", "second"]
+            .iter()
+            .filter(|n| world.players[**n].combat_target == Some(npc_idx))
+            .count();
+        assert_eq!(
+            still_fighting, 1,
+            "only one player may fight in single-way combat"
+        );
+        let rejected = ["first", "second"]
+            .iter()
+            .find(|n| world.players[**n].combat_target.is_none());
+        assert!(rejected.is_some());
+    }
+
+    #[test]
+    fn poison_spider_spawns_are_seeded_from_the_upstream_list() {
+        let spawns = world_npc_spawns();
+        assert!(spawns.iter().any(|s| {
+            s.npc_id == crate::conditions::POISON_SPIDER_ID && s.position == p3(2869, 9799, 0)
+        }));
+        assert!(world_npc_spawns().iter().any(|s| {
+            s.npc_id == crate::conditions::POISON_SPIDER_ID && s.position == p3(3088, 9945, 0)
+        }));
     }
 }
