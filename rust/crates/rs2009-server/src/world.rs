@@ -8387,8 +8387,8 @@ mod tests {
             let pl = world.players.get_mut("lamper").unwrap();
             pl.position = p(1750, 5200);
             pl.inventory.clear();
-            p.add_item(ITEM_TINDERBOX, 1);
-            p.add_item(36, 1); // unlit candle
+            pl.add_item(ITEM_TINDERBOX, 1);
+            pl.add_item(36, 1); // unlit candle
         }
         world.update_darkness("lamper");
         let (_, overlays) = light_frames(&mut rx);
@@ -8401,10 +8401,20 @@ mod tests {
         let (_, overlays) = light_frames(&mut rx);
         assert_eq!(overlays, vec![crate::lights::DARKNESS_MEDIUM]);
 
-        // extinguish back to the unlit candle: darkness again
+        // leave the dark zone: the overlay clears
+        world.players.get_mut("lamper").unwrap().position = SPAWN;
+        world.update_darkness("lamper");
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![0]);
+
+        // extinguish in daylight: back to the unlit candle
         assert!(world.item_action("lamper", 1, packets::item_action::EXTINGUISH));
         assert_eq!(world.players["lamper"].count_item(36), 1);
         assert_eq!(world.players["lamper"].count_item(33), 0);
+
+        // back into the dark zone without a light: darkness again
+        world.players.get_mut("lamper").unwrap().position = p(1750, 5200);
+        world.update_darkness("lamper");
         let (_, overlays) = light_frames(&mut rx);
         assert_eq!(overlays, vec![crate::lights::DARKNESS]);
 
@@ -8412,8 +8422,8 @@ mod tests {
         {
             let pl = world.players.get_mut("lamper").unwrap();
             pl.inventory.clear();
-            p.add_item(ITEM_TINDERBOX, 1);
-            p.add_item(4548, 1);
+            pl.add_item(ITEM_TINDERBOX, 1);
+            pl.add_item(4548, 1);
         }
         assert!(world.use_item_on_item("lamper", 0, 1));
         assert_eq!(world.players["lamper"].count_item(4548), 1);
@@ -8439,7 +8449,7 @@ mod tests {
         {
             let pl = world.players.get_mut("lamper").unwrap();
             pl.inventory.clear();
-            p.add_item(33, 1);
+            pl.add_item(33, 1);
         }
         world.update_darkness("lamper");
         let _ = light_frames(&mut rx);
@@ -8491,7 +8501,7 @@ mod tests {
             let pl = world.players.get_mut("walker").unwrap();
             pl.position = SPAWN;
             pl.inventory.clear();
-            p.add_item(5013, 1);
+            pl.add_item(5013, 1);
         }
         assert!(world.item_action("walker", 0, packets::item_action::DROP));
         let (texts, _) = light_frames(&mut rx);
