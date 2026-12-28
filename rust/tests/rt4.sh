@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Run from rust/ with prebuilt binaries. All accounts, keys and saves are temporary.
 set -euo pipefail
-bin=4{BIN_DIR:-target/release}
-scratch=4(mktemp -d)
+bin=${BIN_DIR:-target/release}
+scratch=$(mktemp -d)
 server_pid=''
 cleanup() {
   if [[ -n "$server_pid" ]]; then
