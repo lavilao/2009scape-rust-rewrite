@@ -319,6 +319,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             r.read_jagstr10().ok().map(SessionEvent::Message)
         }
         packets::OPCODE_RUN_ENERGY => payload.first().map(|&e| SessionEvent::RunEnergy(e)),
+        packets::OPCODE_OVERLAY => packets::decode_overlay(payload)
+            .ok()
+            .map(SessionEvent::Overlay),
         packets::OPCODE_SKILLS => {
             let mut r = PacketReader::new(payload);
             let skill = r.read_u8().ok()?;
@@ -413,6 +416,9 @@ mod tests {
 
         let energy = decode_event(packets::OPCODE_RUN_ENERGY, &[77]).unwrap();
         assert_eq!(energy, SessionEvent::RunEnergy(77));
+
+        let overlay = decode_event(packets::OPCODE_OVERLAY, &[96]).unwrap();
+        assert_eq!(overlay, SessionEvent::Overlay(96));
 
         let skill = decode_event(
             packets::OPCODE_SKILLS,

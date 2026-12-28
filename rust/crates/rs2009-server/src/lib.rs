@@ -24,6 +24,7 @@ pub mod items;
 pub mod jewellery;
 pub mod js5_fileserver;
 pub mod lamps;
+pub mod lights;
 pub mod login_service;
 pub mod movement;
 pub mod net;

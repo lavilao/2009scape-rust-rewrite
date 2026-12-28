@@ -123,6 +123,7 @@ pub enum SessionEvent {
     LoginFailed(u8),
     Message(String),
     RunEnergy(u8),
+    Overlay(u8),
     Skill {
         skill: u8,
         level: u8,
@@ -582,6 +583,10 @@ pub fn item_action_for(item_id: u16) -> u8 {
         // grimy herbs (Herblore #67): left-click cleans them
         199 | 201 | 203 | 205 | 207 | 209 | 211 | 213 | 215 | 217 | 219 | 1525 | 1527 | 1529
         | 1531 | 1533 | 2485 | 3049 | 3051 | 12174 => item_action::CLEAN,
+        // lit light sources (#110): left-click extinguishes them
+        33 | 32 | 594 | 4531 | 4534 | 4524 | 4539 | 4550 | 4702 | 9065 | 5013 => {
+            item_action::EXTINGUISH
+        }
         _ => item_action::EQUIP,
     }
 }
@@ -598,6 +603,7 @@ pub fn item_action_label(item_id: u16) -> &'static str {
         item_action::RUB => "Rub",
         item_action::LOCATE => "Locate",
         item_action::CLEAN => "Clean",
+        item_action::EXTINGUISH => "Extinguish",
         item_action::SMELT => "Smelt",
         item_action::SMITH => "Smith",
         item_action::DROP => "Drop",
@@ -1062,6 +1068,9 @@ pub struct GameState {
     pub chat_input: String,
     pub chat_open: bool,
     pub run_energy: u8,
+    /// Darkness overlay in a dark zone (#110): 0 clear, 96 darkness,
+    /// 97 dim, 98 medium.
+    pub overlay: u8,
     pub click_marker: Option<(u16, u16)>,
     pub fps: u32,
     pub(crate) show_debug: bool,
@@ -1123,6 +1132,7 @@ impl GameState {
             chat_input: String::new(),
             chat_open: false,
             run_energy: 100,
+            overlay: 0,
             click_marker: None,
             fps: 0,
             show_debug: false,
@@ -1144,6 +1154,7 @@ impl GameState {
             }
             SessionEvent::Message(text) => self.push_chat(&text),
             SessionEvent::RunEnergy(e) => self.run_energy = e,
+            SessionEvent::Overlay(id) => self.overlay = id,
             SessionEvent::Skill { skill, level, xp } => {
                 if let Some(state) = self.skills.get_mut(skill as usize) {
                     let previous = state.level;
@@ -3197,6 +3208,7 @@ impl GameState {
             uname,
         );
 
+        self.draw_darkness(screen);
         self.draw_interface(screen, font);
     }
 
@@ -3319,7 +3331,26 @@ impl GameState {
             );
         }
 
+        self.draw_darkness(screen);
         self.draw_interface(screen, font);
+    }
+
+    /// Draws the darkness overlay (#110) over the world view, under the HUD.
+    fn draw_darkness(&self, screen: &mut Screen) {
+        let alpha = match self.overlay {
+            96 => 235,
+            97 => 150,
+            98 => 90,
+            _ => return,
+        };
+        screen.blend_rect(
+            0,
+            0,
+            screen.width as i32,
+            screen.height as i32,
+            BLACK,
+            alpha,
+        );
     }
 
     fn draw_interface(&mut self, screen: &mut Screen, font: &mut Font) {
@@ -4920,7 +4951,11 @@ mod tests {
         assert_eq!(item_action_for(1511), item_action::LIGHT); // logs
         assert_eq!(item_action_for(317), item_action::COOK); // raw shrimp
         assert_eq!(item_action_for(1277), item_action::EQUIP); // sword
-                                                               // every upstream lamp (#112) rubs instead of equipping
+        assert_eq!(item_action_for(33), item_action::EXTINGUISH); // lit candle
+        assert_eq!(item_action_for(4539), item_action::EXTINGUISH); // lit oil lantern
+        assert_eq!(item_action_label(4550), "Extinguish"); // bullseye lantern
+        assert_eq!(item_action_for(36), item_action::EQUIP); // unlit candle
+                                                             // every upstream lamp (#112) rubs instead of equipping
         for lamp in [
             2528, 4447, 12627, 12628, 13227, 11137, 11139, 11141, 11753, 11754, 11755, 11185,
             11186, 11187, 14574, 14575, 14576, 14580, 14581, 14582, 14633, 14634, 14635,

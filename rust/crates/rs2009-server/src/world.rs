@@ -1669,8 +1669,22 @@ impl WorldState {
                 steps -= 1;
             }
         }
+        let mut overlay_frames: Vec<(String, u8)> = Vec::new();
+        for (name, player) in self.players.iter_mut() {
+            if let Some(overlay) = crate::lights::sync(
+                &mut player.dark_overlay,
+                player.position,
+                &player.inventory,
+                &player.equipment,
+            ) {
+                overlay_frames.push((name.clone(), overlay));
+            }
+        }
         for (name, pos) in moved {
             self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
+        }
+        for (name, overlay) in overlay_frames {
+            self.send_to(&name, &packets::encode_overlay(overlay));
         }
         for (name, energy) in energy_frames {
             self.send_to(&name, &packets::encode_run_energy(energy));
@@ -2707,6 +2721,7 @@ impl WorldState {
             }
             packets::item_action::CLEAN => self.clean_herb(username, slot),
             packets::item_action::LIGHT => self.light_item(username, slot),
+            packets::item_action::EXTINGUISH => self.extinguish_source(username, slot),
             packets::item_action::COOK => self.cook_from_pack(username, slot),
             packets::item_action::SMELT | packets::item_action::SMITH => {
                 // smelting/smithing happen at the furnace/anvil objects;
@@ -2916,6 +2931,13 @@ impl WorldState {
         }
         if matches!((a, b), (590, 1511) | (1511, 590)) {
             return self.light_item(username, if a == 1511 { used } else { target });
+        }
+        // light sources + tinderbox (#110)
+        if a == ITEM_TINDERBOX && crate::lights::for_raw(b).is_some() {
+            return self.ignite_source(username, target);
+        }
+        if b == ITEM_TINDERBOX && crate::lights::for_raw(a).is_some() {
+            return self.ignite_source(username, used);
         }
         // fletching (#65)
         if let Some(log) = crate::fletching::knife_log(a, b) {
@@ -3327,9 +3349,121 @@ impl WorldState {
         true
     }
 
+    /// Lights a light source with a tinderbox (#110, upstream
+    /// `LightSourceLighter`). Checks the region, the Firemaking level and
+    /// swaps the unlit item for its lit id.
+    fn ignite_source(&mut self, username: &str, slot: u8) -> bool {
+        let (id, pos, level, has_tinder) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize).copied() else {
+                return false;
+            };
+            (
+                stack.id,
+                player.position,
+                player.skills.levels()[skill_id::FIREMAKING],
+                player.count_item(ITEM_TINDERBOX) > 0,
+            )
+        };
+        let Some(light) = crate::lights::for_raw(id) else {
+            return false;
+        };
+        if !has_tinder {
+            self.message(username, "You need a tinderbox to light this.");
+            return true;
+        }
+        if crate::lights::tinderbox_damp(pos) {
+            self.message(
+                username,
+                "Your tinderbox is damp from the sea crossing. It won't work here.",
+            );
+            return true;
+        }
+        if level < light.level {
+            self.message(
+                username,
+                &format!(
+                    "You need a Firemaking level of at least {} to light this.",
+                    light.level
+                ),
+            );
+            return true;
+        }
+        if let Some(player) = self.players.get_mut(username) {
+            player.inventory[slot as usize].id = light.lit;
+        }
+        self.send_item_panels(username);
+        self.update_darkness(username);
+        true
+    }
+
+    /// Extinguishes a lit light source (#110, upstream
+    /// `LightSourceExtinguisher`): swaps it for the unlit id. Refused in a
+    /// dark zone or in the Temple of Ikov basement.
+    fn extinguish_source(&mut self, username: &str, slot: u8) -> bool {
+        let (lit, pos) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return false;
+            };
+            (stack.id, player.position)
+        };
+        let Some(light) = crate::lights::for_lit(lit) else {
+            return false;
+        };
+        if crate::lights::blocks_removal(pos) {
+            self.message(
+                username,
+                &format!(
+                    "Extinguishing the {} would leave you without a light source.",
+                    light.name
+                ),
+            );
+            return true;
+        }
+        if let Some(player) = self.players.get_mut(username) {
+            player.inventory[slot as usize].id = light.raw;
+        }
+        self.send_item_panels(username);
+        self.update_darkness(username);
+        true
+    }
+
+    /// Sends the darkness overlay frame when the player's overlay changed
+    /// (#110). Safe to call after any movement or light-source change.
+    fn update_darkness(&mut self, username: &str) {
+        let frame = {
+            let Some(player) = self.players.get_mut(username) else {
+                return;
+            };
+            crate::lights::sync(
+                &mut player.dark_overlay,
+                player.position,
+                &player.inventory,
+                &player.equipment,
+            )
+            .map(packets::encode_overlay)
+        };
+        if let Some(frame) = frame {
+            self.send_to(username, &frame);
+        }
+    }
+
     /// Lights logs with a tinderbox: spawns a fire object on the player's
     /// tile that burns for ~60 ticks (36 s) and enables cooking there.
     fn light_item(&mut self, username: &str, slot: u8) -> bool {
+        let is_source = self
+            .players
+            .get(username)
+            .and_then(|p| p.inventory.get(slot as usize))
+            .is_some_and(|s| crate::lights::for_raw(s.id).is_some());
+        if is_source {
+            return self.ignite_source(username, slot);
+        }
         {
             let Some(player) = self.players.get(username) else {
                 return false;
@@ -3536,6 +3670,7 @@ impl WorldState {
         self.message(username, &format!("You equip the {item_name}."));
         self.send_item_panels(username);
         self.announce_max_hit(username);
+        self.update_darkness(username);
         self.tutorial_event(username, tutorial::Action::Wear(stack.id));
         true
     }
@@ -3564,11 +3699,29 @@ impl WorldState {
         self.message(username, &format!("You remove the {name}."));
         self.send_item_panels(username);
         self.announce_max_hit(username);
+        self.update_darkness(username);
         true
     }
 
     /// Drops an inventory item onto the player's tile.
     fn drop_item(&mut self, username: &str, slot: u8) -> bool {
+        // dropping the only light source in a dark zone is refused (#110)
+        if let Some(player) = self.players.get(username) {
+            if let Some(stack) = player.inventory.get(slot as usize) {
+                if let Some(light) = crate::lights::for_lit(stack.id) {
+                    if crate::lights::blocks_removal(player.position) {
+                        self.message(
+                            username,
+                            &format!(
+                                "Dropping the {} would leave you without a light source.",
+                                light.name
+                            ),
+                        );
+                        return true;
+                    }
+                }
+            }
+        }
         let outcome = {
             let Some(player) = self.players.get_mut(username) else {
                 return false;
@@ -3581,10 +3734,20 @@ impl WorldState {
             (stack, tile)
         };
         let (stack, tile) = outcome;
-        self.spawn_ground_item(stack.id, stack.amount, tile);
+        // a dropped mining helmet goes out (upstream LightSourceListeners)
+        let (dropped_id, went_out) = if stack.id == 5013 {
+            (5014, true)
+        } else {
+            (stack.id, false)
+        };
+        self.spawn_ground_item(dropped_id, stack.amount, tile);
         let name = self.item_defs.name(stack.id).to_string();
         self.message(username, &format!("You drop the {name}."));
+        if went_out {
+            self.message(username, "The helmet goes out as you drop it.");
+        }
         self.send_item_panels(username);
+        self.update_darkness(username);
         true
     }
 
@@ -4953,6 +5116,7 @@ impl WorldState {
             username,
             &packets::encode_player_pos(pos.x, pos.y, pos.plane),
         );
+        self.update_darkness(username);
         self.message(username, flavor);
     }
 
@@ -8187,5 +8351,169 @@ mod tests {
             assert_eq!(p.count_item(287), 1, "blue goblin mail");
             assert_eq!(p.count_item(ITEM_GOBLIN_MAIL), 0);
         }
+    }
+
+    /// Splits raw outbound frames into chat texts and overlay ids (#110).
+    fn light_frames(rx: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> (Vec<String>, Vec<u8>) {
+        let mut texts = Vec::new();
+        let mut overlays = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            match frame[0] {
+                packets::OPCODE_MESSAGE => {
+                    let mut r = rs2009_protocol::buffer::PacketReader::new(&frame[1..]);
+                    if let Ok(text) = r.read_jagstr10() {
+                        texts.push(text);
+                    }
+                }
+                packets::OPCODE_OVERLAY => {
+                    if let Ok(id) = packets::decode_overlay(&frame[1..]) {
+                        overlays.push(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (texts, overlays)
+    }
+
+    #[test]
+    fn light_sources_light_extinguish_and_update_the_darkness_overlay() {
+        let mut world = test_world();
+        world.login_player("lamper", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("lamper", tx);
+        // stand in the upstream DarkZone border box 1728,5120..1791,5247
+        {
+            let pl = world.players.get_mut("lamper").unwrap();
+            pl.position = p(1750, 5200);
+            pl.inventory.clear();
+            pl.add_item(ITEM_TINDERBOX, 1);
+            pl.add_item(36, 1); // unlit candle
+        }
+        world.update_darkness("lamper");
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![crate::lights::DARKNESS]);
+
+        // tinderbox on candle: unlit 36 -> lit 33, medium light 98
+        assert!(world.use_item_on_item("lamper", 0, 1));
+        assert_eq!(world.players["lamper"].count_item(33), 1);
+        assert_eq!(world.players["lamper"].count_item(36), 0);
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![crate::lights::DARKNESS_MEDIUM]);
+
+        // leave the dark zone: the overlay clears
+        world.players.get_mut("lamper").unwrap().position = SPAWN;
+        world.update_darkness("lamper");
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![0]);
+
+        // extinguish in daylight: back to the unlit candle
+        assert!(world.item_action("lamper", 1, packets::item_action::EXTINGUISH));
+        assert_eq!(world.players["lamper"].count_item(36), 1);
+        assert_eq!(world.players["lamper"].count_item(33), 0);
+
+        // back into the dark zone without a light: darkness again
+        world.players.get_mut("lamper").unwrap().position = p(1750, 5200);
+        world.update_darkness("lamper");
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![crate::lights::DARKNESS]);
+
+        // Firemaking gate: bullseye lantern needs level 49
+        {
+            let pl = world.players.get_mut("lamper").unwrap();
+            pl.inventory.clear();
+            pl.add_item(ITEM_TINDERBOX, 1);
+            pl.add_item(4548, 1);
+        }
+        assert!(world.use_item_on_item("lamper", 0, 1));
+        assert_eq!(world.players["lamper"].count_item(4548), 1);
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You need a Firemaking level of at least 49 to light this."),
+            "got {texts:?}"
+        );
+        // with the level the lantern lights and clears the darkness
+        world.players.get_mut("lamper").unwrap().skills.add_xp(
+            skill_id::FIREMAKING,
+            100_000.0,
+            1.0,
+        );
+        assert!(world.use_item_on_item("lamper", 0, 1));
+        assert_eq!(world.players["lamper"].count_item(4550), 1);
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![0]);
+
+        // lit candle in the dark: dropping or extinguishing it is refused
+        {
+            let pl = world.players.get_mut("lamper").unwrap();
+            pl.inventory.clear();
+            pl.add_item(33, 1);
+        }
+        world.update_darkness("lamper");
+        let _ = light_frames(&mut rx);
+        assert!(world.item_action("lamper", 0, packets::item_action::DROP));
+        assert_eq!(world.players["lamper"].count_item(33), 1, "not dropped");
+        assert!(!world.ground_items.iter().any(|g| g.item_id == 33));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Dropping the candle would leave you without a light source."),
+            "got {texts:?}"
+        );
+        assert!(world.item_action("lamper", 0, packets::item_action::EXTINGUISH));
+        assert_eq!(world.players["lamper"].count_item(33), 1, "still lit");
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| {
+                t == "Extinguishing the candle would leave you without a light source."
+            }),
+            "got {texts:?}"
+        );
+
+        // back in daylight the overlay clears
+        world.players.get_mut("lamper").unwrap().position = SPAWN;
+        world.update_darkness("lamper");
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![0]);
+    }
+
+    #[test]
+    fn moving_into_a_dark_zone_sends_the_overlay_and_a_dropped_helmet_goes_out() {
+        let mut world = test_world();
+        world.login_player("walker", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("walker", tx);
+        // a tick while standing in the dark zone pushes the darkness overlay
+        {
+            let pl = world.players.get_mut("walker").unwrap();
+            pl.position = p(3220, 9560); // region 12949
+            pl.dark_overlay = 0;
+        }
+        world.step_tick();
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![crate::lights::DARKNESS]);
+
+        // dropping a lit mining helmet turns it into the unlit one
+        {
+            let pl = world.players.get_mut("walker").unwrap();
+            pl.position = SPAWN;
+            pl.inventory.clear();
+            pl.add_item(5013, 1);
+        }
+        assert!(world.item_action("walker", 0, packets::item_action::DROP));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "The helmet goes out as you drop it."),
+            "got {texts:?}"
+        );
+        assert!(world
+            .ground_items
+            .iter()
+            .any(|g| g.item_id == 5014 && g.position == SPAWN));
     }
 }

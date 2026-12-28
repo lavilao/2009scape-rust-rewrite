@@ -104,7 +104,13 @@ pub mod item_action {
     pub const LOCATE: u8 = 11;
     /// Clean a grimy herb (Herblore #67).
     pub const CLEAN: u8 = 12;
+    /// Extinguish a lit light source (#110).
+    pub const EXTINGUISH: u8 = 13;
 }
+
+/// Server → client: darkness overlay in a dark zone (#110). Payload
+/// `[overlay u8]`: 0 = clear, 96 = darkness, 97 = dim, 98 = medium.
+pub const OPCODE_OVERLAY: u8 = 108;
 
 /// Server → client: full bank snapshot. Same per-item layout as the
 /// inventory frame (`[count u8]` + records); slot = bank slot.
@@ -331,6 +337,19 @@ pub fn encode_run_energy(energy: u8) -> Vec<u8> {
     w.write_u8(OPCODE_RUN_ENERGY);
     w.write_u8(energy);
     w.into_bytes()
+}
+
+/// Builds the darkness-input frame: `[opcode][overlay u8]` (#110).
+pub fn encode_overlay(overlay: u8) -> Vec<u8> {
+    vec![OPCODE_OVERLAY, overlay]
+}
+
+/// Decodes a darkness-input payload: the overlay id.
+pub fn decode_overlay(payload: &[u8]) -> Result<u8, &'static str> {
+    if payload.len() != 1 {
+        return Err("overlay payload must be 1 byte");
+    }
+    Ok(payload[0])
 }
 
 /// Builds the system-update frame: `[opcode][u16 seconds]`.
@@ -1378,6 +1397,12 @@ mod tests {
         assert_eq!(decode_use_item_on_item(&use_on[1..]).unwrap(), (3, 7));
         assert!(decode_use_item_on_item(&[1]).is_err());
         assert_eq!(item_action::CLEAN, 12);
+        assert_eq!(item_action::EXTINGUISH, 13);
+
+        let overlay = encode_overlay(96);
+        assert_eq!(overlay[0], OPCODE_OVERLAY);
+        assert_eq!(decode_overlay(&overlay[1..]).unwrap(), 96);
+        assert!(decode_overlay(&[]).is_err());
     }
 
     #[test]
