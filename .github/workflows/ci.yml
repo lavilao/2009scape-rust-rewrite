@@ -12,7 +12,7 @@ env:
 jobs:
   test:
     name: fmt, clippy, test, build
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     defaults:
       run:
         working-directory: rust
@@ -34,8 +34,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             rust/target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('rust/**/Cargo.lock') }}
-          restore-keys: ${{ runner.os }}-cargo-
+          key: ${{ runner.os }}-24.04-cargo-${{ hashFiles('rust/**/Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-24.04-cargo-
 
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
