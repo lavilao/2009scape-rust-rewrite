@@ -27,3 +27,4 @@ smoke() {
 # Reuse a save between native and RT4 and check that it moves twice.
 smoke --port 47110 | grep -F '3223, 3218, 0'
 smoke --port 47111 --rt4-public-key "$scratch/public.pem" | grep -F '3224, 3218, 0'
+java tests/Rt4Peer.java 47111 "$scratch/public.pem" "$scratch/private.pem" "$bin/rs2009-client"
