@@ -1,0 +1,372 @@
+//! Loopback RT4 transport. Authentication, gameplay, ticks and persistence
+//! belong to the same WorldState as the native sessions.
+use crate::{net::NetError, WorldState, WorldStateHandle, GAME_TICK_MS};
+use rs2009_db::accounts::LoginResult;
+use rs2009_protocol::{
+    packets::{self, item_action},
+    rt4::{
+        self,
+        login::{self, RsaPrivateKey},
+        scene::{self, Scene, Tile},
+        sizes::{FROM_CLIENT, FROM_SERVER},
+    },
+    DiskCache, PacketReader, PacketWriter, CLIENT_REVISION,
+};
+use std::{io, net::SocketAddr, sync::Arc, time::Duration};
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    sync::mpsc,
+    time::timeout,
+};
+
+pub(crate) struct Endpoint {
+    pub listener: TcpListener,
+    pub key: Arc<RsaPrivateKey>,
+}
+pub async fn accept(
+    endpoint: Option<&Endpoint>,
+) -> io::Result<(TcpStream, SocketAddr, Arc<RsaPrivateKey>)> {
+    let Some(endpoint) = endpoint else {
+        return std::future::pending().await;
+    };
+    let (stream, addr) = endpoint.listener.accept().await?;
+    Ok((stream, addr, endpoint.key.clone()))
+}
+pub async fn world_list(mut stream: TcpStream, world: WorldStateHandle) -> Result<(), NetError> {
+    if stream.read_u8().await? != 255 {
+        return Ok(());
+    }
+    // Native clients send only 255. WorldList.fetch also sends a checksum.
+    let legacy = timeout(Duration::from_millis(500), stream.read_u32()).await;
+    let bytes = {
+        let w = world.read().await;
+        let id = w.props.world_id;
+        let players = w.player_count() as u16;
+        if let Ok(stamp) = legacy {
+            stamp?;
+            let mut b = PacketWriter::new();
+            b.write_bytes(&[1, 1, 1]);
+            b.write_smart(225);
+            b.write_u8(0);
+            b.write_jagstr("USA");
+            b.write_smart(id);
+            b.write_smart(id);
+            b.write_bytes(&[1, 0, 0]);
+            b.write_u32(w.props.members as u32);
+            b.write_u8(0);
+            b.write_jagstr(&w.props.activity);
+            b.write_u8(0);
+            b.write_jagstr("127.0.0.1");
+            b.write_u32(1);
+            b.write_smart(0);
+            b.write_u16(players);
+            let mut reply = vec![0];
+            reply.extend((b.len() as u16).to_be_bytes());
+            reply.extend(b.into_bytes());
+            reply
+        } else {
+            rs2009_protocol::encode_singleplayer_world_list(
+                id,
+                &w.props.activity,
+                w.props.members,
+                players,
+            )
+        }
+    };
+    stream.write_all(&bytes).await?;
+    Ok(())
+}
+async fn js5(mut stream: TcpStream, cache: Option<&DiskCache>) -> Result<(), NetError> {
+    if stream.read_u32().await? != CLIENT_REVISION || cache.is_none() {
+        stream.write_all(&[6]).await?;
+        return Ok(());
+    }
+    let Some(cache) = cache else { return Ok(()) };
+    stream.write_all(&[0]).await?;
+    let mut mask = 0;
+    loop {
+        let cmd = stream.read_u8().await?;
+        let index = stream.read_u8().await?;
+        let file = stream.read_u16().await?;
+        match cmd {
+            0 | 1 => {
+                let bytes = if (index, file) == (255, 255) {
+                    rt4::cache::references(cache).1
+                } else {
+                    cache
+                        .read_container(index, file)
+                        .map_err(|e| NetError::Server(e.to_string()))?
+                };
+                stream
+                    .write_all(&rt4::cache::response(index, file, cmd == 1, mask, &bytes)?)
+                    .await?;
+            }
+            2 | 3 | 6 => (),
+            4 => mask = index,
+            _ => return Ok(()),
+        }
+    }
+}
+async fn handshake(stream: &mut TcpStream, key: &RsaPrivateKey) -> Result<login::Login, NetError> {
+    stream.read_u8().await?;
+    let seed = rand::random();
+    stream
+        .write_all(&rs2009_protocol::login::encode_server_seed_reply(seed))
+        .await?;
+    if !matches!(stream.read_u8().await?, 16 | 18) {
+        return Err(rt4::invalid("login type").into());
+    }
+    let size = stream.read_u16().await? as usize;
+    if size > 2048 {
+        return Err(rt4::invalid("login size").into());
+    }
+    let mut bytes = vec![0; size];
+    stream.read_exact(&mut bytes).await?;
+    Ok(login::decode(key, &bytes, seed)?)
+}
+pub async fn serve(
+    mut stream: TcpStream,
+    world: WorldStateHandle,
+    key: Arc<RsaPrivateKey>,
+    cache: Option<Arc<DiskCache>>,
+) -> Result<(), NetError> {
+    stream.set_nodelay(true)?;
+    match stream.read_u8().await? {
+        15 => return js5(stream, cache.as_deref()).await,
+        14 => (),
+        _ => return Ok(()),
+    }
+    let Ok(Ok(login)) = timeout(Duration::from_secs(15), handshake(&mut stream, &key)).await else {
+        stream.write_all(&[3]).await?;
+        return Ok(());
+    };
+    let (result, message) = {
+        let mut w = world.write().await;
+        if w.players
+            .keys()
+            .any(|n| n.eq_ignore_ascii_case(&login.name))
+        {
+            drop(w);
+            stream.write_all(&[5]).await?;
+            return Ok(());
+        }
+        w.login_player(&login.name, &login.password)
+            .map_err(|e| NetError::Server(e.to_string()))?
+    };
+    let account = match result {
+        LoginResult::LoggedIn(a) | LoginResult::AutoCreated(a) => a,
+        LoginResult::Failed(_) => {
+            stream.write_all(&[3]).await?;
+            return Ok(());
+        }
+    };
+    let name = account.username;
+    let mut initial = vec![2, account.rights as u8, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1];
+    let mut state = View::default();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    world.write().await.attach_session(&name, tx);
+    let result=async {
+ {let w=world.read().await;
+ state.snapshot(&w,&name,cache.as_deref(),&mut initial,Some(&login))?;}
+ chat(&mut initial,&message)?;
+ stream.write_all(&initial).await?;
+ let (mut read,mut write)=stream.split();
+ let mut interval=tokio::time::interval(Duration::from_millis(GAME_TICK_MS));
+ interval.tick().await;
+ loop {
+ // Keep a partially consumed packet alive across broadcasts and ticks.
+ let receive=rt4::read_frame(&mut read,&FROM_CLIENT);tokio::pin!(receive);
+ loop {
+ let mut out=Vec::new();
+ tokio::select!{
+ frame=&mut receive=>{let (op,data)=frame?;
+ if command(&mut *world.write().await,&name,op,&data)?{write.write_all(&[86]).await?;return Ok::<(),NetError>(())}break;},
+ Some(frame)=rx.recv()=>{if frame.first()==Some(&packets::OPCODE_MESSAGE){if let Ok(text)=packets::decode_chat(&frame[1..]){chat(&mut out,&text)?;}}},
+ _=interval.tick()=>{state.snapshot(&*world.read().await,&name,cache.as_deref(),&mut out,None)?;}
+ }
+ if !out.is_empty(){timeout(Duration::from_secs(15),write.write_all(&out)).await.map_err(|_|io::Error::from(io::ErrorKind::TimedOut))??;}
+ }
+ }
+ }.await;
+    world
+        .write()
+        .await
+        .logout_player(&name)
+        .map_err(|e| NetError::Server(e.to_string()))?;
+    result
+}
+fn send(out: &mut Vec<u8>, op: u8, data: &[u8]) -> io::Result<()> {
+    out.extend(rt4::frame(op, data, &FROM_SERVER)?);
+    Ok(())
+}
+fn chat(out: &mut Vec<u8>, text: &str) -> io::Result<()> {
+    let mut bytes: Vec<_> = text.bytes().filter(|&c| c != 0).take(254).collect();
+    bytes.push(0);
+    send(out, 70, &bytes)
+}
+fn interfaces(out: &mut Vec<u8>, login: &login::Login) -> io::Result<()> {
+    let (window, chatbox, chatbar, tabs): (u16, u16, u16, u16) = if login.resizable {
+        (746, 23, 70, 93)
+    } else {
+        (548, 14, 75, 83)
+    };
+    let mut counter = login.verify_id;
+    let mut w = PacketWriter::new();
+    w.write_u16_le(window ^ 128);
+    w.write_u8(128);
+    w.write_u16_le(counter ^ 128);
+    send(out, 145, w.as_bytes())?;
+    let mut open = |parent: u16, child: u16, id: u16| {
+        counter = counter.wrapping_add(1);
+        let mut w = PacketWriter::new();
+        w.write_u8(1);
+        w.write_u16_le(parent);
+        w.write_u16_le(child);
+        w.write_u16(counter ^ 128);
+        w.write_u16(id);
+        send(out, 155, w.as_bytes())
+    };
+    open(window, chatbox, 751)?;
+    open(window, chatbar, 752)?;
+    open(752, 8, 137)?;
+    for (slot, id) in [
+        92, 320, 274, 149, 387, 271, 192, 662, 550, 551, 589, 261, 464, 187, 182,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        open(window, tabs + slot as u16, id)?;
+    }
+    Ok(())
+}
+#[derive(Default)]
+struct View {
+    scene: Scene,
+    npcs: Vec<u8>,
+    panels: Vec<u8>,
+}
+impl View {
+    fn snapshot(
+        &mut self,
+        w: &WorldState,
+        name: &str,
+        cache: Option<&DiskCache>,
+        out: &mut Vec<u8>,
+        login: Option<&login::Login>,
+    ) -> Result<(), NetError> {
+        let p = w
+            .players
+            .get(name)
+            .ok_or_else(|| rt4::invalid("player logged out"))?;
+        let tile = Tile {
+            x: p.position.x,
+            y: p.position.y,
+            plane: p.position.plane,
+        };
+        let moved = tile != self.scene.tile;
+        if login.is_some() || self.scene.needs_rebuild(tile) {
+            self.scene = Scene::new(tile);
+            let empty = Default::default();
+            let keys = cache.map(DiskCache::region_keys).unwrap_or(&empty);
+            send(out, 162, &self.scene.rebuild(keys))?;
+            self.npcs.clear();
+        }
+        self.scene.tile = tile;
+        if let Some(login) = login {
+            interfaces(out, login)?;
+            let design = packets::decode_intro(&WorldState::intro_frame(p)[1..])
+                .ok()
+                .and_then(|(_, d)| d)
+                .unwrap_or_default();
+            let look = scene::appearance(name, design, 3)?;
+            send(out, 225, &self.scene.player(Some(&look)))?;
+        } else if moved {
+            send(out, 225, &self.scene.player(None))?;
+        } else {
+            send(out, 225, &[0, 0])?;
+        }
+        let npcs = packets::decode_npc_list(&w.npc_list_frame_for(p.position)[1..])
+            .map_err(rt4::invalid)?;
+        let snapshot = scene::npc_snapshot(tile, &npcs);
+        if self.npcs != snapshot || moved {
+            send(out, 32, &snapshot)?;
+            self.npcs = snapshot;
+        }
+        let mut panels = Vec::new();
+        for (id, &level) in p.skills.levels().iter().enumerate() {
+            send(
+                &mut panels,
+                38,
+                &rt4::skill(id as u8, level, p.skills.xp[id]),
+            )?;
+        }
+        send(&mut panels, 234, &[p.run_energy])?;
+        send(
+            &mut panels,
+            105,
+            &rt4::container(93, 28, &WorldState::inventory_views(p, &w.item_defs)),
+        )?;
+        send(
+            &mut panels,
+            105,
+            &rt4::container(94, 14, &WorldState::equipment_views(p, &w.item_defs)),
+        )?;
+        if self.panels != panels {
+            out.extend(&panels);
+            self.panels = panels;
+        }
+        Ok(())
+    }
+}
+fn command(w: &mut WorldState, name: &str, op: u8, data: &[u8]) -> Result<bool, NetError> {
+    let mut r = PacketReader::new(data);
+    match op {
+        215 | 39 | 77 => {
+            let (x, y, run) = rt4::decode_walk(data, op == 39)?;
+            w.set_walk_target(name, x, y, run);
+        }
+        44 => {
+            let cmd = r.read_jagstr()?;
+            w.chat(name, &format!("::{cmd}"));
+        }
+        78 => {
+            w.talk_to(name, r.read_u16_le()?);
+        }
+        3 => {
+            w.attack_npc(name, r.read_u16_le()? ^ 128);
+        }
+        10 | 155 => return Ok(r.read_u32()? == (182 << 16 | 6)),
+        156 | 55 | 135 => {
+            let (id, slot, hash) = match op {
+                156 => {
+                    let slot = r.read_u16_le()? ^ 128;
+                    (r.read_u16()? ^ 128, slot, r.read_u32_le()?)
+                }
+                55 => (
+                    r.read_u16_le()?,
+                    r.read_u16()? ^ 128,
+                    r.read_u32()?.rotate_left(16),
+                ),
+                _ => (r.read_u16()? ^ 128, r.read_u16()? ^ 128, r.read_u32_me()?),
+            };
+            if hash == 149 << 16
+                && w.players
+                    .get(name)
+                    .and_then(|p| p.inventory.get(slot as usize))
+                    .is_some_and(|i| i.id == id)
+            {
+                let action = match op {
+                    55 => item_action::EQUIP,
+                    135 => item_action::DROP,
+                    _ if crate::herblore::herb_by_grimy(id).is_some() => item_action::CLEAN,
+                    _ if matches!(id, 526 | 528 | 530 | 532 | 534 | 536) => item_action::BURY,
+                    _ => item_action::EAT,
+                };
+                w.item_action(name, slot as u8, action);
+            }
+        }
+        _ => (),
+    }
+    Ok(false)
+}

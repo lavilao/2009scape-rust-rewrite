@@ -112,6 +112,10 @@ impl DiskCache {
         })
     }
 
+    pub fn region_keys(&self) -> &XteaKeys {
+        &self.xtea
+    }
+
     /// Opens a cache, tolerating absence (returns None).
     pub fn open_optional(dir: impl AsRef<Path>) -> Option<Self> {
         Self::open(dir).ok()

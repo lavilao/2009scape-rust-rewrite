@@ -30,6 +30,7 @@ pub mod net;
 pub mod npcdata;
 pub mod player;
 pub mod quests;
+mod rt4;
 pub mod runecrafting;
 pub mod shops;
 pub mod skilling;
@@ -180,6 +181,11 @@ pub async fn run_with_listeners(
 
     let cache_dir: Arc<Path> = Arc::from(cache_dir);
     let (game_port, wl_port, js5_port) = listeners.local_ports();
+    let rt4_cache = listeners
+        .rt4
+        .as_ref()
+        .and_then(|_| rs2009_protocol::DiskCache::open_optional(&cache_dir))
+        .map(Arc::new);
     info!(
         world = %props.world_name,
         game_port, wl_port, js5_port,
@@ -208,6 +214,15 @@ pub async fn run_with_listeners(
                 let mut w = world.write().await;
                 w.step_tick();
             }
+            Ok((stream, peer, key)) = rt4::accept(listeners.rt4.as_ref()) => {
+                let w=world.clone();
+                let cache=rt4_cache.clone();
+                tokio::spawn(async move {
+                    if let Err(err)=rt4::serve(stream,w,key,cache).await {
+                        tracing::warn!(error=%err,%peer,"RT4 session ended");
+                    }
+                });
+            }
             Ok((stream, peer)) = listeners.game.accept() => {
                 let w = Arc::clone(&world);
                 tokio::spawn(async move {
@@ -217,9 +232,10 @@ pub async fn run_with_listeners(
                 });
             }
             Ok((stream, peer)) = listeners.wl.accept() => {
+                let legacy=listeners.rt4.is_some();
                 let w = Arc::clone(&world);
                 tokio::spawn(async move {
-                    if let Err(err) = net::handle_wl_connection(stream, w).await {
+                    if let Err(err) = if legacy {rt4::world_list(stream,w).await} else {net::handle_wl_connection(stream, w).await} {
                         tracing::warn!(error = %err, %peer, "world list connection ended");
                     }
                 });
