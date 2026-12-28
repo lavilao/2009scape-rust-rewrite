@@ -85,6 +85,9 @@ pub struct PlayerSave {
     pub god_book: u8,
     #[serde(default)]
     pub god_pages: u8,
+    /// Completed Agility course laps (#66). Older saves default to 0.
+    #[serde(default)]
+    pub agility_laps: u32,
 }
 
 /// Serde default for [`PlayerSave::god_book`] (no book in progress).
@@ -161,6 +164,7 @@ impl Default for PlayerSave {
             boss_kills: Vec::new(),
             god_book: no_god_book(),
             god_pages: 0,
+            agility_laps: 0,
         }
     }
 }
@@ -324,6 +328,25 @@ mod tests {
         let parsed: PlayerSave = serde_json::from_value(old).unwrap();
         assert_eq!(parsed.god_book, 255);
         assert_eq!(parsed.god_pages, 0);
+    }
+
+    #[test]
+    fn agility_laps_persist_and_old_saves_default_to_zero() {
+        let db = Db::open_in_memory().unwrap();
+        let account =
+            create_account(&db, "runner", "pw", Rights::Player, IronManMode::None).unwrap();
+        let mut save = PlayerSave::default();
+        assert_eq!(save.agility_laps, 0);
+        save.agility_laps = 7;
+        store_save(&db, account.uid, &save).unwrap();
+        let loaded = load_save(&db, account.uid).unwrap().unwrap();
+        assert_eq!(loaded.agility_laps, 7);
+
+        // saves written before #66 have no agility_laps field
+        let mut old = serde_json::to_value(&save).unwrap();
+        old.as_object_mut().unwrap().remove("agility_laps");
+        let parsed: PlayerSave = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.agility_laps, 0);
     }
 
     #[test]

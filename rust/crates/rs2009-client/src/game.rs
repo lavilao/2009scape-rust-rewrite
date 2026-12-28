@@ -453,8 +453,29 @@ pub fn object_verb(obj_id: u16) -> &'static str {
         | 7053 | 34387 | 2563 | 4278 | 4277 | 4705 | 4707 | 17031 | 2565 | 6164 | 34382 | 34386
         | 2562 | 6162 | 34385 | 4878 | 4877 | 4876 | 4875 | 19127 => "Steal-from",
         2566..=2570 | 2573 => "Search", // thievable chests (#70)
-        2644 => "Spin",                 // spinning wheel
-        2716 => "Operate",              // mill hopper
+        // Agility course obstacles and shortcuts (#66)
+        2295 | 2296 | 9322 | 9324 | 35997 | 35999 => "Walk-across",
+        2332 | 3931 | 3932 | 3933 => "Cross",
+        2285
+        | 2286
+        | 11844
+        | 993
+        | 3730
+        | 7527
+        | 12982
+        | 19222
+        | 22302
+        | 29460
+        | 33842
+        | 34776
+        | 39508..=39510 => "Climb-over",
+        35970 => "Climb",
+        2312 => "Walk-on",
+        2314 | 2315 => "Climb-down",
+        154 | 4058 => "Squeeze-through",
+        9300 => "Jump-over",
+        2644 => "Spin",    // spinning wheel
+        2716 => "Operate", // mill hopper
         _ => "Use",
     }
 }
@@ -577,6 +598,16 @@ pub fn object_name(obj_id: u16) -> &'static str {
         4875 => "Food stall",
         19127 => "Candles stall",
         2566..=2570 | 2573 => "Chest",
+        2295 | 2296 | 9322 | 9324 | 35997 | 35999 | 2332 | 3931 | 3932 | 3933 => "Log balance",
+        2285 | 2286 => "Obstacle net",
+        35970 | 2314 | 2315 => "Tree branch",
+        2312 => "Balancing rope",
+        154 | 4058 => "Obstacle pipe",
+        11844 => "Crumbling wall",
+        9300 => "Fence",
+        993 | 3730 | 7527 | 12982 | 19222 | 22302 | 29460 | 33842 | 34776 | 39508..=39510 => {
+            "Stile"
+        }
         _ => "Object",
     }
 }
@@ -4522,6 +4553,33 @@ mod tests {
             object_examine(2452),
             "There's something behind these roots."
         );
+    }
+
+    #[test]
+    fn agility_course_and_shortcut_objects_are_wired() {
+        // Gnome Stronghold obstacles (#66)
+        assert_eq!(object_verb(2295), "Walk-across");
+        assert_eq!(object_name(2295), "Log balance");
+        assert_eq!(object_verb(2285), "Climb-over");
+        assert_eq!(object_name(2285), "Obstacle net");
+        assert_eq!(object_verb(35970), "Climb");
+        assert_eq!(object_name(35970), "Tree branch");
+        assert_eq!(object_verb(2312), "Walk-on");
+        assert_eq!(object_name(2312), "Balancing rope");
+        assert_eq!(object_verb(2314), "Climb-down");
+        assert_eq!(object_name(2315), "Tree branch");
+        assert_eq!(object_verb(2286), "Climb-over");
+        assert_eq!(object_verb(154), "Squeeze-through");
+        assert_eq!(object_name(4058), "Obstacle pipe");
+        // shortcuts
+        assert_eq!(object_verb(2332), "Cross");
+        assert_eq!(object_name(2296), "Log balance");
+        assert_eq!(object_verb(11844), "Climb-over");
+        assert_eq!(object_name(11844), "Crumbling wall");
+        assert_eq!(object_verb(9300), "Jump-over");
+        assert_eq!(object_name(9300), "Fence");
+        assert_eq!(object_verb(993), "Climb-over");
+        assert_eq!(object_name(19222), "Stile");
     }
 
     #[test]

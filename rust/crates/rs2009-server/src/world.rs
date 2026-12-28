@@ -846,6 +846,7 @@ impl WorldState {
                 let mut objects: Vec<LiveObject> = lumbridge_skill_objects()
                     .into_iter()
                     .chain(crate::thieving::seeded_objects())
+                    .chain(crate::agility::seeded_objects())
                     .map(|(obj_id, position)| LiveObject {
                         obj_id,
                         position,
@@ -1331,6 +1332,89 @@ impl WorldState {
         }
     }
 
+    /// Moves the player to a course/shortcut destination without the
+    /// teleport flavour message (#66).
+    fn move_player_to(&mut self, username: &str, pos: Position) {
+        if let Some(player) = self.players.get_mut(username) {
+            player.walk_target = None;
+            player.combat_target = None;
+            player.skill_action = None;
+            player.skilling_cooldown = 0;
+            player.walk_path.clear();
+            player.position = pos;
+        }
+        self.send_to(
+            username,
+            &packets::encode_player_pos(pos.x, pos.y, pos.plane),
+        );
+        self.update_darkness(username);
+    }
+
+    /// Crosses one Gnome Stronghold course obstacle (#66,
+    /// `GnomeStrongholdCourse.kt`).
+    fn cross_course_obstacle(&mut self, username: &str, obj_id: u16) -> bool {
+        let Some(obstacle) = crate::agility::course_obstacle(obj_id) else {
+            return false;
+        };
+        let Some(from) = self.players.get(username).map(|p| p.position) else {
+            return false;
+        };
+        let Some(dest) = crate::agility::course_destination(obj_id, from) else {
+            return false;
+        };
+        if !obstacle.start_msg.is_empty() {
+            self.message(username, obstacle.start_msg);
+        }
+        self.play_sequence(username, obstacle.anim);
+        self.move_player_to(username, dest);
+        if !obstacle.end_msg.is_empty() {
+            self.message(username, obstacle.end_msg);
+        }
+        self.add_player_xp(username, skill_id::AGILITY, obstacle.xp);
+        // flag the obstacle and award the 39 XP lap bonus on the last one
+        let mut lap_done = false;
+        if let Some(player) = self.players.get_mut(username) {
+            player.course_flags |= 1 << obstacle.index;
+            if obstacle.index == 6
+                && player.course_flags & crate::agility::GNOME_LAP_MASK
+                    == crate::agility::GNOME_LAP_MASK
+            {
+                player.course_flags = 0;
+                player.agility_laps = player.agility_laps.saturating_add(1);
+                lap_done = true;
+            }
+        }
+        if lap_done {
+            self.add_player_xp(username, skill_id::AGILITY, crate::agility::GNOME_LAP_XP);
+        }
+        true
+    }
+
+    /// Uses an Agility shortcut (#66, upstream `AgilityShortcut`).
+    fn use_agility_shortcut(
+        &mut self,
+        username: &str,
+        shortcut: &'static crate::agility::Shortcut,
+        object: Position,
+    ) -> bool {
+        let Some(player) = self.players.get(username) else {
+            return false;
+        };
+        let level = player.skills.levels()[skill_id::AGILITY];
+        let from = player.position;
+        if level < shortcut.level {
+            self.message(username, &crate::agility::level_message(shortcut.level));
+            return true;
+        }
+        let dest = crate::agility::shortcut_destination(shortcut, from, object);
+        self.play_sequence(username, shortcut.anim);
+        self.move_player_to(username, dest);
+        if shortcut.xp > 0.0 {
+            self.add_player_xp(username, skill_id::AGILITY, shortcut.xp);
+        }
+        true
+    }
+
     /// Pickpockets an NPC (#70, upstream `ThievingListeners`).
     pub fn pickpocket(&mut self, username: &str, index: u16) -> bool {
         let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
@@ -1632,6 +1716,12 @@ impl WorldState {
             }
             if crate::thieving::chest_for(obj_id).is_some() {
                 return self.search_chest(username, x, y, obj_id);
+            }
+            if crate::agility::course_obstacle(obj_id).is_some() {
+                return self.cross_course_obstacle(username, obj_id);
+            }
+            if let Some(shortcut) = crate::agility::shortcut_for(obj_id) {
+                return self.use_agility_shortcut(username, shortcut, Position { x, y, plane });
             }
         }
         if let Some((obj_id, plane)) = obj_here {
@@ -6536,14 +6626,18 @@ mod tests {
         assert!(matches!(result, LoginResult::AutoCreated(_)));
         assert!(msg.contains("Welcome"));
 
-        world.players.get_mut("ticktest").unwrap().run_energy = 50;
-        for _ in 0..29 {
+        // Agility 99 restore is 60 / (175 - 99) = 0.7895 a tick (#66)
+        {
+            let pl = world.players.get_mut("ticktest").unwrap();
+            pl.run_energy = 50;
+            pl.skills.add_xp(skill_id::AGILITY, 13_034_431.0, 1.0);
+        }
+        for _ in 0..10 {
             world.step_tick();
         }
-        assert_eq!(world.players.get("ticktest").unwrap().run_energy, 50);
-        world.step_tick(); // tick 30 -> +1
-        assert_eq!(world.players.get("ticktest").unwrap().run_energy, 51);
-        assert_eq!(world.tick_count, 30);
+        // 50 + 10 * 0.7895 = 57.89 -> shown as 57
+        assert_eq!(world.players.get("ticktest").unwrap().run_energy, 57);
+        assert_eq!(world.tick_count, 10);
     }
 
     #[test]
@@ -9599,5 +9693,163 @@ mod tests {
         );
         assert!(world.players["novice"].inventory.is_empty());
         assert_eq!(world.players["novice"].skills.xp[skill_id::THIEVING], 0);
+    }
+
+    fn p3(x: u16, y: u16, plane: u8) -> Position {
+        Position { x, y, plane }
+    }
+
+    #[test]
+    fn gnome_course_obstacles_grant_xp_and_lap_bonus() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "runner");
+        {
+            let pl = world.players.get_mut("runner").unwrap();
+            pl.position = p3(2474, 3436, 0);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        let xp_before = world.players["runner"].skills.xp[skill_id::AGILITY];
+        assert_eq!(xp_before, 0);
+        // 1. slippery log (7.5 XP, rounds to 8)
+        assert!(world.object_action("runner", 2474, 3432));
+        assert_eq!(world.players["runner"].position, p3(2474, 3429, 0));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 8);
+        // 2. first obstacle net -> plane 1 (7.5 XP)
+        assert!(world.object_action("runner", 2474, 3425));
+        assert_eq!(world.players["runner"].position, p3(2474, 3424, 1));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 16);
+        // 3. tree branch up -> plane 2 (5 XP)
+        assert!(world.object_action("runner", 2473, 3421));
+        assert_eq!(world.players["runner"].position, p3(2473, 3420, 2));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 21);
+        // 4. balancing rope (7.5 XP)
+        assert!(world.object_action("runner", 2480, 3420));
+        assert_eq!(world.players["runner"].position, p3(2483, 3420, 2));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 29);
+        // 5. tree branch down -> plane 0 (5 XP)
+        assert!(world.object_action("runner", 2485, 3420));
+        assert_eq!(world.players["runner"].position, p3(2487, 3420, 0));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 34);
+        // 6. second obstacle net (7.5 XP)
+        assert!(world.object_action("runner", 2485, 3426));
+        assert_eq!(world.players["runner"].position, p3(2487, 3427, 0));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 42);
+        assert_eq!(
+            world.players["runner"].agility_laps, 0,
+            "lap not complete yet"
+        );
+        // 7. obstacle pipe (7.5 XP + 39 XP lap bonus)
+        assert!(world.object_action("runner", 2487, 3432));
+        assert_eq!(world.players["runner"].position, p3(2487, 3437, 0));
+        assert_eq!(
+            world.players["runner"].skills.xp[skill_id::AGILITY],
+            42 + 8 + 39
+        );
+        assert_eq!(world.players["runner"].agility_laps, 1);
+        assert_eq!(world.players["runner"].course_flags, 0);
+        // course messages are the upstream lines
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You walk carefully across the slippery log..."),
+            "got {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "...You make it safely to the other side."),
+            "got {texts:?}"
+        );
+        // lap count persists across logout/login
+        assert!(world.logout_player("runner").unwrap());
+        world.login_player("runner", "pw").unwrap();
+        assert_eq!(world.players["runner"].agility_laps, 1);
+    }
+
+    #[test]
+    fn agility_shortcut_level_gate_refuses_and_high_level_crosses() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "jumper");
+        {
+            let pl = world.players.get_mut("jumper").unwrap();
+            pl.position = p3(2598, 3477, 0);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        // log balance 2296 needs Agility 20
+        assert!(world.object_action("jumper", 2601, 3477));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| {
+                t == "You need an Agility level of at least 20 to negotiate this obstacle."
+            }),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["jumper"].position, p3(2598, 3477, 0));
+        assert_eq!(world.players["jumper"].skills.xp[skill_id::AGILITY], 0);
+        // train to level 20+, then cross west -> east and get 5 XP
+        world
+            .players
+            .get_mut("jumper")
+            .unwrap()
+            .skills
+            .add_xp(skill_id::AGILITY, 10_000.0, 1.0);
+        let before = world.players["jumper"].skills.xp[skill_id::AGILITY];
+        assert!(world.object_action("jumper", 2601, 3477));
+        assert_eq!(world.players["jumper"].position, p3(2603, 3477, 0));
+        assert_eq!(
+            world.players["jumper"].skills.xp[skill_id::AGILITY],
+            before + 5
+        );
+        // crossing back returns to the west end
+        assert!(world.object_action("jumper", 2601, 3477));
+        assert_eq!(world.players["jumper"].position, p3(2598, 3477, 0));
+    }
+
+    #[test]
+    fn agility_wall_fence_and_stile_shortcuts_cross() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "climber");
+        {
+            let pl = world.players.get_mut("climber").unwrap();
+            pl.position = p3(2936, 3355, 0);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        // Draynor crumbling wall 11844 needs 5; level 1 refused
+        assert!(world.object_action("climber", 2935, 3355));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| {
+                t == "You need an Agility level of at least 5 to negotiate this obstacle."
+            }),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["climber"].position, p3(2936, 3355, 0));
+        // level up to 15 to use the wall and the level-13 fence
+        world
+            .players
+            .get_mut("climber")
+            .unwrap()
+            .skills
+            .add_xp(skill_id::AGILITY, 10_000.0, 1.0);
+        assert!(world.object_action("climber", 2935, 3355));
+        assert_eq!(world.players["climber"].position, p3(2934, 3355, 0));
+        // Varrock fence 9300 from south to north
+        world.players.get_mut("climber").unwrap().position = p3(3240, 3331, 0);
+        assert!(world.object_action("climber", 3240, 3334));
+        assert_eq!(world.players["climber"].position, p3(3240, 3338, 0));
+        // a stile (id 993) added to the world: two tiles past the stile tile
+        world.objects.push(LiveObject {
+            obj_id: 993,
+            position: p3(3225, 3221, 0),
+            respawn_at: None,
+            restore_id: None,
+        });
+        world.players.get_mut("climber").unwrap().position = p3(3224, 3221, 0);
+        assert!(world.object_action("climber", 3225, 3221));
+        assert_eq!(world.players["climber"].position, p3(3226, 3221, 0));
     }
 }

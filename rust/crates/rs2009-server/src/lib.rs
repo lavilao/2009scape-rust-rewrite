@@ -14,6 +14,7 @@
 //! The tick engine runs at exactly **600 ms** with drift compensation
 //! (interval is measured from tick *start*, matching upstream's schedule).
 
+pub mod agility;
 pub mod bosses;
 pub mod combat;
 pub mod dyes;
