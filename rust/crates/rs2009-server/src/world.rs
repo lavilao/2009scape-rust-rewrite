@@ -8384,9 +8384,9 @@ mod tests {
         world.attach_session("lamper", tx);
         // stand in the upstream DarkZone border box 1728,5120..1791,5247
         {
-            let p = world.players.get_mut("lamper").unwrap();
-            p.position = p(1750, 5200);
-            p.inventory.clear();
+            let pl = world.players.get_mut("lamper").unwrap();
+            pl.position = p(1750, 5200);
+            pl.inventory.clear();
             p.add_item(ITEM_TINDERBOX, 1);
             p.add_item(36, 1); // unlit candle
         }
@@ -8410,8 +8410,8 @@ mod tests {
 
         // Firemaking gate: bullseye lantern needs level 49
         {
-            let p = world.players.get_mut("lamper").unwrap();
-            p.inventory.clear();
+            let pl = world.players.get_mut("lamper").unwrap();
+            pl.inventory.clear();
             p.add_item(ITEM_TINDERBOX, 1);
             p.add_item(4548, 1);
         }
@@ -8437,8 +8437,8 @@ mod tests {
 
         // lit candle in the dark: dropping or extinguishing it is refused
         {
-            let p = world.players.get_mut("lamper").unwrap();
-            p.inventory.clear();
+            let pl = world.players.get_mut("lamper").unwrap();
+            pl.inventory.clear();
             p.add_item(33, 1);
         }
         world.update_darkness("lamper");
@@ -8478,9 +8478,9 @@ mod tests {
         world.attach_session("walker", tx);
         // a tick while standing in the dark zone pushes the darkness overlay
         {
-            let p = world.players.get_mut("walker").unwrap();
-            p.position = p(3220, 9560); // region 12949
-            p.dark_overlay = 0;
+            let pl = world.players.get_mut("walker").unwrap();
+            pl.position = p(3220, 9560); // region 12949
+            pl.dark_overlay = 0;
         }
         world.step_tick();
         let (_, overlays) = light_frames(&mut rx);
@@ -8488,9 +8488,9 @@ mod tests {
 
         // dropping a lit mining helmet turns it into the unlit one
         {
-            let p = world.players.get_mut("walker").unwrap();
-            p.position = SPAWN;
-            p.inventory.clear();
+            let pl = world.players.get_mut("walker").unwrap();
+            pl.position = SPAWN;
+            pl.inventory.clear();
             p.add_item(5013, 1);
         }
         assert!(world.item_action("walker", 0, packets::item_action::DROP));
