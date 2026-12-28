@@ -506,6 +506,15 @@ async fn session_loop(
                 }
                 Err(err) => warn!(username, err, "bad npc talk payload"),
             },
+            packets::OPCODE_PICKPOCKET => match packets::decode_pickpocket(&payload) {
+                Ok(index) => {
+                    let mut w = world.write().await;
+                    if !w.pickpocket(username, index) {
+                        tracing::debug!(username, index, "pickpocket missed");
+                    }
+                }
+                Err(err) => warn!(username, err, "bad pickpocket payload"),
+            },
             packets::OPCODE_PICKUP => match packets::decode_pickup(&payload) {
                 Ok((x, y, item_id)) => {
                     let mut w = world.write().await;

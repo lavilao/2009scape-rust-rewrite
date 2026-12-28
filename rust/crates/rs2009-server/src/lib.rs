@@ -37,6 +37,7 @@ pub mod runecrafting;
 pub mod shops;
 pub mod skilling;
 pub mod skills;
+pub mod thieving;
 pub mod world;
 
 use rs2009_config::{ClientConfig, WorldProps};

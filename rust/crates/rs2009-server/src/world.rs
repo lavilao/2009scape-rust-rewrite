@@ -658,6 +658,8 @@ pub struct LiveObject {
     pub position: Position,
     /// None = ready, Some(tick) = depleted until that tick.
     pub respawn_at: Option<u64>,
+    /// Object id restored when a transformed object refills (#70 stalls/chests).
+    pub restore_id: Option<u16>,
 }
 
 impl LiveObject {
@@ -843,10 +845,12 @@ impl WorldState {
             objects: {
                 let mut objects: Vec<LiveObject> = lumbridge_skill_objects()
                     .into_iter()
+                    .chain(crate::thieving::seeded_objects())
                     .map(|(obj_id, position)| LiveObject {
                         obj_id,
                         position,
                         respawn_at: None,
+                        restore_id: None,
                     })
                     .collect();
                 // quest/skill objects: wheat patch, mill hopper, furnace,
@@ -872,6 +876,7 @@ impl WorldState {
                         obj_id,
                         position: Position { x, y, plane: 0 },
                         respawn_at: None,
+                        restore_id: None,
                     });
                 }
                 // runecrafting (#59): the six F2P altar ruins, their
@@ -885,6 +890,7 @@ impl WorldState {
                         obj_id,
                         position: Position { x, y, plane: 0 },
                         respawn_at: None,
+                        restore_id: None,
                     });
                 }
                 objects
@@ -1162,10 +1168,18 @@ impl WorldState {
         for obj in self.objects.iter_mut() {
             if obj.respawn_at.is_some_and(|at| tick >= at) {
                 obj.respawn_at = None;
+                if let Some(restore) = obj.restore_id.take() {
+                    obj.obj_id = restore;
+                }
             }
         }
         for obj in regrown {
-            self.broadcast(&packets::encode_object_update(&obj.view()));
+            let view = LiveObject {
+                obj_id: obj.restore_id.unwrap_or(obj.obj_id),
+                restore_id: None,
+                ..obj
+            };
+            self.broadcast(&packets::encode_object_update(&view.view()));
         }
     }
 
@@ -1317,6 +1331,267 @@ impl WorldState {
         }
     }
 
+    /// Pickpockets an NPC (#70, upstream `ThievingListeners`).
+    pub fn pickpocket(&mut self, username: &str, index: u16) -> bool {
+        let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
+            return false;
+        };
+        let (npc_id, npc_pos) = (npc.npc_id, npc.position);
+        let Some(def) = crate::thieving::pickpocket_for(npc_id) else {
+            return false;
+        };
+        let tick = self.tick_count;
+        let (pos, level) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            (player.position, player.skills.levels()[skill_id::THIEVING])
+        };
+        if pos.plane != npc_pos.plane || chebyshev(&pos, &npc_pos) > 2 {
+            self.message(username, "You need to get closer to do that.");
+            return true;
+        }
+        if tick
+            < self
+                .players
+                .get(username)
+                .map(|p| p.stunned_until)
+                .unwrap_or(0)
+        {
+            return true;
+        }
+        let (in_combat, has_space) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            (player.combat_target.is_some(), player.inventory.len() < 28)
+        };
+        if in_combat {
+            self.message(username, "You can't pickpocket while in combat.");
+            return true;
+        }
+        if level < def.level {
+            self.message(
+                username,
+                &format!("You need a Thieving level of {} to do that.", def.level),
+            );
+            return true;
+        }
+        if !has_space {
+            self.message(
+                username,
+                "You don't have enough inventory space to do that.",
+            );
+            return true;
+        }
+        self.play_sequence(username, 881); // PICKPOCKET_ANIM
+        let success = {
+            let chance = crate::thieving::success_chance(def.low, def.high, level);
+            rand::thread_rng().gen_bool(chance)
+        };
+        if !success {
+            // failed pickpocket: stun + damage, like upstream manualHit
+            let hit = {
+                let mut rng = rand::thread_rng();
+                rng.gen_range(def.stun_min..=def.stun_max.max(def.stun_min)) as i32
+            };
+            let mut died = false;
+            if let Some(player) = self.players.get_mut(username) {
+                player.current_hp -= hit;
+                player.stunned_until = tick + def.stun_ticks;
+                player.walk_target = None;
+                player.walk_path.clear();
+                player.skill_action = None;
+                player.combat_target = None;
+                if player.current_hp <= 0 {
+                    player.current_hp = player.max_hp();
+                    player.position = tutorial::respawn(player).unwrap_or(SPAWN);
+                    died = true;
+                }
+            }
+            if died {
+                self.message(username, "Oh dear, you are dead!");
+            }
+            return true;
+        }
+        let (item_id, amount) = {
+            let mut rng = rand::thread_rng();
+            crate::thieving::roll_loot(def.loot, &mut rng)
+        };
+        let added = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            player.add_item(item_id, amount)
+        };
+        if !added {
+            self.message(
+                username,
+                "You don't have enough inventory space to do that.",
+            );
+            return true;
+        }
+        self.add_player_xp(username, skill_id::THIEVING, def.xp);
+        self.send_item_panels(username);
+        true
+    }
+
+    /// Steals one item from a market stall (#70, upstream `StallThiefPulse`).
+    fn steal_from_stall(&mut self, username: &str, x: u16, y: u16, obj_id: u16) -> bool {
+        let Some(stall) = crate::thieving::stall_for(obj_id) else {
+            return false;
+        };
+        let tick = self.tick_count;
+        let Some(plane) = self.players.get(username).map(|p| p.position.plane) else {
+            return false;
+        };
+        let (level, in_combat, full) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            (
+                player.skills.levels()[skill_id::THIEVING],
+                player.combat_target.is_some(),
+                player.inventory.len() >= 28,
+            )
+        };
+        if in_combat {
+            self.message(
+                username,
+                "You cant steal from the market stall during combat!",
+            );
+            return true;
+        }
+        if level < stall.level {
+            self.message(
+                username,
+                &format!(
+                    "You need to be level {} to steal from the {}.",
+                    stall.level, stall.display
+                ),
+            );
+            return true;
+        }
+        if full {
+            self.message(username, "You don't have enough inventory space.");
+            return true;
+        }
+        // the stall starts empty and refills after its delay
+        let empty_id = crate::thieving::empty_stall_id(stall, obj_id);
+        if let Some(obj) = self
+            .objects
+            .iter_mut()
+            .find(|o| o.position.x == x && o.position.y == y && o.position.plane == plane)
+        {
+            obj.obj_id = empty_id;
+            obj.restore_id = Some(obj_id);
+            obj.respawn_at = Some(tick + stall.delay.max(1));
+            let view = obj.view();
+            self.broadcast(&packets::encode_object_update(&view));
+        }
+        self.play_sequence(username, 832); // StallThiefPulse ANIMATION
+        if stall.name != "CANDLES" {
+            self.message(
+                username,
+                &format!(
+                    "You attempt to steal some {} from the {}",
+                    stall.msg_item, stall.display
+                ),
+            );
+        }
+        let reward = {
+            let mut rng = rand::thread_rng();
+            let idx = rng.gen_range(0..stall.rewards.len());
+            stall.rewards[idx]
+        };
+        let added = self
+            .players
+            .get_mut(username)
+            .map(|p| p.add_item(reward, 1))
+            .unwrap_or(false);
+        if !added {
+            self.message(username, "You don't have enough inventory space.");
+            return true;
+        }
+        self.add_player_xp(username, skill_id::THIEVING, stall.xp);
+        self.send_item_panels(username);
+        if stall.name != "CANDLES" {
+            let name = item_name(reward).to_lowercase();
+            let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                "an"
+            } else {
+                "a"
+            };
+            self.message(
+                username,
+                &format!("You steal {} {} from the {}.", article, name, stall.display),
+            );
+        }
+        true
+    }
+
+    /// Searches a thievable chest for traps and takes its loot (#70,
+    /// upstream `ThievableChestPlugin`).
+    fn search_chest(&mut self, username: &str, x: u16, y: u16, obj_id: u16) -> bool {
+        let Some(chest) = crate::thieving::chest_for(obj_id) else {
+            return false;
+        };
+        let tick = self.tick_count;
+        let Some(plane) = self.players.get(username).map(|p| p.position.plane) else {
+            return false;
+        };
+        let (level, full) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            (
+                player.skills.levels()[skill_id::THIEVING],
+                player.inventory.len() >= 28,
+            )
+        };
+        if level < chest.level {
+            self.play_sequence(username, 536);
+            self.message(username, "You search the chest for traps.");
+            self.message(username, "You find nothing.");
+            return true;
+        }
+        if full {
+            self.message(username, "Not enough inventory space.");
+            return true;
+        }
+        self.play_sequence(username, 536);
+        self.message(username, "You find a trap on the chest...");
+        self.message(username, "You disable the trap.");
+        self.message(username, "You open the chest.");
+        let mut any = false;
+        if let Some(player) = self.players.get_mut(username) {
+            for (item_id, amount) in chest.rewards {
+                if player.add_item(*item_id, *amount) {
+                    any = true;
+                }
+            }
+        }
+        if !any {
+            self.message(username, "Not enough inventory space.");
+            return true;
+        }
+        self.message(username, "You find treasure inside!");
+        self.add_player_xp(username, skill_id::THIEVING, chest.xp);
+        self.send_item_panels(username);
+        if let Some(obj) = self
+            .objects
+            .iter_mut()
+            .find(|o| o.position.x == x && o.position.y == y && o.position.plane == plane)
+        {
+            obj.obj_id = crate::thieving::OPEN_CHEST_ID;
+            obj.restore_id = Some(obj_id);
+            obj.respawn_at = Some(tick + chest.respawn.max(1));
+            let view = obj.view();
+            self.broadcast(&packets::encode_object_update(&view));
+        }
+        true
+    }
+
     /// Starts a skilling action on the object at a tile (click).
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
         let Some(plane) = self.players.get(username).map(|p| p.position.plane) else {
@@ -1330,6 +1605,35 @@ impl WorldState {
                 o.position.x == x && o.position.y == y && o.position.plane == plane && o.ready()
             })
             .map(|o| (o.obj_id, o.position.plane));
+        // looted stalls and chests show their empty/open form (#70)
+        let depleted_restore = self
+            .objects
+            .iter()
+            .find(|o| {
+                o.position.x == x && o.position.y == y && o.position.plane == plane && !o.ready()
+            })
+            .and_then(|o| o.restore_id);
+        if let Some(full_id) = depleted_restore {
+            if crate::thieving::stall_for(full_id).is_some() {
+                self.message(username, "The stall is empty.");
+                return true;
+            }
+            if crate::thieving::chest_for(full_id).is_some() {
+                self.message(
+                    username,
+                    "It looks like this chest has already been looted.",
+                );
+                return true;
+            }
+        }
+        if let Some((obj_id, _)) = obj_here {
+            if crate::thieving::stall_for(obj_id).is_some() {
+                return self.steal_from_stall(username, x, y, obj_id);
+            }
+            if crate::thieving::chest_for(obj_id).is_some() {
+                return self.search_chest(username, x, y, obj_id);
+            }
+        }
         if let Some((obj_id, plane)) = obj_here {
             if self.tutorial_object(username, obj_id, Position { x, y, plane }) {
                 return true;
@@ -1632,6 +1936,12 @@ impl WorldState {
                 player.combat_cooldown -= 1;
             }
 
+            // a failed pickpocket stuns the player for a few ticks (#70)
+            if tick < player.stunned_until {
+                player.walk_target = None;
+                player.walk_path.clear();
+                continue;
+            }
             // movement: follow the precomputed A* path, 1-2 tiles per tick
             let mut steps = if player.running { 2 } else { 1 };
             while steps > 0 {
@@ -2133,6 +2443,9 @@ impl WorldState {
             let Some(player) = self.players.get_mut(username) else {
                 return false;
             };
+            if self.tick_count < player.stunned_until {
+                return false;
+            }
             if player.tutorial_step == Some(0)
                 || player.tutorial_step.is_some()
                     && !tutorial::on_island(Position {
@@ -3777,6 +4090,7 @@ impl WorldState {
             obj_id: OBJECT_FIRE,
             position: fire_at,
             respawn_at: None,
+            restore_id: None,
         });
         self.broadcast(&packets::encode_object_update(&packets::ObjectView {
             x: fire_at.x,
@@ -5523,6 +5837,7 @@ impl WorldState {
                             plane: loc.plane,
                         },
                         respawn_at: None,
+                        restore_id: None,
                     });
                 }
             }
@@ -8997,5 +9312,292 @@ mod tests {
             "got {texts:?}"
         );
         assert_eq!(world.players["priest"].count_item(3839), 0);
+    }
+
+    fn attach_thief(world: &mut WorldState, name: &str) -> mpsc::UnboundedReceiver<Vec<u8>> {
+        // pin the XP rate so the test can assert the exact upstream values
+        world.props.default_xp_rate = 1.0;
+        world.login_player(name, "pw").unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        assert!(world.attach_session(name, tx));
+        rx
+    }
+
+    fn spawn_man(world: &mut WorldState, index: u16, npc_id: u16, pos: Position) {
+        world.npcs.push(LiveNpc {
+            index,
+            npc_id,
+            spawn: pos,
+            position: pos,
+            wander_radius: 0,
+            hp: 10,
+            respawn_at: None,
+            wander_cooldown: 0,
+            target: None,
+        });
+    }
+
+    #[test]
+    fn pickpocket_man_gives_coins_and_8_thieving_xp() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "thief");
+        spawn_man(&mut world, 61_001, 1, p(3223, 3218));
+        {
+            let pl = world.players.get_mut("thief").unwrap();
+            pl.position = p(3222, 3218);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        // Man is 70.7% at level 1; try until one success lands
+        for _ in 0..80 {
+            world.players.get_mut("thief").unwrap().stunned_until = 0;
+            assert!(world.pickpocket("thief", 61_001));
+            if world.players["thief"].count_item(995) > 0 {
+                break;
+            }
+        }
+        let pl = world.players.get("thief").unwrap();
+        assert_eq!(pl.count_item(995), 3, "Man drops 3 coins");
+        assert_eq!(pl.skills.xp[skill_id::THIEVING], 8, "8 Thieving XP");
+    }
+
+    #[test]
+    fn pickpocket_level_gate_and_combat_block() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "lowbie");
+        // Farmer (id 7) needs Thieving 10
+        spawn_man(&mut world, 61_002, 7, p(3223, 3218));
+        {
+            let pl = world.players.get_mut("lowbie").unwrap();
+            pl.position = p(3222, 3218);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        assert!(world.pickpocket("lowbie", 61_002));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You need a Thieving level of 10 to do that."),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["lowbie"].count_item(995), 0);
+        assert_eq!(world.players["lowbie"].skills.xp[skill_id::THIEVING], 0);
+        // in combat: Man is refused outright
+        spawn_man(&mut world, 61_003, 1, p(3223, 3218));
+        world.players.get_mut("lowbie").unwrap().combat_target = Some(61_003);
+        assert!(world.pickpocket("lowbie", 61_003));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You can't pickpocket while in combat."),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["lowbie"].count_item(995), 0);
+    }
+
+    #[test]
+    fn failed_pickpocket_stuns_and_hurts_the_player() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "clumsy");
+        spawn_man(&mut world, 61_004, 1, p(3223, 3218));
+        {
+            let pl = world.players.get_mut("clumsy").unwrap();
+            pl.position = p(3222, 3218);
+            pl.inventory.clear();
+            pl.current_hp = 100;
+        }
+        let _ = light_frames(&mut rx);
+        let mut stunned = false;
+        for _ in 0..200 {
+            {
+                let pl = world.players.get_mut("clumsy").unwrap();
+                pl.stunned_until = 0;
+                pl.current_hp = 100;
+            }
+            assert!(world.pickpocket("clumsy", 61_004));
+            let pl = world.players.get("clumsy").unwrap();
+            if pl.stunned_until > world.tick_count {
+                assert_eq!(pl.stunned_until, world.tick_count + 5, "5-tick stun");
+                assert!(pl.current_hp < 100, "failed pickpocket deals damage");
+                stunned = true;
+                break;
+            }
+        }
+        assert!(stunned, "never failed a Man pickpocket in 200 tries");
+        // a stunned player cannot start a walk
+        assert!(!world.set_walk_target("clumsy", 3225, 3218, false));
+        let tick = world.tick_count;
+        // tick past the stun: walking works again
+        for _ in 0..6 {
+            world.step_tick();
+        }
+        assert!(world.tick_count > tick);
+        assert!(world.set_walk_target("clumsy", 3225, 3218, false));
+    }
+
+    #[test]
+    fn stall_can_be_robbed_and_restocks_after_its_delay() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "robber");
+        {
+            let pl = world.players.get_mut("robber").unwrap();
+            pl.position = p(3080, 3251);
+            pl.inventory.clear();
+            pl.skills.add_xp(skill_id::THIEVING, 5_000.0, 1.0);
+        }
+        let _ = light_frames(&mut rx);
+        let before_xp = world.players["robber"].skills.xp[skill_id::THIEVING];
+        // vegetable stall at (3081, 3251)
+        assert!(world.object_action("robber", 3081, 3251));
+        let pl = world.players.get("robber").unwrap();
+        assert_eq!(pl.inventory.len(), 1, "one stolen item");
+        let stolen = pl.inventory[0].id;
+        assert!(
+            [1957, 1965, 1942, 1982, 1550].contains(&stolen),
+            "unexpected vegetable stall loot {stolen}"
+        );
+        assert_eq!(pl.skills.xp[skill_id::THIEVING], before_xp + 10);
+        {
+            let obj = world
+                .objects
+                .iter()
+                .find(|o| o.position == p(3081, 3251))
+                .unwrap();
+            assert_eq!(obj.obj_id, 634, "stall shows its empty form");
+            assert!(!obj.ready(), "stall is depleted");
+        }
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("You steal ") && t.contains("vegetable stall")),
+            "got {texts:?}"
+        );
+        // clicking the empty stall gives the empty message
+        assert!(world.object_action("robber", 3081, 3251));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "The stall is empty."),
+            "got {texts:?}"
+        );
+        // 4 ticks later it refills
+        for _ in 0..4 {
+            world.step_tick();
+        }
+        let obj = world
+            .objects
+            .iter()
+            .find(|o| o.position == p(3081, 3251))
+            .unwrap();
+        assert_eq!(obj.obj_id, 4706, "stall restored");
+        assert!(obj.ready());
+    }
+
+    #[test]
+    fn stall_level_gate_refuses_low_level_thieves() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "newbie");
+        {
+            let pl = world.players.get_mut("newbie").unwrap();
+            pl.position = p(3080, 3251);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        assert!(world.object_action("newbie", 3081, 3251));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You need to be level 2 to steal from the vegetable stall."),
+            "got {texts:?}"
+        );
+        assert!(world.players["newbie"].inventory.is_empty());
+        assert_eq!(world.players["newbie"].skills.xp[skill_id::THIEVING], 0);
+        let obj = world
+            .objects
+            .iter()
+            .find(|o| o.position == p(3081, 3251))
+            .unwrap();
+        assert_eq!(obj.obj_id, 4706, "stall stays stocked");
+    }
+
+    #[test]
+    fn chest_search_takes_loot_and_respawns() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "searcher");
+        {
+            let pl = world.players.get_mut("searcher").unwrap();
+            pl.position = p(3101, 3249);
+            pl.inventory.clear();
+            pl.skills.add_xp(skill_id::THIEVING, 5_000.0, 1.0);
+        }
+        let _ = light_frames(&mut rx);
+        let before_xp = world.players["searcher"].skills.xp[skill_id::THIEVING];
+        // 10 coin chest at (3102, 3249)
+        assert!(world.object_action("searcher", 3102, 3249));
+        let pl = world.players.get("searcher").unwrap();
+        assert_eq!(pl.count_item(995), 10);
+        // 7.8 XP rounds to 8 in the integer XP store
+        assert_eq!(pl.skills.xp[skill_id::THIEVING], before_xp + 8);
+        {
+            let obj = world
+                .objects
+                .iter()
+                .find(|o| o.position == p(3102, 3249))
+                .unwrap();
+            assert_eq!(obj.obj_id, crate::thieving::OPEN_CHEST_ID);
+            assert!(!obj.ready());
+        }
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You find treasure inside!"),
+            "got {texts:?}"
+        );
+        // looted chest says so while it respawns
+        assert!(world.object_action("searcher", 3102, 3249));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "It looks like this chest has already been looted."),
+            "got {texts:?}"
+        );
+        for _ in 0..7 {
+            world.step_tick();
+        }
+        let obj = world
+            .objects
+            .iter()
+            .find(|o| o.position == p(3102, 3249))
+            .unwrap();
+        assert_eq!(obj.obj_id, 2566);
+        assert!(obj.ready());
+    }
+
+    #[test]
+    fn chest_level_gate_finds_nothing() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "novice");
+        {
+            let pl = world.players.get_mut("novice").unwrap();
+            pl.position = p(3101, 3251);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        // nature rune chest at (3102, 3251) needs Thieving 28
+        assert!(world.object_action("novice", 3102, 3251));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You search the chest for traps."),
+            "got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "You find nothing."),
+            "got {texts:?}"
+        );
+        assert!(world.players["novice"].inventory.is_empty());
+        assert_eq!(world.players["novice"].skills.xp[skill_id::THIEVING], 0);
     }
 }

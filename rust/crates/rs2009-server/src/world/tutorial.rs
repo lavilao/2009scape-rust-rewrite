@@ -203,6 +203,7 @@ impl WorldState {
                         obj_id: loc.obj_id,
                         position: tile,
                         respawn_at: None,
+                        restore_id: None,
                     });
                 }
             }
@@ -247,6 +248,7 @@ impl WorldState {
                 obj_id: crate::skilling::OBJECT_FISHING_SPOT,
                 position: npc.position,
                 respawn_at: None,
+                restore_id: None,
             });
         }
         self.tutorial_enabled = true;
