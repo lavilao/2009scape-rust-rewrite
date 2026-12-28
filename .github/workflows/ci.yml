@@ -65,3 +65,14 @@ jobs:
 
       - name: cargo build --release
         run: cargo build --release --workspace
+
+      - name: Upload Linux binaries for smoke testing
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-smoke
+          retention-days: 2
+          if-no-files-found: error
+          path: |
+            rust/target/release/rs2009-server
+            rust/target/release/rs2009-client
+            rust/target/release/rs2009-launcher

@@ -2089,11 +2089,14 @@ impl WorldState {
         }
         for name in dead_players {
             if let Some(player) = self.players.get(&name) {
-                self.broadcast(&packets::encode_player_pos(
-                    player.position.x,
-                    player.position.y,
-                    player.position.plane,
-                ));
+                self.send_to(
+                    &name,
+                    &packets::encode_player_pos(
+                        player.position.x,
+                        player.position.y,
+                        player.position.plane,
+                    ),
+                );
             }
         }
         // quest kill hooks: journal refresh + the voyage home
@@ -2103,7 +2106,7 @@ impl WorldState {
             self.send_item_panels(name);
         }
         for (name, pos) in &quest_teleports {
-            self.broadcast(&packets::encode_player_pos(pos.x, pos.y, pos.plane));
+            self.send_to(name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
             self.message(name, "The dragon is slain! You sail back to Port Sarim.");
         }
     }
@@ -4019,7 +4022,10 @@ impl WorldState {
                         player.combat_target = None;
                         player.position = pos;
                     }
-                    self.broadcast(&packets::encode_player_pos(pos.x, pos.y, pos.plane));
+                    self.send_to(
+                        username,
+                        &packets::encode_player_pos(pos.x, pos.y, pos.plane),
+                    );
                     self.message(username, "You set sail and land on the shores of Crandor.");
                 }
                 self.message(username, "Your quest journal has been updated.");
@@ -4940,9 +4946,13 @@ impl WorldState {
             player.combat_target = None;
             player.skill_action = None;
             player.skilling_cooldown = 0;
+            player.walk_path.clear();
             player.position = pos;
         }
-        self.broadcast(&packets::encode_player_pos(pos.x, pos.y, pos.plane));
+        self.send_to(
+            username,
+            &packets::encode_player_pos(pos.x, pos.y, pos.plane),
+        );
         self.message(username, flavor);
     }
 
@@ -5102,11 +5112,13 @@ impl WorldState {
                     self.message(username, &format!("{alive} NPCs alive nearby."));
                 }
                 ("home", _) => {
-                    if let Some(player) = self.players.get_mut(username) {
-                        player.walk_target = None;
-                        player.position = SPAWN;
-                    }
-                    self.broadcast(&packets::encode_player_pos(SPAWN.x, SPAWN.y, SPAWN.plane));
+                    self.teleport_player_plane(
+                        username,
+                        SPAWN.x,
+                        SPAWN.y,
+                        SPAWN.plane,
+                        "You return home.",
+                    );
                 }
                 ("bank", _) => {
                     self.send_bank_panel(username);
