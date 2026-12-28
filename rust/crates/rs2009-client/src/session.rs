@@ -1,6 +1,6 @@
 //! The play session: a background thread running a tokio runtime that owns
 //! the TCP connection, bridged to the UI thread via two std mpsc channels
-//! (commands in, events out). Both ends are the Rust-native protocol.
+//! (commands in, events out). Native by default, RT4 when explicitly selected.
 
 use crate::game::{Command, SessionEvent};
 use rs2009_protocol::buffer::PacketReader;
@@ -25,6 +25,12 @@ pub enum SessionError {
     Disconnected(String),
 }
 
+#[derive(Default, Clone, Debug)]
+pub struct Rt4Config {
+    pub public_key: Option<std::path::PathBuf>,
+    pub cache_dir: Option<std::path::PathBuf>,
+}
+
 /// Handle to a running session; the UI thread polls `events` and sends
 /// `Command`s through `send`.
 pub struct SessionHandle {
@@ -37,6 +43,15 @@ impl SessionHandle {
     /// Connects and logs in on a background thread. Events arrive on the
     /// returned receiver (Connected / LoginOk / LoginFailed ...).
     pub fn spawn(host: String, port: u16, username: String, password: String) -> Self {
+        Self::connect(host, port, username, password, None)
+    }
+    pub fn connect(
+        host: String,
+        port: u16,
+        username: String,
+        password: String,
+        rt4: Option<Rt4Config>,
+    ) -> Self {
         let (event_tx, event_rx) = std_mpsc::channel();
         let (cmd_tx, cmd_rx) = std_mpsc::channel();
         let join = std::thread::Builder::new()
@@ -52,14 +67,23 @@ impl SessionHandle {
                         return;
                     }
                 };
-                if let Err(err) = runtime.block_on(run_session(
-                    &host,
-                    port,
-                    &username,
-                    &password,
-                    event_tx.clone(),
-                    cmd_rx,
-                )) {
+                if let Err(err) = runtime.block_on(async {
+                    if let Some(config) = rt4 {
+                        crate::rt4::run(
+                            &host,
+                            port,
+                            &username,
+                            &password,
+                            event_tx.clone(),
+                            cmd_rx,
+                            config,
+                        )
+                        .await
+                    } else {
+                        run_session(&host, port, &username, &password, event_tx.clone(), cmd_rx)
+                            .await
+                    }
+                }) {
                     let _ = event_tx.send(SessionEvent::Disconnected(err.to_string()));
                 }
             })
