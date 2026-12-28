@@ -17,6 +17,7 @@
 pub mod agility;
 pub mod bosses;
 pub mod combat;
+pub mod conditions;
 pub mod dyes;
 pub mod fletching;
 pub mod ge;

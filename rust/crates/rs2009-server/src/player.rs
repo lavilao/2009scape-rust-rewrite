@@ -98,6 +98,20 @@ pub struct Player {
     pub course_flags: u8,
     /// Fractional run energy carried between drains/restores (#66).
     pub run_energy_frac: f32,
+    /// Poison severity (#75): 0 = not poisoned.
+    pub poison_severity: u16,
+    /// Ticks until the next poison hit (#75).
+    pub poison_ticks: u16,
+    /// Remaining disease hits (#75): 0 = healthy.
+    pub disease_hits: u8,
+    /// Ticks until the next disease hit (#75).
+    pub disease_ticks: u16,
+    /// Remaining poison immunity ticks (#75).
+    pub poison_immunity_ticks: u32,
+    /// Remaining movement lock from bind/snare/entangle (#75).
+    pub freeze_ticks: u16,
+    /// Remaining teleblock ticks (#75).
+    pub teleblock_ticks: u16,
 }
 
 impl Player {
@@ -165,6 +179,13 @@ impl Player {
             agility_laps: save.agility_laps,
             course_flags: 0,
             run_energy_frac: 0.0,
+            poison_severity: save.poison_severity,
+            poison_ticks: save.poison_ticks,
+            disease_hits: save.disease_hits,
+            disease_ticks: save.disease_ticks,
+            poison_immunity_ticks: save.poison_immunity_ticks,
+            freeze_ticks: save.freeze_ticks,
+            teleblock_ticks: save.teleblock_ticks,
         };
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
@@ -196,6 +217,13 @@ impl Player {
             god_book: self.god_book,
             god_pages: self.god_pages,
             agility_laps: self.agility_laps,
+            poison_severity: self.poison_severity,
+            poison_ticks: self.poison_ticks,
+            disease_hits: self.disease_hits,
+            disease_ticks: self.disease_ticks,
+            poison_immunity_ticks: self.poison_immunity_ticks,
+            freeze_ticks: self.freeze_ticks,
+            teleblock_ticks: self.teleblock_ticks,
         }
     }
 
