@@ -29,8 +29,9 @@ use rustysynth::Synthesizer;
 use rustysynth::SynthesizerSettings;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// The cache index of music tracks.
 pub const INDEX_MUSIC: u8 = 6;
@@ -47,7 +48,7 @@ fn title_track(cache: &DiskCache) -> u16 {
 
 /// Commands for the audio thread (the pump owns the cache and decodes).
 enum Command {
-    /// Play the area track (looping; cached by id).
+    /// Play the area track (looping).
     SetArea(u16),
     /// Play a jingle (index 11) once, then resume the area track.
     Jingle(u16),
@@ -55,14 +56,102 @@ enum Command {
     Jukebox(u16),
     /// Stop playback (silence).
     Stop,
-    /// Master gain, 0..=100.
-    Volume(u32),
 }
 
-/// The shared render state the cpal callback pulls from.
+const RENDER_FRAMES: usize = 1024;
+const QUEUED_FRAMES: usize = 8192;
+
+/// A bounded stereo queue with one producer and one consumer. Sample bits
+/// are published with the write cursor, so the device callback never waits
+/// for synthesis, cache reads, allocations, or a mutex.
+struct PcmQueue {
+    frames: Box<[[AtomicU32; 2]]>,
+    read: AtomicUsize,
+    write: AtomicUsize,
+    discard_before: AtomicUsize,
+}
+
+impl PcmQueue {
+    fn new(capacity: usize) -> Self {
+        assert!(capacity > 0 && capacity.is_power_of_two());
+        Self {
+            frames: (0..capacity)
+                .map(|_| [AtomicU32::new(0), AtomicU32::new(0)])
+                .collect::<Vec<_>>()
+                .into_boxed_slice(),
+            read: AtomicUsize::new(0),
+            write: AtomicUsize::new(0),
+            discard_before: AtomicUsize::new(0),
+        }
+    }
+
+    /// Called only by the producer.
+    fn writable(&self) -> usize {
+        self.frames.len()
+            - self
+                .write
+                .load(Ordering::Relaxed)
+                .wrapping_sub(self.read.load(Ordering::Acquire))
+    }
+
+    /// Called only by the producer. Unconsumed samples are never overwritten.
+    fn push(&self, left: &[f32], right: &[f32]) -> usize {
+        let count = left.len().min(right.len()).min(self.writable());
+        let write = self.write.load(Ordering::Relaxed);
+        for index in 0..count {
+            let frame = &self.frames[write.wrapping_add(index) & (self.frames.len() - 1)];
+            frame[0].store(left[index].to_bits(), Ordering::Relaxed);
+            frame[1].store(right[index].to_bits(), Ordering::Relaxed);
+        }
+        self.write.store(write.wrapping_add(count), Ordering::Release);
+        count
+    }
+
+    /// Called only by the producer. The consumer owns its read cursor,
+    /// including when playback changes.
+    fn clear(&self) {
+        self.discard_before
+            .store(self.write.load(Ordering::Relaxed), Ordering::Release);
+    }
+
+    /// Called only by the audio callback. Any missing frames become silence.
+    fn output<T: cpal::SizedSample + cpal::FromSample<f32>>(
+        &self,
+        data: &mut [T],
+        channels: usize,
+        gain: f32,
+    ) {
+        data.fill(T::from_sample(0.0));
+        if channels == 0 {
+            return;
+        }
+        let mut read = self.read.load(Ordering::Relaxed);
+        let write = self.write.load(Ordering::Acquire);
+        let discard = self.discard_before.load(Ordering::Acquire);
+        if discard.wrapping_sub(read) <= write.wrapping_sub(read) {
+            read = discard;
+        }
+        let count = (data.len() / channels).min(write.wrapping_sub(read));
+        for (index, output) in data.chunks_exact_mut(channels).take(count).enumerate() {
+            let frame = &self.frames[read.wrapping_add(index) & (self.frames.len() - 1)];
+            let left = f32::from_bits(frame[0].load(Ordering::Relaxed)) * gain;
+            let right = f32::from_bits(frame[1].load(Ordering::Relaxed)) * gain;
+            if channels == 1 {
+                output[0] = T::from_sample(((left + right) * 0.5).clamp(-1.0, 1.0));
+            } else {
+                output[0] = T::from_sample(left.clamp(-1.0, 1.0));
+                output[1] = T::from_sample(right.clamp(-1.0, 1.0));
+            }
+        }
+        self.read.store(read.wrapping_add(count), Ordering::Release);
+    }
+}
+
+/// Only PCM and inexpensive controls are shared with the device callback.
 struct Shared {
-    sequencer: Mutex<Option<MidiFileSequencer>>,
+    pcm: PcmQueue,
     gain: AtomicU32,
+    stream_errors: AtomicUsize,
 }
 
 /// Reads and decodes one packed track from the cache.
@@ -70,25 +159,6 @@ fn load_track(cache: &DiskCache, index: u8, file: u16) -> Option<Arc<MidiFile>> 
     let data = cache.read_data(index, file).ok()?;
     let packed = decode_track(&data).ok()?;
     midi_bytes_to_midi_file(&packed.bytes).map(Arc::new)
-}
-
-impl Shared {
-    fn render(&self, left: &mut [f32], right: &mut [f32]) {
-        let mut seq = self.sequencer.lock().unwrap();
-        let Some(seq) = seq.as_mut() else {
-            left.fill(0.0);
-            right.fill(0.0);
-            return;
-        };
-        seq.render(left, right);
-        let gain = self.gain.load(Ordering::Relaxed) as f32 / 100.0;
-        if gain < 0.999 {
-            for (l, r) in left.iter_mut().zip(right.iter_mut()) {
-                *l *= gain;
-                *r *= gain;
-            }
-        }
-    }
 }
 
 /// Music track ids (cache index 6) used as defaults — the 2009-era ids.
@@ -100,6 +170,7 @@ pub mod track {
 /// The client's music player. No-ops when audio is unavailable.
 pub struct MusicEngine {
     sender: Option<mpsc::Sender<Command>>,
+    shared: Option<Arc<Shared>>,
     /// The loaded soundfont path, when found.
     pub soundfont: Option<PathBuf>,
     /// The current area track (for jingle→resume and the HUD label).
@@ -133,7 +204,6 @@ impl MusicEngine {
         };
         let font = Arc::new(font);
         let title = title_track(&cache);
-        let cache = Some(cache);
         let (sender, receiver) = mpsc::channel::<Command>();
         let Some(device) = cpal::default_host().default_output_device() else {
             tracing::warn!("music: no audio output device");
@@ -148,8 +218,9 @@ impl MusicEngine {
         };
         let settings = SynthesizerSettings::new(config.sample_rate() as i32);
         let shared = Arc::new(Shared {
-            sequencer: Mutex::new(None),
+            pcm: PcmQueue::new(QUEUED_FRAMES),
             gain: AtomicU32::new(if mute { 0 } else { 70 }),
+            stream_errors: AtomicUsize::new(0),
         });
         use cpal::SampleFormat::*;
         let stream = match config.sample_format() {
@@ -161,104 +232,32 @@ impl MusicEngine {
             U32 => output_stream::<u32>(&device, config.config(), &shared),
             other => Err(format!("unsupported sample format {other:?}")),
         };
-        let stream = match stream.and_then(|stream| {
-            stream.play().map_err(|err| err.to_string())?;
-            Ok(stream)
-        }) {
+        let stream = match stream {
             Ok(stream) => stream,
             Err(err) => {
                 tracing::warn!(%err, "music: could not start audio");
                 return Self::disabled();
             }
         };
-        tracing::info!(soundfont = %sf2.display(), "music: audio output active");
-
-        // command pump: decodes tracks, drives the sequencer; after a
-        // jingle ends, the area music resumes automatically
+        // The worker owns every synthesizer operation and renders ahead of
+        // the device. Commands remain responsive while a jingle is playing.
         let cmd_shared = Arc::clone(&shared);
-        std::thread::Builder::new()
+        let worker = std::thread::Builder::new()
             .name("rs2009-music".into())
-            .spawn(move || {
-                let shared = cmd_shared;
-                let area = Mutex::new(0u16);
-                let start = |shared: &Shared,
-                             font: &Arc<SoundFont>,
-                             settings: &SynthesizerSettings,
-                             midi: &Arc<MidiFile>,
-                             play_loop: bool| {
-                    let Ok(synth) = Synthesizer::new(font, settings) else {
-                        return;
-                    };
-                    let seq = MidiFileSequencer::new(synth);
-                    let mut guard = shared.sequencer.lock().unwrap();
-                    *guard = Some(seq);
-                    if let Some(seq) = guard.as_mut() {
-                        seq.play(midi, play_loop);
-                    }
-                };
-                while let Ok(cmd) = receiver.recv() {
-                    match cmd {
-                        Command::SetArea(track) => {
-                            *area.lock().unwrap() = track;
-                            if let Some(midi) = cache
-                                .as_ref()
-                                .and_then(|c| load_track(c, INDEX_MUSIC, track))
-                            {
-                                start(&shared, &font, &settings, &midi, true);
-                            }
-                        }
-                        Command::Jukebox(track) => {
-                            if let Some(midi) = cache
-                                .as_ref()
-                                .and_then(|c| load_track(c, INDEX_MUSIC, track))
-                            {
-                                start(&shared, &font, &settings, &midi, true);
-                            }
-                        }
-                        Command::Jingle(j) => {
-                            if let Some(midi) =
-                                cache.as_ref().and_then(|c| load_track(c, INDEX_JINGLES, j))
-                            {
-                                start(&shared, &font, &settings, &midi, false);
-                                // let the jingle finish; new commands queue in
-                                // the channel meanwhile (like the Java client)
-                                loop {
-                                    std::thread::sleep(std::time::Duration::from_millis(150));
-                                    let ended = shared
-                                        .sequencer
-                                        .lock()
-                                        .unwrap()
-                                        .as_ref()
-                                        .map(|s| s.end_of_sequence())
-                                        .unwrap_or(true);
-                                    if ended {
-                                        break;
-                                    }
-                                }
-                                let track = *area.lock().unwrap();
-                                if track > 0 {
-                                    if let Some(midi) = cache
-                                        .as_ref()
-                                        .and_then(|c| load_track(c, INDEX_MUSIC, track))
-                                    {
-                                        start(&shared, &font, &settings, &midi, true);
-                                    }
-                                }
-                            }
-                        }
-                        Command::Stop => {
-                            *shared.sequencer.lock().unwrap() = None;
-                        }
-                        Command::Volume(v) => {
-                            shared.gain.store(v.min(100), Ordering::Relaxed);
-                        }
-                    }
-                }
-            })
-            .ok();
+            .spawn(move || run_music(receiver, cache, font, settings, cmd_shared));
+        if let Err(err) = worker {
+            tracing::warn!(%err, "music: could not start synthesis worker");
+            return Self::disabled();
+        }
+        if let Err(err) = stream.play() {
+            tracing::warn!(%err, "music: could not start audio");
+            return Self::disabled();
+        }
+        tracing::info!(soundfont = %sf2.display(), "music: audio output active");
 
         Self {
             sender: Some(sender),
+            shared: Some(shared),
             soundfont,
             area: Mutex::new(0),
             manual: Mutex::new(false),
@@ -270,6 +269,7 @@ impl MusicEngine {
     fn disabled() -> Self {
         Self {
             sender: None,
+            shared: None,
             soundfont: None,
             area: Mutex::new(0),
             manual: Mutex::new(false),
@@ -343,8 +343,106 @@ impl MusicEngine {
     }
 
     pub fn set_volume(&self, volume: u32) {
-        if let Some(sender) = &self.sender {
-            let _ = sender.send(Command::Volume(volume));
+        if let Some(shared) = &self.shared {
+            shared.gain.store(volume.min(100), Ordering::Relaxed);
+        }
+    }
+}
+
+fn start_sequence(
+    cache: &DiskCache,
+    font: &Arc<SoundFont>,
+    settings: &SynthesizerSettings,
+    index: u8,
+    track: u16,
+    play_loop: bool,
+) -> Option<MidiFileSequencer> {
+    let midi = load_track(cache, index, track)?;
+    let synth = Synthesizer::new(font, settings).ok()?;
+    let mut sequencer = MidiFileSequencer::new(synth);
+    sequencer.play(&midi, play_loop);
+    Some(sequencer)
+}
+
+fn run_music(
+    receiver: mpsc::Receiver<Command>,
+    cache: DiskCache,
+    font: Arc<SoundFont>,
+    settings: SynthesizerSettings,
+    shared: Arc<Shared>,
+) {
+    let mut sequencer: Option<MidiFileSequencer> = None;
+    let mut area = None;
+    let mut playing_jingle = false;
+    let mut left = [0.0; RENDER_FRAMES];
+    let mut right = [0.0; RENDER_FRAMES];
+    let mut last_error_report = Instant::now();
+    loop {
+        let timeout = if sequencer.is_none() {
+            Duration::from_millis(20)
+        } else if shared.pcm.writable() >= RENDER_FRAMES {
+            Duration::ZERO
+        } else {
+            Duration::from_millis(2)
+        };
+        match receiver.recv_timeout(timeout) {
+            Ok(Command::SetArea(track)) => {
+                let changed = area != Some(track);
+                area = Some(track);
+                if !playing_jingle && (changed || sequencer.is_none()) {
+                    if let Some(next) =
+                        start_sequence(&cache, &font, &settings, INDEX_MUSIC, track, true)
+                    {
+                        shared.pcm.clear();
+                        sequencer = Some(next);
+                    }
+                }
+            }
+            Ok(Command::Jukebox(track)) => {
+                if let Some(next) =
+                    start_sequence(&cache, &font, &settings, INDEX_MUSIC, track, true)
+                {
+                    area = Some(track);
+                    playing_jingle = false;
+                    shared.pcm.clear();
+                    sequencer = Some(next);
+                }
+            }
+            Ok(Command::Jingle(track)) => {
+                if let Some(next) =
+                    start_sequence(&cache, &font, &settings, INDEX_JINGLES, track, false)
+                {
+                    playing_jingle = true;
+                    shared.pcm.clear();
+                    sequencer = Some(next);
+                }
+            }
+            Ok(Command::Stop) => {
+                sequencer = None;
+                playing_jingle = false;
+                shared.pcm.clear();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => return,
+        }
+        if shared.pcm.writable() >= RENDER_FRAMES {
+            if let Some(seq) = sequencer.as_mut() {
+                seq.render(&mut left, &mut right);
+                shared.pcm.push(&left, &right);
+                if playing_jingle && seq.end_of_sequence() {
+                    playing_jingle = false;
+                    sequencer = area.and_then(|track| {
+                        start_sequence(&cache, &font, &settings, INDEX_MUSIC, track, true)
+                    });
+                }
+            }
+        }
+        if last_error_report.elapsed() >= Duration::from_secs(5) {
+            let count = shared.stream_errors.swap(0, Ordering::Relaxed);
+            if count > 1 {
+                tracing::warn!(count, "music: audio output errors in the last five seconds");
+            }
+            last_error_report = Instant::now();
         }
     }
 }
@@ -358,39 +456,23 @@ where
     T: cpal::SizedSample + cpal::FromSample<f32>,
 {
     let shared = Arc::clone(shared);
+    let errors = Arc::clone(&shared);
     let channels = usize::from(config.channels);
-    let (mut left, mut right) = (Vec::new(), Vec::new());
     device
         .build_output_stream(
             config,
             move |data: &mut [T], _| {
-                let frames = data.len() / channels;
-                left.resize(frames, 0.0);
-                right.resize(frames, 0.0);
-                shared.render(&mut left, &mut right);
-                interleave(data, channels, &left, &right);
+                let gain = shared.gain.load(Ordering::Relaxed) as f32 / 100.0;
+                shared.pcm.output(data, channels, gain);
             },
-            |err| tracing::warn!(%err, "audio stream error"),
+            move |err| {
+                if errors.stream_errors.fetch_add(1, Ordering::Relaxed) == 0 {
+                    tracing::warn!(%err, "music: audio stream error (repeats limited to five seconds)");
+                }
+            },
             None,
         )
         .map_err(|err| err.to_string())
-}
-
-fn interleave<T: cpal::SizedSample + cpal::FromSample<f32>>(
-    data: &mut [T],
-    channels: usize,
-    left: &[f32],
-    right: &[f32],
-) {
-    data.fill(T::from_sample(0.0));
-    for ((frame, &l), &r) in data.chunks_exact_mut(channels).zip(left).zip(right) {
-        if channels == 1 {
-            frame[0] = T::from_sample(((l + r) * 0.5).clamp(-1.0, 1.0));
-        } else {
-            frame[0] = T::from_sample(l.clamp(-1.0, 1.0));
-            frame[1] = T::from_sample(r.clamp(-1.0, 1.0));
-        }
-    }
 }
 
 /// Parses decoded packed-track bytes into a `rustysynth` MIDI file.
@@ -470,15 +552,134 @@ pub fn render_pcm(
 mod tests {
     #[test]
     fn interleaving_fills_every_stereo_frame() {
+        let queue = super::PcmQueue::new(4);
+        assert_eq!(queue.push(&[0.1, 0.3, 0.5], &[0.2, 0.4, 0.6]), 3);
         let mut stereo = [99.0f32; 6];
-        super::interleave(&mut stereo, 2, &[0.1, 0.3, 0.5], &[0.2, 0.4, 0.6]);
+        queue.output(&mut stereo, 2, 1.0);
         assert_eq!(stereo, [0.1, 0.2, 0.3, 0.4, 0.5, 0.6]);
+        assert_eq!(queue.push(&[0.25, -0.25], &[0.25, -0.25]), 2);
         let mut mono = [0i16; 2];
-        super::interleave(&mut mono, 1, &[0.25, -0.25], &[0.25, -0.25]);
+        queue.output(&mut mono, 1, 1.0);
         assert!(mono[0] > 0 && mono[1] < 0);
     }
 
     use super::*;
+
+    #[test]
+    fn pcm_queue_preserves_unconsumed_frames_when_full_and_wraps() {
+        let queue = PcmQueue::new(2);
+        assert_eq!(queue.push(&[0.1, 0.2, 0.3], &[0.4, 0.5, 0.6]), 2);
+        assert_eq!(queue.push(&[0.9], &[0.9]), 0);
+        let mut first = [0.0f32; 2];
+        queue.output(&mut first, 2, 1.0);
+        assert_eq!(first, [0.1, 0.4]);
+        assert_eq!(queue.push(&[0.3], &[0.6]), 1);
+        let mut rest = [0.0f32; 4];
+        queue.output(&mut rest, 2, 1.0);
+        assert_eq!(rest, [0.2, 0.5, 0.3, 0.6]);
+        assert_eq!(queue.writable(), 2);
+    }
+
+    #[test]
+    fn pcm_queue_silences_underflow_and_unused_channels() {
+        let queue = PcmQueue::new(2);
+        queue.push(&[2.0], &[-2.0]);
+        let mut data = [99.0f32; 13];
+        queue.output(&mut data, 4, 1.0);
+        assert_eq!(&data[..4], &[1.0, -1.0, 0.0, 0.0]);
+        assert!(data[4..].iter().all(|sample| *sample == 0.0));
+        let mut empty = [99.0f32; 4];
+        queue.output(&mut empty, 2, 1.0);
+        assert_eq!(empty, [0.0; 4]);
+    }
+
+    #[test]
+    fn pcm_queue_discards_stopped_track_without_dropping_new_track() {
+        let queue = PcmQueue::new(4);
+        queue.push(&[0.1, 0.2], &[0.1, 0.2]);
+        queue.clear();
+        queue.push(&[0.3], &[0.4]);
+        let mut data = [99.0f32; 6];
+        queue.output(&mut data, 2, 1.0);
+        assert_eq!(data, [0.3, 0.4, 0.0, 0.0, 0.0, 0.0]);
+        queue.push(&[0.5], &[0.6]);
+        queue.output(&mut data[..2], 2, 1.0);
+        assert_eq!(&data[..2], &[0.5, 0.6]);
+    }
+
+    #[test]
+    fn pcm_queue_handles_cursor_overflow() {
+        let queue = PcmQueue::new(4);
+        queue.read.store(usize::MAX - 1, Ordering::Relaxed);
+        queue.write.store(usize::MAX - 1, Ordering::Relaxed);
+        queue.discard_before.store(usize::MAX - 1, Ordering::Relaxed);
+        assert_eq!(queue.push(&[0.1, 0.2, 0.3], &[0.4, 0.5, 0.6]), 3);
+        let mut data = [0.0f32; 6];
+        queue.output(&mut data, 2, 1.0);
+        assert_eq!(data, [0.1, 0.4, 0.2, 0.5, 0.3, 0.6]);
+        assert_eq!(queue.writable(), 4);
+    }
+
+    #[test]
+    fn pcm_queue_publishes_complete_frames_between_threads() {
+        let queue = Arc::new(PcmQueue::new(8));
+        let producer_queue = Arc::clone(&queue);
+        let producer = std::thread::spawn(move || {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            for index in 1..=4096 {
+                let sample = index as f32 / 4096.0;
+                while producer_queue.push(&[sample], &[-sample]) == 0 {
+                    assert!(Instant::now() < deadline, "PCM consumer stopped making progress");
+                    std::thread::yield_now();
+                }
+            }
+        });
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut next = 1;
+        while next <= 4096 {
+            assert!(Instant::now() < deadline, "PCM producer stopped making progress");
+            let mut data = [0.0f32; 14];
+            queue.output(&mut data, 2, 1.0);
+            for frame in data.chunks_exact(2) {
+                if frame[0] != 0.0 {
+                    let sample = next as f32 / 4096.0;
+                    assert_eq!(frame, &[sample, -sample]);
+                    next += 1;
+                } else {
+                    assert_eq!(frame[1], 0.0);
+                }
+            }
+            std::thread::yield_now();
+        }
+        producer.join().unwrap();
+    }
+
+    #[test]
+    fn volume_changes_apply_to_already_buffered_audio() {
+        let shared = Arc::new(Shared {
+            pcm: PcmQueue::new(4),
+            gain: AtomicU32::new(70),
+            stream_errors: AtomicUsize::new(0),
+        });
+        let mut engine = MusicEngine::disabled();
+        engine.shared = Some(Arc::clone(&shared));
+        shared.pcm.push(&[0.5, 0.5], &[0.5, 0.5]);
+        engine.set_volume(0);
+        let mut data = [99.0f32; 2];
+        shared.pcm.output(
+            &mut data,
+            2,
+            shared.gain.load(Ordering::Relaxed) as f32 / 100.0,
+        );
+        assert_eq!(data, [0.0; 2]);
+        engine.set_volume(200);
+        shared.pcm.output(
+            &mut data,
+            2,
+            shared.gain.load(Ordering::Relaxed) as f32 / 100.0,
+        );
+        assert_eq!(data, [0.5; 2]);
+    }
 
     #[test]
     fn disabled_engine_is_a_noop() {

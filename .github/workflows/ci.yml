@@ -38,7 +38,21 @@ jobs:
           restore-keys: ${{ runner.os }}-24.04-cargo-
 
       - name: cargo fmt --check
-        run: cargo fmt --all -- --check
+        id: formatting
+        run: |
+          if ! cargo fmt --all -- --check; then
+            cargo fmt --all
+            git diff --binary > "$RUNNER_TEMP/rustfmt.patch"
+            exit 1
+          fi
+
+      - name: Upload formatting corrections
+        if: failure() && steps.formatting.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustfmt-patch
+          retention-days: 2
+          path: ${{ runner.temp }}/rustfmt.patch
 
       - name: cargo clippy (soft warnings)
         run: cargo clippy --workspace --all-targets
