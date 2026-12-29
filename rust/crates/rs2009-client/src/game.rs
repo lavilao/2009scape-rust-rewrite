@@ -682,6 +682,13 @@ fn movement_anims(npc_id: u16) -> (Option<u16>, Option<u16>, Option<u16>, Option
     }
 }
 
+fn is_door(id: u16) -> bool {
+    const DOOR_OBJ_IDS: &[u16] = &[
+        12348, 12349, 12350, 36844, 36845, 36846, 36847, 36848, 36912, 36913, 36914, 36915, 36916,
+    ];
+    DOOR_OBJ_IDS.contains(&id) || (3014..=3026).contains(&id)
+}
+
 /// Depleted (stump/empty) object swaps: render these instead while an
 /// interactive object regenerates (verified ids from the cache).
 pub fn depleted_object_id(obj_id: u16) -> Option<u16> {
@@ -1504,6 +1511,7 @@ impl GameState {
                 self.quests = quests;
             }
             SessionEvent::ObjectList(objects) => {
+                self.objects_anchor = None;
                 self.objects = objects;
             }
             SessionEvent::ObjectUpdate(obj) => {
@@ -1744,7 +1752,7 @@ impl GameState {
             .objects
             .iter()
             .copied()
-            .filter(|o| o.plane == plane && o.depleted == 0)
+            .filter(|o| o.plane == plane && (o.depleted == 0 || is_door(o.obj_id)))
             .collect();
         let radius = if self.mode3d {
             Self::HIT_RADIUS_3D
@@ -3136,15 +3144,11 @@ impl GameState {
 
         // interactive objects: real models (stumps when depleted, doors
         // rotated open — the server's depleted flag doubles as "open")
-        const DOOR_OBJ_IDS: &[u16] = &[
-            12348, 12349, 12350, 36844, 36845, 36846, 36847, 36848, 36912, 36913, 36914, 36915,
-            36916,
-        ];
         for obj in &self.objects {
             if obj.plane != plane || !nearby(obj.x, obj.y) {
                 continue;
             }
-            let is_door = DOOR_OBJ_IDS.contains(&obj.obj_id) || (3014..=3026).contains(&obj.obj_id);
+            let is_door = is_door(obj.obj_id);
             let (draw_id, depleted) = if obj.depleted != 0 {
                 (depleted_object_id(obj.obj_id).unwrap_or(obj.obj_id), true)
             } else {

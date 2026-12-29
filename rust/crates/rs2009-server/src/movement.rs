@@ -105,9 +105,7 @@ impl ChunkCollisions {
             for plane in 0..4usize {
                 for x in 0..64usize {
                     for y in 0..64usize {
-                        blocked[plane][x][y] = terrain.tiles
-                            [terrain.collision_plane(x, y, plane as u8) as usize][x][y]
-                            .blocked();
+                        blocked[plane][x][y] = !terrain.is_walkable(x, y, plane as u8);
                     }
                 }
             }
@@ -597,11 +595,33 @@ pub fn find_path(
     to: Position,
     limit: usize,
 ) -> Option<Vec<Position>> {
-    search(map, from, to, limit, false)
+    search(map, from, to, limit, Goal::Exact)
 }
 
 pub fn approach(map: &dyn TileMap, from: Position, to: Position) -> Option<Vec<Position>> {
-    search(map, from, to, 4000, true)
+    search(map, from, to, 4000, Goal::Adjacent)
+}
+
+enum Goal {
+    Exact,
+    Adjacent,
+    Door(Position),
+}
+
+/// A closed door can be opened from either endpoint of its blocked edge.
+pub fn approach_door(
+    map: &dyn TileMap,
+    from: Position,
+    to: Position,
+    rotation: u8,
+) -> Option<Vec<Position>> {
+    let (dx, dy) = [(-1, 0), (0, 1), (1, 0), (0, -1)][usize::from(rotation & 3)];
+    let other = Position {
+        x: to.x.checked_add_signed(dx)?,
+        y: to.y.checked_add_signed(dy)?,
+        ..to
+    };
+    search(map, from, to, 4000, Goal::Door(other))
 }
 
 fn search(
@@ -609,8 +629,9 @@ fn search(
     from: Position,
     to: Position,
     limit: usize,
-    adjacent: bool,
+    goal: Goal,
 ) -> Option<Vec<Position>> {
+    let adjacent = !matches!(goal, Goal::Exact);
     if from == to {
         return Some(Vec::new());
     }
@@ -653,7 +674,8 @@ fn search(
         }
         expanded += 1;
         if (x, y) == (gx, gy)
-            || (adjacent
+            || matches!(goal, Goal::Door(other) if (x, y) == (i32::from(other.x), i32::from(other.y)))
+            || (matches!(goal, Goal::Adjacent)
                 && heuristic(x, y) == 0
                 && crossing_clear(
                     map,

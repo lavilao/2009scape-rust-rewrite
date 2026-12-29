@@ -968,19 +968,19 @@ impl Default for TerrainChunk {
 }
 
 impl TerrainChunk {
-    /// Effective collision plane for a tile on `plane` (bridges pull entities
-    /// down a plane, matching the period clients).
+    /// Terrain to sample for an actor on this logical plane. Bridges lower
+    /// scenery one level, so the inverse lookup must read the deck above.
     pub fn collision_plane(&self, x: usize, y: usize, plane: u8) -> u8 {
-        if plane > 0 && self.tiles[1][x][y].bridge() {
-            plane - 1
+        if plane < 3 && self.tiles[1][x][y].bridge() {
+            plane + 1
         } else {
             plane
         }
     }
 
-    /// True when the tile blocks movement on its effective plane.
+    /// True when the tile permits movement on the actor’s plane.
     pub fn is_walkable(&self, x: usize, y: usize, plane: u8) -> bool {
-        if x >= 64 || y >= 64 {
+        if x >= 64 || y >= 64 || plane >= 4 {
             return false;
         }
         let effective = self.collision_plane(x, y, plane);
@@ -1416,6 +1416,18 @@ mod tests {
         assert!(chunk.tiles[0][0][1].blocked());
         // walkability consults the effective (bridge-adjusted) plane
         assert!(chunk.is_walkable(0, 0, 0));
+    }
+
+    #[test]
+    fn bridge_samples_the_deck_above_the_river() {
+        let mut chunk = TerrainChunk::default();
+        chunk.tiles[0][2][3].flag = 1;
+        chunk.tiles[1][2][3].flag = 2;
+        chunk.tiles[2][2][3].flag = 1;
+        chunk.tiles[0][2][4].flag = 1;
+        assert!(chunk.is_walkable(2, 3, 0));
+        assert!(!chunk.is_walkable(2, 3, 1));
+        assert!(!chunk.is_walkable(2, 4, 0));
     }
 
     #[test]

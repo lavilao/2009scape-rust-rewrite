@@ -1047,7 +1047,19 @@ impl WorldState {
 
     /// Snapshot of every interactive object on the wire format.
     pub fn object_list_frame(&self) -> Vec<u8> {
-        let views: Vec<packets::ObjectView> = self.objects.iter().map(|o| o.view()).collect();
+        let views: Vec<_> = self
+            .objects
+            .iter()
+            .map(|o| {
+                let mut view = o.view();
+                if let Some(door) = self.doors.get(&(view.x, view.y, view.plane)) {
+                    if door.obj_id == view.obj_id {
+                        view.depleted = u8::from(door.open);
+                    }
+                }
+                view
+            })
+            .collect();
         packets::encode_object_list(&views)
     }
 
@@ -1247,6 +1259,9 @@ impl WorldState {
                 None => &OpenWorldMap,
             };
             if !crate::movement::crossing_clear(map, player.position, obj.position) {
+                if player.freeze_ticks > 0 || self.tick_count < player.stunned_until {
+                    continue;
+                }
                 if let Some(next) = crate::movement::approach(map, player.position, obj.position)
                     .and_then(|path| path.first().copied())
                 {
@@ -1365,7 +1380,7 @@ impl WorldState {
         username: &str,
         target: Position,
         action: Interaction,
-        door: bool,
+        door: Option<u16>,
     ) -> bool {
         let (Some(map), Some(player)) = (&mut self.terrain, self.players.get_mut(username)) else {
             return false;
@@ -1383,10 +1398,11 @@ impl WorldState {
             return true;
         }
         map.prepare_route(from, target);
-        if door && chebyshev(&from, &target) <= 1 {
-            return false;
-        }
-        let Some(path) = crate::movement::approach(map, from, target) else {
+        let path = match door.and_then(|id| map.loc_at(target.x, target.y, target.plane, id)) {
+            Some(loc) => crate::movement::approach_door(map, from, target, loc.rotation),
+            None => crate::movement::approach(map, from, target),
+        };
+        let Some(path) = path else {
             self.message(username, "You can't reach that.");
             return true;
         };
@@ -1968,7 +1984,7 @@ impl WorldState {
                 username,
                 Position { x, y, plane },
                 Interaction::Object(x, y),
-                tutorial::is_door(obj_id) || DOOR_IDS.contains(&obj_id),
+                (tutorial::is_door(obj_id) || DOOR_IDS.contains(&obj_id)).then_some(obj_id),
             ) {
                 return true;
             }
@@ -2600,6 +2616,9 @@ impl WorldState {
             if dist > reach
                 || (reach == 1 && !crate::movement::crossing_clear(map, player.position, npc_pos))
             {
+                if player.freeze_ticks > 0 || self.tick_count < player.stunned_until {
+                    continue;
+                }
                 if let Some(next) = crate::movement::approach(map, player.position, npc_pos)
                     .and_then(|path| path.first().copied())
                 {
@@ -4930,7 +4949,7 @@ impl WorldState {
             };
             (npc.npc_id, npc.position)
         };
-        if self.approach_interaction(username, npc_pos, Interaction::Talk(index), false) {
+        if self.approach_interaction(username, npc_pos, Interaction::Talk(index), None) {
             return true;
         }
         // a new conversation abandons an open skill menu (fletching/lamp/

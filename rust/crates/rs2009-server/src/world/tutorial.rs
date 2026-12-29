@@ -843,6 +843,16 @@ mod native_cache_tests {
         assert!(crate::movement::find_path(map, START, door, 4000).is_some());
         map.set_loc_wall(door.x, door.y, 0, loc.loc_type, loc.rotation, true);
         assert!(!crate::movement::step_allowed(map, door, other));
+        world.players.get_mut("novice").unwrap().tutorial_step = Some(3);
+        assert!(world.object_action("novice", door.x, door.y));
+        for _ in 0..6 {
+            world.step_tick();
+        }
+        assert_eq!(world.players["novice"].position, other);
+        assert_eq!(world.players["novice"].tutorial_step, Some(4));
+        assert!(world.set_walk_target("novice", door.x, door.y, false));
+        world.step_tick();
+        assert_eq!(world.players["novice"].position, door);
         for id in [
             3014, 3015, 3017, 3019, 3024, 3029, 3030, 3039, 3042, 3043, 3044, 3045, 2783,
         ] {
