@@ -1,12 +1,10 @@
-RT4 Java client (future interoperability)
-=========================================
+Experimental RT4 Java client
+============================
 
-Use rs2009-client with rs2009-server for this release. The optional launcher
-normalizes the singleplayer setup and opens the native client by default.
-
-Putting client.jar here only tells the launcher to start that program. It does
-not make the Rust-native game protocol compatible with the original Java game
-server or RT4 client. See docs/rt4-compatibility.md in the source repository.
+The launcher starts the Rust client by default. To test Java login, place a
+Java 8 client.jar here, enable useRsa in worldprops/default.json and provide
+its matching server key in data/rt4-private.pem (PKCS#8). Keep the key private.
+See QUICKSTART.md for port and tutorial settings. Gameplay support is partial.
 
 The optional original cache lives in game/data/cache/. The Rust client needs
 it for the original world, models, interfaces and music tracks. The included

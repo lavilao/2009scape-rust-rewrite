@@ -10526,12 +10526,14 @@ mod tests {
             texts.iter().any(|t| t == "You have become diseased."),
             "got {texts:?}"
         );
-        for _ in 0..30 {
+        for _ in 0..29 {
             world.step_tick();
         }
+        let before = world.players["sick"].current_hp;
+        world.step_tick();
         let pl = world.players.get("sick").unwrap();
         assert_eq!(pl.disease_hits, 24);
-        assert!((6..=10).contains(&pl.current_hp), "disease deals 1..=4 damage");
+        assert!((1..=4).contains(&(before - pl.current_hp)));
         assert!(
             pl.skills.total_level() < total_before,
             "disease drains a random skill"

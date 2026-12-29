@@ -69,9 +69,8 @@ The server binds to loopback. `--game-port`, `--world-list-port`, and
 `--port` to the client. Stop the server with Ctrl+C. Don't start it and the
 all-in-one launcher against the same ports and save directory.
 
-**Java interoperability is not yet implemented.** Process separation lets us
-start each side independently; it doesn't replace the Rust-native wire
-protocol with RT4. See [the compatibility notes](docs/rt4-compatibility.md).
+**Experimental Java interoperability** is available through a separate RT4
+listener and client mode. See the [configuration and tested features](docs/rt4-compatibility.md).
 
 ### Controls / Controles
 
@@ -139,8 +138,8 @@ headless machines use).
   two batches, 8 more in batch 3 #58 including Dragon Slayer); the
   framework (dialogue trees, stages, hand-ins, QP/skill gates, kill
   hooks) is in place for the rest.
-- **RSA login mode** — the offline plain-text mode is the default; the RSA
-  hook point is reserved in the protocol crate.
+- **RT4 gameplay** — additional update masks, interfaces and full game sessions
+  against the original Java programs still need verification.
 
 ## Build from source
 
@@ -197,7 +196,9 @@ rust/
                           #   (item_configs.json, xteas.json, cache/ opt.)
 ```
 
-### Protocol line (honesty note)
+### Native protocol and experimental RT4 transport
+
+RT4 uses a separate login, packet table and scene codec. The details below describe the native transport.
 
 The rev 530 client's exact wire layout is not fully documented publicly.
 Where a layout could not be verified against upstream bytes, this rewrite
