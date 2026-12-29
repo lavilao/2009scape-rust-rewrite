@@ -8,7 +8,7 @@
 use crate::ge::GrandExchange;
 use crate::items::ItemDefs;
 use crate::movement::{OpenWorldMap, TileMap};
-use crate::player::{Player, SkillAction};
+use crate::player::{Interaction, Player, SkillAction};
 use crate::skilling::{lumbridge_skill_objects, skill_object_def, SkillObjectDef};
 use crate::skills::SkillGain;
 use crate::ServerError;
@@ -1210,11 +1210,11 @@ impl WorldState {
                 continue;
             };
             // walk to the object first
-            let dist = chebyshev(&player.position, &obj.position);
-            if dist > 1 {
-                if let Some(next) = player.chase_step(&obj.position) {
-                    player_moves.push((name.clone(), next));
-                }
+            let map:&dyn TileMap = match &self.terrain {Some(m)=>m,None=>&OpenWorldMap};
+            if !crate::movement::crossing_clear(map,player.position,obj.position) {
+                if let Some(next)=crate::movement::approach(map,player.position,obj.position).and_then(|path|path.first().copied()) {
+                    player_moves.push((name.clone(),next));
+                } else { stop_action.push(name.clone()); chat.push((name.clone(),"You can't reach that.".into())); }
                 continue;
             }
             // roll on the cooldown
@@ -1259,6 +1259,7 @@ impl WorldState {
         for (name, pos) in player_moves {
             if let Some(player) = self.players.get_mut(&name) {
                 player.position = pos;
+                self.send_to(&name,&packets::encode_player_pos(pos.x,pos.y,pos.plane));
             }
         }
         for name in stop_action {
@@ -1317,6 +1318,29 @@ impl WorldState {
         }
     }
 
+    /// Queue an interaction behind a validated path. The action is checked again
+    /// on arrival, in case the NPC moved or the object disappeared.
+    fn approach_interaction(&mut self, username:&str, target:Position, action:Interaction, door:bool) -> bool {
+        let (Some(map), Some(player))=(&mut self.terrain,self.players.get_mut(username)) else {return false;};
+        player.cancel_route();
+        player.skill_action=None;
+        player.combat_target=None;
+        let from=player.position;
+        if player.tutorial_step==Some(0) || (player.tutorial_step.is_some() && !tutorial::on_island(target)) {return true;}
+        if from.plane!=target.plane || chebyshev(&from,&target)>104 {return true;}
+        map.prepare_route(from,target);
+        if door && chebyshev(&from,&target)<=1 {return false;}
+        let Some(path)=crate::movement::approach(map,from,target) else {
+            self.message(username,"You can't reach that.");return true;
+        };
+        if path.is_empty() {return false;}
+        player.walk_target=path.last().copied();
+        player.walk_path=path.into();
+        player.on_arrival=Some(action);
+        true
+    }
+
+
     /// Starts a skilling action on the object at a tile (click).
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
         let Some(plane) = self.players.get(username).map(|p| p.position.plane) else {
@@ -1331,6 +1355,7 @@ impl WorldState {
             })
             .map(|o| (o.obj_id, o.position.plane));
         if let Some((obj_id, plane)) = obj_here {
+            if self.approach_interaction(username,Position{x,y,plane},Interaction::Object(x,y),tutorial::is_door(obj_id) || DOOR_IDS.contains(&obj_id)) {return true;}
             if self.tutorial_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -1578,7 +1603,7 @@ impl WorldState {
             target: obj.position,
         });
         player.skilling_cooldown = 0;
-        player.walk_target = None;
+        player.cancel_route();
         player.combat_target = None;
         self.message(username, def.verb);
         self.tutorial_event(
@@ -1616,6 +1641,7 @@ impl WorldState {
 
     fn tick_players(&mut self) {
         let tick = self.tick_count;
+        let mut arrivals = Vec::new();
         let mut moved: Vec<(String, Position)> = Vec::new();
         let mut energy_frames: Vec<(String, u8)> = Vec::new();
         for (name, player) in self.players.iter_mut() {
@@ -1653,8 +1679,7 @@ impl WorldState {
                     None => crate::movement::step_allowed(&OpenWorldMap, player.position, next),
                 };
                 if !ok {
-                    player.walk_target = None;
-                    player.walk_path.clear();
+                    player.cancel_route();
                     break;
                 }
                 if player.running {
@@ -1665,12 +1690,19 @@ impl WorldState {
                 moved.push((name.clone(), player.position));
                 if player.walk_path.is_empty() {
                     player.walk_target = None;
+                    if let Some(action)=player.on_arrival.take() {arrivals.push((name.clone(),action));}
                 }
                 steps -= 1;
             }
         }
         for (name, pos) in moved {
             self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
+        }
+        for (name,action) in arrivals {
+            match action {
+                Interaction::Talk(index)=>self.talk_to(&name,index),
+                Interaction::Object(x,y)=>self.object_action(&name,x,y),
+            };
         }
         for (name, energy) in energy_frames {
             self.send_to(&name, &packets::encode_run_energy(energy));
@@ -1727,11 +1759,7 @@ impl WorldState {
                 continue;
             }
             // disjoint field borrows: terrain vs npcs
-            let flags = match &self.terrain {
-                Some(map) => map.flags(next.x, next.y, next.plane),
-                None => OpenWorldMap.flags(next.x, next.y, next.plane),
-            };
-            if !flags.blocks_entry() {
+            if self.terrain.as_ref().is_none_or(|map| crate::movement::step_allowed(map,npc.position,next)) {
                 npc.position = next;
                 updates.push((npc.view(),));
             }
@@ -1780,11 +1808,11 @@ impl WorldState {
             // combat style by equipment/spell selection (#48)
             let style = combat_style(player, &self.item_defs);
             let reach = if style == CombatStyle::Melee { 1 } else { 8 };
-            if dist > reach {
-                // chase one tile toward the target
-                if let Some(next) = player.chase_step(&npc_pos) {
+            let map:&dyn TileMap = match &self.terrain {Some(m)=>m,None=>&OpenWorldMap};
+            if dist > reach || (reach==1 && !crate::movement::crossing_clear(map,player.position,npc_pos)) {
+                if let Some(next)=crate::movement::approach(map,player.position,npc_pos).and_then(|path|path.first().copied()) {
                     player_moves.push((name.clone(), next));
-                }
+                } else { player.combat_target=None; chat.push((name.clone(),"You can't reach that.".into())); }
                 continue;
             }
             if player.combat_cooldown > 0 {
@@ -2056,6 +2084,7 @@ impl WorldState {
         for (name, pos) in player_moves {
             if let Some(player) = self.players.get_mut(&name) {
                 player.position = pos;
+                self.send_to(&name,&packets::encode_player_pos(pos.x,pos.y,pos.plane));
             }
         }
 
@@ -2129,6 +2158,7 @@ impl WorldState {
             {
                 return false;
             }
+            player.cancel_route();
             player.tutorial_talking = None;
             player.tutorial_smithing = false;
             player.combat_target = None; // walking cancels combat
@@ -2138,8 +2168,7 @@ impl WorldState {
             player.position
         };
         if let Some(map) = &mut self.terrain {
-            map.ensure_chunk(from.x as i32 / 64, from.y as i32 / 64);
-            map.ensure_chunk(x as i32 / 64, y as i32 / 64);
+            map.prepare_route(from, Position{x,y,plane:from.plane});
         }
         let to = Position {
             x,
@@ -2212,8 +2241,9 @@ impl WorldState {
         let Some(player) = self.players.get_mut(username) else {
             return false;
         };
+        player.cancel_route();
+        player.skill_action=None;
         player.combat_target = Some(index);
-        player.walk_target = None;
         self.tutorial_event(username, tutorial::Action::Scenery(npc_id));
         true
     }
@@ -3601,6 +3631,7 @@ impl WorldState {
             };
             (npc.npc_id, npc.position)
         };
+        if self.approach_interaction(username,npc_pos,Interaction::Talk(index),false) {return true;}
         // a new conversation abandons an open skill menu (fletching/lamp/
         // jewellery)
         if let Some(player) = self.players.get_mut(username) {
@@ -4946,7 +4977,7 @@ impl WorldState {
             player.combat_target = None;
             player.skill_action = None;
             player.skilling_cooldown = 0;
-            player.walk_path.clear();
+            player.cancel_route();
             player.position = pos;
         }
         self.send_to(

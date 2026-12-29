@@ -65,7 +65,11 @@ impl MeshBuilder {
     /// player/NPC/item/object indicators in the 3D world (colors mirror the
     /// 2D renderer's blips). `y` is the terrain height to hover over.
     pub fn ground_marker(&mut self, tile_x: u16, tile_y: u16, y: f32, color: [f32; 3], size: f32) {
-        let (cx, cz) = (tile_x as f32 + 0.5, tile_y as f32 + 0.5);
+        self.actor_marker(f32::from(tile_x), f32::from(tile_y), y,color,size);
+    }
+
+    pub(crate) fn actor_marker(&mut self,x:f32,z:f32,y:f32,color:[f32;3],size:f32) {
+        let (cx,cz)=(x+0.5,z+0.5);
         let s = size * 0.5;
         let y = y + 0.03; // avoid z-fighting with the terrain below
         self.quad(

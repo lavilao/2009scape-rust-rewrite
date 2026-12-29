@@ -37,6 +37,15 @@ jobs:
           key: ${{ runner.os }}-24.04-cargo-${{ hashFiles('rust/**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-24.04-cargo-
 
+      - name: Prepare rustfmt patch
+        run: |
+          cargo fmt --all
+          git diff -- '*.rs' > /tmp/rustfmt.patch
+      - uses: actions/upload-artifact@v4
+        with:
+          name: formatting
+          path: /tmp/rustfmt.patch
+          retention-days: 1
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 
@@ -62,6 +71,19 @@ jobs:
           mkdir -m 700 -p "$XDG_RUNTIME_DIR"
           cargo test -p rs2009-client --lib hud_preserves_screen_pixel_positions -- --ignored
           cargo test -p rs2009-client --lib world_texture_reaches_frame -- --ignored
+
+      - name: Package cache-dependent test binaries for offline checks
+        run: |
+          mkdir -p target/cache-checks
+          cargo test --locked --no-run --lib -p rs2009-server -p rs2009-client --message-format=json |
+            jq -r 'select(.executable != null) | [.target.name,.executable] | @tsv' |
+            while read -r name binary; do strip -o "target/cache-checks/$name" "$binary"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cache-checks
+          retention-days: 2
+          if-no-files-found: error
+          path: rust/target/cache-checks/
 
       - name: cargo build --release
         run: cargo build --release --workspace

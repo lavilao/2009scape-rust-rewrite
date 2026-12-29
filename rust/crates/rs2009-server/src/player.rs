@@ -1,7 +1,7 @@
 //! Player model — the live in-memory counterpart of `rs2009_db::PlayerSave`.
 
 use crate::skills::SkillSet;
-use crate::world::chebyshev;
+
 use rs2009_db::accounts::{IronManMode, Rights};
 use rs2009_db::saves::{Appearance, ItemStack, PlayerSave, Position};
 use rs2009_protocol::packets::skill_id;
@@ -12,6 +12,12 @@ use std::collections::VecDeque;
 pub struct SkillAction {
     pub obj_id: u16,
     pub target: Position,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Interaction {
+    Talk(u16),
+    Object(u16, u16),
 }
 
 /// A logged-in player.
@@ -38,6 +44,7 @@ pub struct Player {
     pub walk_target: Option<Position>,
     /// A*-computed steps toward the walk destination.
     pub walk_path: VecDeque<Position>,
+    pub(crate) on_arrival: Option<Interaction>,
     /// Whether the current walk uses the run speed.
     pub running: bool,
     /// Current hitpoints (regenerates; max from the Hitpoints level).
@@ -111,6 +118,7 @@ impl Player {
             online_since_tick: tick,
             walk_target: None,
             walk_path: VecDeque::new(),
+            on_arrival: None,
             running: false,
             current_hp: 0,
             combat_target: None,
@@ -230,21 +238,12 @@ impl Player {
         self.skills.levels()[skill_id::HITPOINTS] as i32
     }
 
-    /// One greedy step toward `target` (combat chase). Returns the new
-    /// position when a step was possible.
-    pub fn chase_step(&self, target: &Position) -> Option<Position> {
-        let dx = (target.x as i32 - self.position.x as i32).clamp(-1, 1);
-        let dy = (target.y as i32 - self.position.y as i32).clamp(-1, 1);
-        if dx == 0 && dy == 0 {
-            return None;
-        }
-        let _ = chebyshev(&self.position, target);
-        Some(Position {
-            x: (self.position.x as i32 + dx) as u16,
-            y: (self.position.y as i32 + dy) as u16,
-            plane: self.position.plane,
-        })
+    pub(crate) fn cancel_route(&mut self) {
+        self.walk_path.clear();
+        self.walk_target = None;
+        self.on_arrival = None;
     }
+
 }
 
 #[cfg(test)]
