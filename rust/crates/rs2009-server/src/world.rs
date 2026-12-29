@@ -1350,7 +1350,6 @@ impl WorldState {
         }
     }
 
-<<<<<<< HEAD
     /// Queue an interaction behind a validated path. The action is checked again
     /// on arrival, in case the NPC moved or the object disappeared.
     fn approach_interaction(&mut self, username:&str, target:Position, action:Interaction, door:bool) -> bool {
@@ -1373,7 +1372,6 @@ impl WorldState {
         true
     }
 
-=======
     // ---- combat conditions (#75) ------------------------------------------
 
     /// Applies poison with the given severity. Returns true when the poison
@@ -1426,8 +1424,7 @@ impl WorldState {
             };
             let newly = player.freeze_ticks == 0;
             player.freeze_ticks = player.freeze_ticks.max(ticks);
-            player.walk_target = None;
-            player.walk_path.clear();
+            player.cancel_route();
             newly
         };
         if newly {
@@ -1507,8 +1504,7 @@ impl WorldState {
         player.equipment = equip_new;
         player.current_hp = player.max_hp();
         player.position = respawn;
-        player.walk_target = None;
-        player.walk_path.clear();
+        player.cancel_route();
         player.combat_target = None;
         player.skill_action = None;
         player.skilling_cooldown = 0;
@@ -1702,8 +1698,7 @@ impl WorldState {
             if let Some(player) = self.players.get_mut(username) {
                 player.current_hp -= hit;
                 player.stunned_until = tick + def.stun_ticks;
-                player.walk_target = None;
-                player.walk_path.clear();
+                player.cancel_route();
                 player.skill_action = None;
                 player.combat_target = None;
                 if player.current_hp <= 0 {
@@ -1892,7 +1887,6 @@ impl WorldState {
         }
         true
     }
->>>>>>> origin/main
 
     /// Starts a skilling action on the object at a tile (click).
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
@@ -2312,15 +2306,13 @@ impl WorldState {
 
             // a failed pickpocket stuns the player for a few ticks (#70)
             if tick < player.stunned_until {
-                player.walk_target = None;
-                player.walk_path.clear();
+                player.cancel_route();
                 continue;
             }
             // bind/snare/entangle locks movement (#75)
             if player.freeze_ticks > 0 {
                 player.freeze_ticks -= 1;
-                player.walk_target = None;
-                player.walk_path.clear();
+                player.cancel_route();
                 continue;
             }
             // movement: follow the precomputed A* path, 1-2 tiles per tick
@@ -2374,16 +2366,14 @@ impl WorldState {
         for (name, pos) in moved {
             self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
         }
-<<<<<<< HEAD
         for (name,action) in arrivals {
             match action {
                 Interaction::Talk(index)=>self.talk_to(&name,index),
                 Interaction::Object(x,y)=>self.object_action(&name,x,y),
             };
-=======
+        }
         for (name, overlay) in overlay_frames {
             self.send_to(&name, &packets::encode_overlay(overlay));
->>>>>>> origin/main
         }
         for (name, energy) in energy_frames {
             self.send_to(&name, &packets::encode_run_energy(energy));
@@ -2761,7 +2751,7 @@ impl WorldState {
                         player.add_item(*item, *amount);
                     }
                     if let Some(dest) = teleport {
-                        player.walk_target = None;
+                        player.cancel_route();
                         player.combat_target = None;
                         player.position = *dest;
                     }
@@ -2952,8 +2942,7 @@ impl WorldState {
         let Some(steps) = path else {
             self.message(username, "You can't reach that.");
             if let Some(player) = self.players.get_mut(username) {
-                player.walk_target = None;
-                player.walk_path.clear();
+                player.cancel_route();
             }
             return false;
         };
@@ -5323,7 +5312,7 @@ impl WorldState {
                         plane: dest.plane,
                     };
                     if let Some(player) = self.players.get_mut(username) {
-                        player.walk_target = None;
+                        player.cancel_route();
                         player.combat_target = None;
                         player.position = pos;
                     }
