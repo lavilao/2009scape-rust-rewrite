@@ -1059,8 +1059,14 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
             }
             14 => def.size_x = d.u8()? as u8,
             15 => def.size_y = d.u8()? as u8,
-            17 => {def.solid = false; def.blocks_floor = false;},
-            27 => {def.solid = true; def.blocks_floor = true;},
+            17 => {
+                def.solid = false;
+                def.blocks_floor = false;
+            }
+            27 => {
+                def.solid = true;
+                def.blocks_floor = true;
+            }
             74 => break_route = true,
             18 => def.walkable = false,
             19 => {
@@ -1167,7 +1173,10 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
             }
         }
     }
-    if break_route {def.solid=false;def.blocks_floor=false;}
+    if break_route {
+        def.solid = false;
+        def.blocks_floor = false;
+    }
     Ok(def)
 }
 

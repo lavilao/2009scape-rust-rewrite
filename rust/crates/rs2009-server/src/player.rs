@@ -322,7 +322,6 @@ impl Player {
         self.walk_target = None;
         self.on_arrival = None;
     }
-
 }
 
 #[cfg(test)]

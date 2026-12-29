@@ -1242,11 +1242,19 @@ impl WorldState {
                 continue;
             };
             // walk to the object first
-            let map:&dyn TileMap = match &self.terrain {Some(m)=>m,None=>&OpenWorldMap};
-            if !crate::movement::crossing_clear(map,player.position,obj.position) {
-                if let Some(next)=crate::movement::approach(map,player.position,obj.position).and_then(|path|path.first().copied()) {
-                    player_moves.push((name.clone(),next));
-                } else { stop_action.push(name.clone()); chat.push((name.clone(),"You can't reach that.".into())); }
+            let map: &dyn TileMap = match &self.terrain {
+                Some(m) => m,
+                None => &OpenWorldMap,
+            };
+            if !crate::movement::crossing_clear(map, player.position, obj.position) {
+                if let Some(next) = crate::movement::approach(map, player.position, obj.position)
+                    .and_then(|path| path.first().copied())
+                {
+                    player_moves.push((name.clone(), next));
+                } else {
+                    stop_action.push(name.clone());
+                    chat.push((name.clone(), "You can't reach that.".into()));
+                }
                 continue;
             }
             // roll on the cooldown
@@ -1291,7 +1299,7 @@ impl WorldState {
         for (name, pos) in player_moves {
             if let Some(player) = self.players.get_mut(&name) {
                 player.position = pos;
-                self.send_to(&name,&packets::encode_player_pos(pos.x,pos.y,pos.plane));
+                self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
             }
         }
         for name in stop_action {
@@ -1352,23 +1360,42 @@ impl WorldState {
 
     /// Queue an interaction behind a validated path. The action is checked again
     /// on arrival, in case the NPC moved or the object disappeared.
-    fn approach_interaction(&mut self, username:&str, target:Position, action:Interaction, door:bool) -> bool {
-        let (Some(map), Some(player))=(&mut self.terrain,self.players.get_mut(username)) else {return false;};
-        player.cancel_route();
-        player.skill_action=None;
-        player.combat_target=None;
-        let from=player.position;
-        if player.tutorial_step==Some(0) || (player.tutorial_step.is_some() && !tutorial::on_island(target)) {return true;}
-        if from.plane!=target.plane || chebyshev(&from,&target)>104 {return true;}
-        map.prepare_route(from,target);
-        if door && chebyshev(&from,&target)<=1 {return false;}
-        let Some(path)=crate::movement::approach(map,from,target) else {
-            self.message(username,"You can't reach that.");return true;
+    fn approach_interaction(
+        &mut self,
+        username: &str,
+        target: Position,
+        action: Interaction,
+        door: bool,
+    ) -> bool {
+        let (Some(map), Some(player)) = (&mut self.terrain, self.players.get_mut(username)) else {
+            return false;
         };
-        if path.is_empty() {return false;}
-        player.walk_target=path.last().copied();
-        player.walk_path=path.into();
-        player.on_arrival=Some(action);
+        player.cancel_route();
+        player.skill_action = None;
+        player.combat_target = None;
+        let from = player.position;
+        if player.tutorial_step == Some(0)
+            || (player.tutorial_step.is_some() && !tutorial::on_island(target))
+        {
+            return true;
+        }
+        if from.plane != target.plane || chebyshev(&from, &target) > 104 {
+            return true;
+        }
+        map.prepare_route(from, target);
+        if door && chebyshev(&from, &target) <= 1 {
+            return false;
+        }
+        let Some(path) = crate::movement::approach(map, from, target) else {
+            self.message(username, "You can't reach that.");
+            return true;
+        };
+        if path.is_empty() {
+            return false;
+        }
+        player.walk_target = path.last().copied();
+        player.walk_path = path.into();
+        player.on_arrival = Some(action);
         true
     }
 
@@ -1937,7 +1964,14 @@ impl WorldState {
             }
         }
         if let Some((obj_id, plane)) = obj_here {
-            if self.approach_interaction(username,Position{x,y,plane},Interaction::Object(x,y),tutorial::is_door(obj_id) || DOOR_IDS.contains(&obj_id)) {return true;}
+            if self.approach_interaction(
+                username,
+                Position { x, y, plane },
+                Interaction::Object(x, y),
+                tutorial::is_door(obj_id) || DOOR_IDS.contains(&obj_id),
+            ) {
+                return true;
+            }
             if self.tutorial_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -2347,7 +2381,9 @@ impl WorldState {
                 moved.push((name.clone(), player.position));
                 if player.walk_path.is_empty() {
                     player.walk_target = None;
-                    if let Some(action)=player.on_arrival.take() {arrivals.push((name.clone(),action));}
+                    if let Some(action) = player.on_arrival.take() {
+                        arrivals.push((name.clone(), action));
+                    }
                 }
                 steps -= 1;
             }
@@ -2366,10 +2402,10 @@ impl WorldState {
         for (name, pos) in moved {
             self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
         }
-        for (name,action) in arrivals {
+        for (name, action) in arrivals {
             match action {
-                Interaction::Talk(index)=>self.talk_to(&name,index),
-                Interaction::Object(x,y)=>self.object_action(&name,x,y),
+                Interaction::Talk(index) => self.talk_to(&name, index),
+                Interaction::Object(x, y) => self.object_action(&name, x, y),
             };
         }
         for (name, overlay) in overlay_frames {
@@ -2464,7 +2500,11 @@ impl WorldState {
                 continue;
             }
             // disjoint field borrows: terrain vs npcs
-            if self.terrain.as_ref().is_none_or(|map| crate::movement::step_allowed(map,npc.position,next)) {
+            if self
+                .terrain
+                .as_ref()
+                .is_none_or(|map| crate::movement::step_allowed(map, npc.position, next))
+            {
                 npc.position = next;
                 updates.push((npc.view(),));
             }
@@ -2553,11 +2593,21 @@ impl WorldState {
                 None
             };
             let reach = if style == CombatStyle::Melee { 1 } else { 8 };
-            let map:&dyn TileMap = match &self.terrain {Some(m)=>m,None=>&OpenWorldMap};
-            if dist > reach || (reach==1 && !crate::movement::crossing_clear(map,player.position,npc_pos)) {
-                if let Some(next)=crate::movement::approach(map,player.position,npc_pos).and_then(|path|path.first().copied()) {
+            let map: &dyn TileMap = match &self.terrain {
+                Some(m) => m,
+                None => &OpenWorldMap,
+            };
+            if dist > reach
+                || (reach == 1 && !crate::movement::crossing_clear(map, player.position, npc_pos))
+            {
+                if let Some(next) = crate::movement::approach(map, player.position, npc_pos)
+                    .and_then(|path| path.first().copied())
+                {
                     player_moves.push((name.clone(), next));
-                } else { player.combat_target=None; chat.push((name.clone(),"You can't reach that.".into())); }
+                } else {
+                    player.combat_target = None;
+                    chat.push((name.clone(), "You can't reach that.".into()));
+                }
                 continue;
             }
             if player.combat_cooldown > 0 {
@@ -2848,7 +2898,7 @@ impl WorldState {
         for (name, pos) in player_moves {
             if let Some(player) = self.players.get_mut(&name) {
                 player.position = pos;
-                self.send_to(&name,&packets::encode_player_pos(pos.x,pos.y,pos.plane));
+                self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
             }
         }
 
@@ -2928,7 +2978,14 @@ impl WorldState {
             player.position
         };
         if let Some(map) = &mut self.terrain {
-            map.prepare_route(from, Position{x,y,plane:from.plane});
+            map.prepare_route(
+                from,
+                Position {
+                    x,
+                    y,
+                    plane: from.plane,
+                },
+            );
         }
         let to = Position {
             x,
@@ -3001,7 +3058,7 @@ impl WorldState {
             return false;
         };
         player.cancel_route();
-        player.skill_action=None;
+        player.skill_action = None;
         player.combat_target = Some(index);
         self.tutorial_event(username, tutorial::Action::Scenery(npc_id));
         true
@@ -4873,7 +4930,9 @@ impl WorldState {
             };
             (npc.npc_id, npc.position)
         };
-        if self.approach_interaction(username,npc_pos,Interaction::Talk(index),false) {return true;}
+        if self.approach_interaction(username, npc_pos, Interaction::Talk(index), false) {
+            return true;
+        }
         // a new conversation abandons an open skill menu (fletching/lamp/
         // jewellery)
         if let Some(player) = self.players.get_mut(username) {
@@ -10458,6 +10517,9 @@ mod tests {
         }
         let total_before: u32 = world.players["sick"].skills.total_level();
         let _ = light_frames(&mut rx);
+        // Offset the first hit from passive healing on tick 30. A one-point
+        // disease roll would otherwise be healed in the same tick.
+        world.tick_count = 1;
         assert!(world.apply_disease("sick"));
         let (texts, _) = light_frames(&mut rx);
         assert!(
@@ -10469,7 +10531,7 @@ mod tests {
         }
         let pl = world.players.get("sick").unwrap();
         assert_eq!(pl.disease_hits, 24);
-        assert!(pl.current_hp < 10, "disease deals 1..=4 damage");
+        assert!((6..=10).contains(&pl.current_hp), "disease deals 1..=4 damage");
         assert!(
             pl.skills.total_level() < total_before,
             "disease drains a random skill"

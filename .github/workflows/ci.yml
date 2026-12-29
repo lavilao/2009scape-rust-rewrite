@@ -37,15 +37,6 @@ jobs:
           key: ${{ runner.os }}-24.04-cargo-${{ hashFiles('rust/**/Cargo.lock') }}
           restore-keys: ${{ runner.os }}-24.04-cargo-
 
-      - name: Prepare rustfmt patch
-        run: |
-          cargo fmt --all
-          git diff -- '*.rs' > /tmp/rustfmt.patch
-      - uses: actions/upload-artifact@v4
-        with:
-          name: formatting
-          path: /tmp/rustfmt.patch
-          retention-days: 1
       - name: cargo fmt --check
         run: cargo fmt --all -- --check
 

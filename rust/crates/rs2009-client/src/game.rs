@@ -856,8 +856,8 @@ pub struct EntityAnim {
     /// even when two running steps arrive in the same redraw.
     last_pos: Option<(u16, u16, u8)>,
     // Presentation follows the ordered server steps without changing gameplay coordinates.
-    origin: (u16,u16),
-    steps: VecDeque<(u16,u16)>,
+    origin: (u16, u16),
+    steps: VecDeque<(u16, u16)>,
     progress: f32,
     paired: bool,
     running: bool,
@@ -891,7 +891,10 @@ impl EntityAnim {
             frame_cycles: 0.0,
             finished: false,
             last_pos: None,
-            origin:(0,0), steps:VecDeque::new(), progress:0.0, paired:false,
+            origin: (0, 0),
+            steps: VecDeque::new(),
+            progress: 0.0,
+            paired: false,
             running: false,
             player_bas: false,
             heading: ActorHeading::default(),
@@ -901,16 +904,16 @@ impl EntityAnim {
     fn reset_position(&mut self, x: u16, y: u16, plane: u8) {
         self.last_pos = Some((x, y, plane));
         self.steps.clear();
-        self.origin=(x,y);
-        self.progress=0.0;
-        self.paired=false;
+        self.origin = (x, y);
+        self.progress = 0.0;
+        self.paired = false;
         self.running = false;
         self.heading.stop_turning();
     }
 
     fn record_position(&mut self, x: u16, y: u16, plane: u8, running: bool) {
         let Some((ox, oy, old_plane)) = self.last_pos.replace((x, y, plane)) else {
-            self.reset_position(x,y,plane);
+            self.reset_position(x, y, plane);
             return;
         };
         let dx = i32::from(x) - i32::from(ox);
@@ -921,42 +924,48 @@ impl EntityAnim {
             self.reset_position(x, y, plane);
         } else if steps != 0 {
             if self.steps.len() >= 8 {
-                self.reset_position(ox,oy,plane);
-                self.last_pos=Some((x,y,plane));
+                self.reset_position(ox, oy, plane);
+                self.last_pos = Some((x, y, plane));
             }
             if self.steps.is_empty() {
-                self.heading.follow_step(dx,dy);
-                self.running=running || steps==2;
-                self.paired=false;
+                self.heading.follow_step(dx, dy);
+                self.running = running || steps == 2;
+                self.paired = false;
             } else if self.progress < 0.5 {
                 // Two updates from a run tick may arrive before the next redraw.
-                self.running=true;
-                self.paired=true;
+                self.running = true;
+                self.paired = true;
             }
-            self.steps.push_back((x,y));
+            self.steps.push_back((x, y));
         }
     }
 
-    fn render_position(&self) -> (f32,f32) {
-        let (x,y)=self.origin;
-        let (tx,ty)=self.steps.front().copied().unwrap_or(self.origin);
-        (f32::from(x)+(f32::from(tx)-f32::from(x))*self.progress,
-         f32::from(y)+(f32::from(ty)-f32::from(y))*self.progress)
+    fn render_position(&self) -> (f32, f32) {
+        let (x, y) = self.origin;
+        let (tx, ty) = self.steps.front().copied().unwrap_or(self.origin);
+        (
+            f32::from(x) + (f32::from(tx) - f32::from(x)) * self.progress,
+            f32::from(y) + (f32::from(ty) - f32::from(y)) * self.progress,
+        )
     }
 
     fn observe_position(&mut self, x: u16, y: u16, plane: u8, elapsed_ms: f32) -> bool {
         self.record_position(x, y, plane, false);
-        let mut remaining=elapsed_ms;
-        while let Some(&(tx,ty))=self.steps.front() {
-            let span=if self.paired {300.0} else {600.0};
-            let needed=span*(1.0-self.progress);
-            if remaining < needed {self.progress+=remaining/span;break;}
-            remaining-=needed;
-            self.origin=(tx,ty);
+        let mut remaining = elapsed_ms;
+        while let Some(&(tx, ty)) = self.steps.front() {
+            let span = if self.paired { 300.0 } else { 600.0 };
+            let needed = span * (1.0 - self.progress);
+            if remaining < needed {
+                self.progress += remaining / span;
+                break;
+            }
+            remaining -= needed;
+            self.origin = (tx, ty);
             self.steps.pop_front();
-            self.progress=0.0;
-            if let Some(&(nx,ny))=self.steps.front() {
-                self.heading.follow_step(i32::from(nx)-i32::from(tx),i32::from(ny)-i32::from(ty));
+            self.progress = 0.0;
+            if let Some(&(nx, ny)) = self.steps.front() {
+                self.heading
+                    .follow_step(i32::from(nx) - i32::from(tx), i32::from(ny) - i32::from(ty));
             }
         }
         !self.steps.is_empty()
@@ -1647,12 +1656,18 @@ impl GameState {
             return Some(self.camera.screen_to_world(screen_w, screen_h, sx, sy));
         }
         // Refine the ray intersection against the same triangles used to draw the ground.
-        let mut hit=self.cam3.screen_to_ground(screen_w, screen_h, sx, sy, self.cam3.target[1])?;
+        let mut hit =
+            self.cam3
+                .screen_to_ground(screen_w, screen_h, sx, sy, self.cam3.target[1])?;
         if self.map.has_cache() {
             for _ in 0..5 {
-                let ground=self.map.surface_height(hit[0],hit[2],self.player.plane);
-                if (hit[1]-ground).abs()<0.005 { break; }
-                hit=self.cam3.screen_to_ground(screen_w,screen_h,sx,sy,ground)?;
+                let ground = self.map.surface_height(hit[0], hit[2], self.player.plane);
+                if (hit[1] - ground).abs() < 0.005 {
+                    break;
+                }
+                hit = self
+                    .cam3
+                    .screen_to_ground(screen_w, screen_h, sx, sy, ground)?;
             }
         }
         Some((
@@ -3196,8 +3211,8 @@ impl GameState {
                 .or_insert_with(|| EntityAnim::for_npc(npc.npc_id));
             let moved = anim.observe_position(npc.x, npc.y, npc.plane, delta);
             let keyframe = anim.update(moved, delta, &mut self.models);
-            let (nx,ny)=anim.render_position();
-            let ground = self.map.surface_height(nx+0.5,ny+0.5,plane);
+            let (nx, ny) = anim.render_position();
+            let ground = self.map.surface_height(nx + 0.5, ny + 0.5, plane);
             if let Some(composite) = self.models.npc_mesh(npc.npc_id) {
                 let verts = keyframe.and_then(|(skel_id, frame_idx)| {
                     let skel = self.models.skeleton(skel_id)?;
@@ -3229,9 +3244,9 @@ impl GameState {
             let (px, py) = (self.player.x, self.player.y);
             let moved = self.player_anim.observe_position(px, py, plane, delta);
             let keyframe = self.player_anim.update(moved, delta, &mut self.models);
-            let (rx,ry)=self.player_anim.render_position();
-            let ground = self.map.surface_height(rx+0.5,ry+0.5,plane);
-            self.cam3.target=[rx+0.5,ground,ry+0.5];
+            let (rx, ry) = self.player_anim.render_position();
+            let ground = self.map.surface_height(rx + 0.5, ry + 0.5, plane);
+            self.cam3.target = [rx + 0.5, ground, ry + 0.5];
             let design = if self.tutorial_step == Some(0) {
                 Some(self.setup.design)
             } else {
@@ -3480,12 +3495,13 @@ impl GameState {
             if npc.plane != plane {
                 continue;
             }
-            let (nx,ny)=self.npc_anims.get(&npc.index).map(EntityAnim::render_position).unwrap_or((f32::from(npc.x),f32::from(npc.y)));
-            let y = self.map.surface_height(nx+0.5,ny+0.5,plane) + 1.0;
-            let Some((sx, sy)) =
-                self.cam3
-                    .world_to_screen(w, h, [nx + 0.5, y, ny + 0.5])
-            else {
+            let (nx, ny) = self
+                .npc_anims
+                .get(&npc.index)
+                .map(EntityAnim::render_position)
+                .unwrap_or((f32::from(npc.x), f32::from(npc.y)));
+            let y = self.map.surface_height(nx + 0.5, ny + 0.5, plane) + 1.0;
+            let Some((sx, sy)) = self.cam3.world_to_screen(w, h, [nx + 0.5, y, ny + 0.5]) else {
                 continue;
             };
             let (sx, sy) = (sx as i32, sy as i32);
@@ -3555,8 +3571,8 @@ impl GameState {
         }
 
         // local player name
-        let [x,y,z]=self.cam3.target;
-        if let Some((sx,sy))=self.cam3.world_to_screen(w,h,[x,y+1.0,z]) {
+        let [x, y, z] = self.cam3.target;
+        if let Some((sx, sy)) = self.cam3.world_to_screen(w, h, [x, y + 1.0, z]) {
             let uname = self.username.as_str();
             let tw = font.width(11, uname);
             font.draw(
@@ -5106,18 +5122,18 @@ mod tests {
             plane: 0,
         });
         let anim = &mut game.player_anim;
-        assert!(anim.observe_position(3095,3108,0,150.0));
-        assert_eq!(anim.render_position(),(3094.5,3107.0));
-        assert_eq!(anim.movement_sequence(true),Some(821));
+        assert!(anim.observe_position(3095, 3108, 0, 150.0));
+        assert_eq!(anim.render_position(), (3094.5, 3107.0));
+        assert_eq!(anim.movement_sequence(true), Some(821));
         anim.heading.advance(320.0);
-        assert_eq!(anim.heading.yaw(),1536);
-        assert!(anim.observe_position(3095,3108,0,300.0));
-        assert_eq!(anim.render_position(),(3095.0,3107.5));
+        assert_eq!(anim.heading.yaw(), 1536);
+        assert!(anim.observe_position(3095, 3108, 0, 300.0));
+        assert_eq!(anim.render_position(), (3095.0, 3107.5));
         anim.heading.advance(320.0);
-        assert_eq!(anim.heading.yaw(),1024);
-        assert_eq!(anim.movement_sequence(true),Some(824));
-        assert!(!anim.observe_position(3095,3108,0,150.0));
-        assert_eq!(anim.render_position(),(3095.0,3108.0));
+        assert_eq!(anim.heading.yaw(), 1024);
+        assert_eq!(anim.movement_sequence(true), Some(824));
+        assert!(!anim.observe_position(3095, 3108, 0, 150.0));
+        assert_eq!(anim.render_position(), (3095.0, 3108.0));
         assert_eq!(anim.movement_sequence(false), Some(808));
     }
 
