@@ -103,7 +103,8 @@ impl PcmQueue {
             frame[0].store(left[index].to_bits(), Ordering::Relaxed);
             frame[1].store(right[index].to_bits(), Ordering::Relaxed);
         }
-        self.write.store(write.wrapping_add(count), Ordering::Release);
+        self.write
+            .store(write.wrapping_add(count), Ordering::Release);
         count
     }
 
@@ -612,7 +613,9 @@ mod tests {
         let queue = PcmQueue::new(4);
         queue.read.store(usize::MAX - 1, Ordering::Relaxed);
         queue.write.store(usize::MAX - 1, Ordering::Relaxed);
-        queue.discard_before.store(usize::MAX - 1, Ordering::Relaxed);
+        queue
+            .discard_before
+            .store(usize::MAX - 1, Ordering::Relaxed);
         assert_eq!(queue.push(&[0.1, 0.2, 0.3], &[0.4, 0.5, 0.6]), 3);
         let mut data = [0.0f32; 6];
         queue.output(&mut data, 2, 1.0);
@@ -629,7 +632,10 @@ mod tests {
             for index in 1..=4096 {
                 let sample = index as f32 / 4096.0;
                 while producer_queue.push(&[sample], &[-sample]) == 0 {
-                    assert!(Instant::now() < deadline, "PCM consumer stopped making progress");
+                    assert!(
+                        Instant::now() < deadline,
+                        "PCM consumer stopped making progress"
+                    );
                     std::thread::yield_now();
                 }
             }
@@ -637,7 +643,10 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(10);
         let mut next = 1;
         while next <= 4096 {
-            assert!(Instant::now() < deadline, "PCM producer stopped making progress");
+            assert!(
+                Instant::now() < deadline,
+                "PCM producer stopped making progress"
+            );
             let mut data = [0.0f32; 14];
             queue.output(&mut data, 2, 1.0);
             for frame in data.chunks_exact(2) {

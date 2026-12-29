@@ -1257,6 +1257,7 @@ pub struct GameState {
     /// The real 530 sprite packs — title art, bank/shop frames, tab icons
     /// (issue #57).
     pub sprites: crate::sprites::SpriteCache,
+    item_icons: crate::item_icons::ItemIcons,
     /// The right-click context menu (Java-client styling, issue #57).
     pub menu: Option<ContextMenu>,
     /// Client-frame delta (ms), fed to the animation players each redraw.
@@ -1346,6 +1347,7 @@ impl GameState {
             models: ModelCache::new(cache_dir),
             ifaces: crate::ifaces::InterfaceStore::open(cache_dir),
             sprites: crate::sprites::SpriteCache::new(cache_dir),
+            item_icons: crate::item_icons::ItemIcons::new(cache_dir),
             menu: None,
             frame_delta_ms: 16.0,
             npc_anims: HashMap::new(),
@@ -2652,9 +2654,7 @@ impl GameState {
             let cx = layout.cells_x() + col * cell_w;
             screen.rect_outline(cx, strip_y, cell_w, cell_h, GRAY);
             if let Some(item) = self.equipment.iter().find(|i| i.slot as i32 == col) {
-                let label = font.fit_prefix(9, false, first_word(&item.name), cell_w - 6);
-                font.draw(screen, cx + 3, strip_y + 2, 9, WHITE, false, label);
-                font.draw(screen, cx + 3, strip_y + 12, 9, GRAY, false, "worn");
+                self.item_icons.draw(screen, font, item.item_id, item.amount, &item.name, [cx + 2, strip_y + 2, cell_w - 4, cell_h - 4], false);
             }
         }
         let grid_y = layout.inventory_y();
@@ -2674,13 +2674,7 @@ impl GameState {
                 let cy = grid_y + row * cell_h;
                 screen.rect_outline(cx, cy, cell_w, cell_h, DARK);
                 if let Some(item) = self.inventory.iter().find(|i| i.slot == slot) {
-                    let label = font.fit_prefix(10, false, first_word(&item.name), cell_w - 6);
-                    font.draw(screen, cx + 3, cy + 2, 10, WHITE, false, label);
-                    if item.amount > 1 {
-                        let amount = item.amount.to_string();
-                        let label = font.fit_prefix(10, false, &amount, cell_w - 6);
-                        font.draw(screen, cx + 3, cy + 12, 10, CYAN, false, label);
-                    }
+                    self.item_icons.draw(screen, font, item.item_id, item.amount, &item.name, [cx + 2, cy + 2, cell_w - 4, cell_h - 4], true);
                 }
             }
         }
@@ -3844,6 +3838,7 @@ impl GameState {
             );
             let mut ry = y + 26;
             for entry in entries.iter().take(12) {
+                self.item_icons.draw(screen, font, entry.item_id, entry.amount, &entry.name, [x + 8, ry - 3, 24, 22], false);
                 let label = format!(
                     "{} x{} — {}gp",
                     first_word(&entry.name),
@@ -3855,7 +3850,8 @@ impl GameState {
                 } else {
                     (WHITE, label)
                 };
-                font.draw(screen, x + 10, ry, 13, out.0, false, &out.1);
+                let label = font.fit_prefix(13, false, &out.1, bw - 44);
+                font.draw(screen, x + 36, ry, 13, out.0, false, label);
                 ry += 22;
             }
         }
@@ -3976,12 +3972,14 @@ impl GameState {
             );
             let mut ry = y + 26;
             for item in self.bank.iter().take(12) {
+                self.item_icons.draw(screen, font, item.item_id, item.amount, &item.name, [x + 8, ry - 3, 24, 22], false);
                 let label = if item.amount > 1 {
                     format!("{} x{}", first_word(&item.name), item.amount)
                 } else {
                     first_word(&item.name).to_string()
                 };
-                font.draw(screen, x + 10, ry, 13, WHITE, false, &label);
+                let label = font.fit_prefix(13, false, &label, bw - 44);
+                font.draw(screen, x + 36, ry, 13, WHITE, false, label);
                 ry += 22;
             }
         }
@@ -4164,7 +4162,7 @@ impl GameState {
     }
 
     pub(crate) fn tutorial_chat_rect(w: i32, h: i32) -> [i32; 4] {
-        [4, h - 167, (w - 212).min(519), 128]
+        hud_icons::chat_content_rect(hud_icons::chatbox_rect(w, h, Self::TAB_STRIP_H))
     }
 
     /// Maps a minimap click to a walk target (None when outside the map).
@@ -4197,22 +4195,14 @@ impl GameState {
             screen.blend_rect(4, 4, 260, 22, BLACK, 200);
             font.draw(screen, 10, 7, 13, WHITE, false, &status);
         }
-        let [chat_x, chat_y, chat_w, _] = Self::tutorial_chat_rect(w, h);
-        let input_y = h - 55;
-        let chat_h = 105;
-        crate::app::draw_stone_panel(screen, [chat_x, chat_y, chat_w, 131]);
-        self.sprites.tile_named(
-            screen,
-            "tradebacking",
-            0,
-            [chat_x + 4, chat_y + 4, chat_w - 8, 123],
-        );
-        screen.fill_rect(10, chat_y + 6, chat_w - 12, chat_h - 7, pack(216, 196, 155));
-        let mut y = chat_y + 8;
-        for line in self.chat.iter().rev().take(6).rev() {
-            let line = font.fit_prefix(14, false, line, chat_w - 12);
-            font.draw(screen, 14, y, 14, pack(39, 30, 20), false, line);
-            y += 16;
+        let chat_rect = hud_icons::chatbox_rect(w, h, Self::TAB_STRIP_H);
+        hud_icons::draw_chatbox(&mut self.sprites, screen, font, chat_rect);
+        let [chat_x, chat_y, chat_w, _] = hud_icons::chat_content_rect(chat_rect);
+        let mut y = chat_y + 112 - self.chat.len().min(8) as i32 * 14;
+        for line in self.chat.iter().rev().take(8).rev() {
+            let line = font.fit_prefix(13, false, line, (chat_w - 22).max(0));
+            font.draw(screen, chat_x + 3, y, 13, BLACK, false, line);
+            y += 14;
         }
 
         let prompt = if self.chat_open {
@@ -4220,13 +4210,12 @@ impl GameState {
         } else {
             "Press Enter to chat".to_string()
         };
-        let prompt = font.fit_prefix(14, false, &prompt, chat_w - 12);
-        screen.fill_rect(10, input_y, chat_w - 12, 19, pack(175, 153, 116));
+        let prompt = font.fit_prefix(13, false, &prompt, (chat_w - 6).max(0));
         font.draw(
             screen,
-            10,
-            input_y + 3,
-            14,
+            chat_x + 3,
+            chat_y + 114,
+            13,
             if self.chat_open {
                 BLACK
             } else {
@@ -4382,6 +4371,36 @@ mod tests {
         assert!(s.chat_input.is_empty());
         assert!(!s.chat_open);
         assert!(s.submit_chat().is_none(), "empty input sends nothing");
+    }
+
+    #[test]
+    fn chat_input_paints_inside_the_frame_above_the_channel_footer() {
+        let mut s = state();
+        let mut font = Font::embedded();
+        s.chat_open = true;
+        for (width, height) in [(640, 480), (1024, 768)] {
+            let mut before = Screen::new(width as usize, height as usize);
+            s.chat_input.clear();
+            s.draw_hud(&mut before, &mut font);
+            let mut after = Screen::new(width as usize, height as usize);
+            s.chat_input = "Typing gyp _ chat text".repeat(4);
+            s.draw_hud(&mut after, &mut font);
+            let [x, y, w, h] = GameState::tutorial_chat_rect(width, height);
+            let mut changed = 0;
+            for (index, (a, b)) in before.buf.iter().zip(&after.buf).enumerate() {
+                if a != b {
+                    changed += 1;
+                    let (px, py) = (
+                        (index % before.width) as i32,
+                        (index / before.width) as i32,
+                    );
+                    assert!((x..x + w).contains(&px));
+                    assert!((y + 114..y + h).contains(&py));
+                }
+            }
+            assert!(changed > 20, "typed input remains visible");
+            assert!(y + h < height - GameState::TAB_STRIP_H - 23);
+        }
     }
 
     #[test]

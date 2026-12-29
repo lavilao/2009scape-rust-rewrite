@@ -67,9 +67,26 @@ fn nearby_players_chat_movement_and_logout_over_tcp() {
         10,
     )
     .expect("local overhead speech");
-    assert_eq!(alice.messages.iter().filter(|text| *text == "bob: hello alice").count(), 1);
-    assert_eq!(bob.messages.iter().filter(|text| *text == "bob: hello alice").count(), 1);
-    bob.send(Command::Walk { x: 3224, y: 3218, run: true });
+    assert_eq!(
+        alice
+            .messages
+            .iter()
+            .filter(|text| *text == "bob: hello alice")
+            .count(),
+        1
+    );
+    assert_eq!(
+        bob.messages
+            .iter()
+            .filter(|text| *text == "bob: hello alice")
+            .count(),
+        1
+    );
+    bob.send(Command::Walk {
+        x: 3224,
+        y: 3218,
+        run: true,
+    });
     alice
         .wait(
             |event| matches!(event, SessionEvent::Nearby(players) if players.iter().any(|player| player.name == "bob" && player.x == 3224 && player.y == 3218)),
@@ -78,7 +95,10 @@ fn nearby_players_chat_movement_and_logout_over_tcp() {
         .expect("observer receives the moving player's position");
     bob.send(Command::Logout);
     alice
-        .wait(|event| matches!(event, SessionEvent::Nearby(players) if players.is_empty()), 10)
+        .wait(
+            |event| matches!(event, SessionEvent::Nearby(players) if players.is_empty()),
+            10,
+        )
         .expect("last departure clears the scene");
     alice.send(Command::Logout);
 }
