@@ -498,7 +498,10 @@ impl App {
                         if game.chat_open {
                             if let Some(cmd) = game.submit_chat() {
                                 if let Command::Chat(text) = &cmd {
-                                    game.push_chat(&format!("You: {text}"));
+                                    if self.rt4.is_some() && !text.starts_with("::") {
+                                        game.push_chat("Public chat is unavailable in RT4 mode.");
+                                        return;
+                                    }
                                 }
                                 self.session.as_ref().map(|s| s.send(cmd));
                             }

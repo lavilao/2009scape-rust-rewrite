@@ -752,6 +752,7 @@ pub struct WorldState {
     pub ge: GrandExchange,
     /// Outbound channels per logged-in player (username keyed).
     pub sessions: HashMap<String, SessionSender>,
+    nearby_sent: HashMap<String, Vec<u8>>,
     /// Items lying on the ground (NPC drops, player drops).
     pub ground_items: Vec<GroundItem>,
     /// Item definitions (upstream JSON data file or the classic fallback).
@@ -810,6 +811,7 @@ impl WorldState {
             npcs,
             ge,
             sessions: HashMap::new(),
+            nearby_sent: HashMap::new(),
             item_defs: ItemDefs::fallback(),
             shop_sold: HashMap::new(),
             shop_player_stock: HashMap::new(),
@@ -941,6 +943,7 @@ impl WorldState {
     /// Registers a session channel; returns whether the player was online.
     pub fn attach_session(&mut self, username: &str, sender: SessionSender) -> bool {
         if self.players.contains_key(username) {
+            self.nearby_sent.remove(username);
             self.sessions.insert(username.to_string(), sender);
             true
         } else {
@@ -950,6 +953,7 @@ impl WorldState {
 
     pub fn detach_session(&mut self, username: &str) {
         self.sessions.remove(username);
+        self.nearby_sent.remove(username);
     }
 
     /// Queues a frame to every online player.
@@ -1100,6 +1104,7 @@ impl WorldState {
         self.tick_trades();
         self.tick_prayers();
         self.tick_quest_ground_items();
+        self.stream_players();
     }
 
     /// Burns out fires placed by firemaking (removes the object).
@@ -6460,6 +6465,48 @@ impl WorldState {
         tracing::info!(doors = count, "interactive doors seeded from the cache");
     }
 
+    fn stream_players(&mut self) {
+        for (name, tx) in &self.sessions {
+            let Some(viewer) = self.players.get(name) else {
+                continue;
+            };
+            let mut visible: Vec<_> = self
+                .players
+                .values()
+                .filter(|p| {
+                    p.username != *name
+                        && p.position.plane == viewer.position.plane
+                        && chebyshev(&viewer.position, &p.position) <= 32
+                })
+                .collect();
+            if visible.is_empty() && !self.nearby_sent.contains_key(name) {
+                continue;
+            }
+            visible
+                .sort_unstable_by_key(|p| (chebyshev(&viewer.position, &p.position), &p.username));
+            let players: Vec<_> = visible
+                .into_iter()
+                .take(255)
+                .map(|p| packets::NearbyPlayer {
+                    name: p.username.clone(),
+                    x: p.position.x,
+                    y: p.position.y,
+                    plane: p.position.plane,
+                    design: Self::visible_design(p).unwrap_or_default(),
+                })
+                .collect();
+            let frame = packets::encode_nearby(&players);
+            if self.nearby_sent.get(name) != Some(&frame) {
+                let _ = tx.send(frame.clone());
+                if players.is_empty() {
+                    self.nearby_sent.remove(name);
+                } else {
+                    self.nearby_sent.insert(name.clone(), frame);
+                }
+            }
+        }
+    }
+
     /// Handles a chat line (public chat or a `::` command).
     pub fn chat(&mut self, username: &str, text: &str) {
         let text = text.trim();
@@ -6604,8 +6651,25 @@ impl WorldState {
         if text.is_empty() {
             return;
         }
-        let line = format!("{username}: {text}");
-        self.broadcast(&packets::encode_message(&line));
+        let Some(speaker) = self.players.get(username) else {
+            return;
+        };
+        if text.chars().any(char::is_control) || text.chars().count() > 80 {
+            return;
+        }
+        let line = packets::encode_message(&format!("{username}: {text}"));
+        for (name, tx) in &self.sessions {
+            let Some(viewer) = self.players.get(name) else {
+                continue;
+            };
+            if speaker.position.plane == viewer.position.plane
+                && chebyshev(&speaker.position, &viewer.position) <= 15
+            {
+                let _ = tx.send(line.clone());
+                let who = if name == username { "" } else { username };
+                let _ = tx.send(packets::encode_speech(who, text));
+            }
+        }
     }
 
     // ---- players -------------------------------------------------------------
@@ -6718,6 +6782,7 @@ impl WorldState {
         rs2009_db::saves::store_save(&self.db, uid, &save).map_err(ServerError::Db)?;
         self.players.remove(username);
         self.sessions.remove(username);
+        self.nearby_sent.remove(username);
         Ok(true)
     }
 
@@ -7257,6 +7322,45 @@ mod tests {
         assert!(pos_frames >= 2, "one frame per step, got {pos_frames}");
         let pos = world.players.get("mover").unwrap().position;
         assert_eq!((pos.x, pos.y), (3224, 3218));
+    }
+
+    #[test]
+    fn nearby_appearance_speech_and_departure() {
+        let mut world = test_world();
+        world.login_player("alice", "pw").unwrap();
+        world.login_player("bob", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("alice", tx);
+        let (tx, mut own) = mpsc::unbounded_channel();
+        world.attach_session("bob", tx);
+        let bob = world.players.get_mut("bob").unwrap();
+        bob.appearance.gender = 1;
+        bob.appearance.kit_indices = Some([0; 7]);
+        world.stream_players();
+        let frame = rx.try_recv().unwrap();
+        let views = packets::decode_nearby(&frame[1..]).unwrap();
+        assert_eq!(views.len(), 1);
+        assert_eq!(views[0].name, "bob");
+        assert_eq!(views[0].design.gender, 1);
+        own.try_recv().unwrap();
+        world.stream_players();
+        assert!(rx.try_recv().is_err());
+        world.chat("bob", "hey");
+        for (queue, who) in [(&mut own, ""), (&mut rx, "bob")] {
+            assert_eq!(
+                queue.try_recv().unwrap(),
+                packets::encode_message("bob: hey")
+            );
+            assert_eq!(
+                queue.try_recv().unwrap(),
+                packets::encode_speech(who, "hey")
+            );
+        }
+        world.players.get_mut("bob").unwrap().position.plane = 1;
+        world.stream_players();
+        assert_eq!(rx.try_recv().unwrap(), packets::encode_nearby(&[]));
+        world.chat("bob", "out of sight");
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

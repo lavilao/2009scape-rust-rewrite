@@ -580,18 +580,20 @@ impl WorldState {
         self.send_to(username, &self.npc_list_frame_for(tile));
     }
 
-    pub(crate) fn intro_frame(player: &Player) -> Vec<u8> {
+    pub(super) fn visible_design(player: &Player) -> Option<CharacterDesign> {
         let a = &player.appearance;
-        let design = a
-            .kit_indices
+        a.kit_indices
             .map(|styles| CharacterDesign {
                 one_button: a.one_button_mouse,
                 gender: a.gender,
                 styles,
                 colors: a.body_colors,
             })
-            .filter(|design| design.valid());
-        packets::encode_intro(player.tutorial_step, design)
+            .filter(|design| design.valid())
+    }
+
+    pub(crate) fn intro_frame(player: &Player) -> Vec<u8> {
+        packets::encode_intro(player.tutorial_step, Self::visible_design(player))
     }
 
     fn set_tutorial_step(&mut self, username: &str, step: Option<u8>) {

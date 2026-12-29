@@ -110,6 +110,8 @@ pub enum Command {
 /// Events produced by the network session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
+    Nearby(Vec<rs2009_protocol::packets::NearbyPlayer>),
+    Speech(String, String),
     PlayerSequence(u16),
     OpenBank,
     Intro {
@@ -1229,6 +1231,11 @@ pub fn strip_colour_tags(line: &str) -> String {
     out
 }
 
+struct OtherPlayer {
+    view: rs2009_protocol::packets::NearbyPlayer,
+    anim: EntityAnim,
+}
+
 /// Everything the playing screen needs.
 pub struct GameState {
     pub(crate) tutorial_step: Option<u8>,
@@ -1306,6 +1313,8 @@ pub struct GameState {
     pub quest_open: bool,
     /// Whether the jukebox is visible (J toggles).
     pub music_open: bool,
+    others: std::collections::BTreeMap<String, OtherPlayer>,
+    speech: HashMap<String, (String, f32)>,
     pub chat: VecDeque<String>,
     pub chat_input: String,
     pub chat_open: bool,
@@ -1370,6 +1379,8 @@ impl GameState {
             bank_open: false,
             quest_open: false,
             music_open: false,
+            others: Default::default(),
+            speech: HashMap::new(),
             chat: VecDeque::new(),
             chat_input: String::new(),
             chat_open: false,
@@ -1386,6 +1397,24 @@ impl GameState {
     /// Applies a network event to the state.
     pub fn handle_event(&mut self, event: SessionEvent) {
         match event {
+            SessionEvent::Nearby(players) => {
+                let mut previous = std::mem::take(&mut self.others);
+                for view in players {
+                    let mut anim = previous
+                        .remove(&view.name)
+                        .map(|p| p.anim)
+                        .unwrap_or_else(EntityAnim::player);
+                    anim.record_position(view.x, view.y, view.plane, false);
+                    self.others
+                        .insert(view.name.clone(), OtherPlayer { view, anim });
+                }
+                for name in previous.keys() {
+                    self.speech.remove(name);
+                }
+            }
+            SessionEvent::Speech(name, text) => {
+                self.speech.insert(name, (strip_colour_tags(&text), 3000.0));
+            }
             SessionEvent::PlayerSequence(sequence) => self.player_anim.play_action(sequence),
             SessionEvent::Intro { step, design } => {
                 self.tutorial_step = step;
@@ -3242,48 +3271,153 @@ impl GameState {
             }
         }
 
-        // the local player: the human composite with walk/idle + attack,
-        // facing the direction of the last move
-        {
-            let (px, py) = (self.player.x, self.player.y);
-            let moved = self.player_anim.observe_position(px, py, plane, delta);
-            let keyframe = self.player_anim.update(moved, delta, &mut self.models);
-            let (rx, ry) = self.player_anim.render_position();
-            let ground = self.map.surface_height(rx + 0.5, ry + 0.5, plane);
-            self.cam3.target = [rx + 0.5, ground, ry + 0.5];
-            let design = if self.tutorial_step == Some(0) {
-                Some(self.setup.design)
-            } else {
-                self.design
-            };
-            if let Some(composite) = self.models.player_mesh(design) {
-                let verts = keyframe.and_then(|(skel_id, frame_idx)| {
-                    let skel = self.models.skeleton(skel_id)?;
-                    Some(crate::models::animate_mesh(&composite, &skel, frame_idx))
-                });
-                let verts: &[[f32; 3]] = verts.as_deref().unwrap_or(&composite.mesh.verts);
-                push_model_yaw(
+        for other in self.others.values_mut() {
+            let view = &other.view;
+            if view.plane == plane {
+                Self::place_player(
                     b,
-                    verts,
-                    &composite.mesh,
-                    rx + 0.5,
-                    ry + 0.5,
-                    ground,
-                    self.player_anim.heading.yaw(),
-                    1.0,
-                    [0.0; 3],
-                    0.0,
+                    &mut self.models,
+                    &mut self.map,
+                    &mut other.anim,
+                    (view.x, view.y, plane),
+                    Some(view.design),
+                    delta,
+                    [0.8, 0.9, 1.0],
                 );
-                // gold diamond under the player (click target aid)
-                b.actor_marker(rx, ry, ground, [1.0, 0.84, 0.0], 0.55);
-            } else {
-                b.actor_marker(rx, ry, ground, [1.0, 0.84, 0.0], 0.8);
             }
+        }
+        let design = if self.tutorial_step == Some(0) {
+            Some(self.setup.design)
+        } else {
+            self.design
+        };
+        self.cam3.target = Self::place_player(
+            b,
+            &mut self.models,
+            &mut self.map,
+            &mut self.player_anim,
+            (px, py, plane),
+            design,
+            delta,
+            [1.0, 0.84, 0.0],
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_player(
+        b: &mut mesh::MeshBuilder,
+        models: &mut ModelCache,
+        map: &mut WorldMap,
+        anim: &mut EntityAnim,
+        (px, py, plane): (u16, u16, u8),
+        design: Option<CharacterDesign>,
+        delta: f32,
+        marker: [f32; 3],
+    ) -> [f32; 3] {
+        let moved = anim.observe_position(px, py, plane, delta);
+        let keyframe = anim.update(moved, delta, models);
+        let (rx, ry) = anim.render_position();
+        let ground = map.surface_height(rx + 0.5, ry + 0.5, plane);
+        if let Some(composite) = models.player_mesh(design) {
+            let verts = keyframe.and_then(|(skel_id, frame_idx)| {
+                let skel = models.skeleton(skel_id)?;
+                Some(crate::models::animate_mesh(&composite, &skel, frame_idx))
+            });
+            let verts = verts.as_deref().unwrap_or(&composite.mesh.verts);
+            push_model_yaw(
+                b,
+                verts,
+                &composite.mesh,
+                rx + 0.5,
+                ry + 0.5,
+                ground,
+                anim.heading.yaw(),
+                1.0,
+                [0.0; 3],
+                0.0,
+            );
+            b.actor_marker(rx, ry, ground, marker, 0.55);
+        } else {
+            b.actor_marker(rx, ry, ground, marker, 0.8);
+        }
+        [rx + 0.5, ground, ry + 0.5]
+    }
+
+    fn draw_player_labels(&mut self, screen: &mut Screen, font: &mut Font) {
+        let (w, h) = (screen.width as f32, screen.height as f32);
+        let mut lines = Vec::new();
+        let mut labels = Vec::new();
+        for (who, actor) in self
+            .others
+            .iter()
+            .map(|(name, p)| (name.as_str(), Some(p)))
+            .chain(std::iter::once(("", None)))
+        {
+            let (name, anim, x, y, color) = match actor {
+                Some(p) if p.view.plane != self.player.plane => continue,
+                Some(p) => (who, &p.anim, p.view.x, p.view.y, WHITE),
+                None => (
+                    self.username.as_str(),
+                    &self.player_anim,
+                    self.player.x,
+                    self.player.y,
+                    GOLD,
+                ),
+            };
+            let (sx, sy) = if self.mode3d {
+                let (x, y) = anim.render_position();
+                let ground = self.map.surface_height(x + 0.5, y + 0.5, self.player.plane);
+                let Some((sx, sy)) =
+                    self.cam3
+                        .world_to_screen(w, h, [x + 0.5, ground + 1.65, y + 0.5])
+                else {
+                    continue;
+                };
+                (sx as i32, sy as i32 - 16)
+            } else {
+                let (sx, sy) = self.camera.world_to_screen(w, h, x, y);
+                let rad = (self.camera.zoom * 0.32).max(4.0) as i32;
+                screen.fill_rect(sx as i32 - rad, sy as i32 - rad, rad * 2, rad * 2, color);
+                screen.rect_outline(
+                    sx as i32 - rad - 1,
+                    sy as i32 - rad - 1,
+                    rad * 2 + 2,
+                    rad * 2 + 2,
+                    WHITE,
+                );
+                (sx as i32, sy as i32 - rad - 20)
+            };
+            let tw = font.width(11, name);
+            labels.push((sx - tw / 2, sy, color, name));
+            if let Some((text, _)) = self.speech.get(who) {
+                lines.push((sx, sy - 18, text.as_str()));
+            }
+        }
+        for (x, y, color, name) in labels {
+            font.draw(screen, x, y, 11, color, true, name);
+        }
+        let mut occupied: Vec<(i32, i32, i32)> = Vec::new();
+        for (sx, mut y, text) in lines {
+            let text = font.fit_prefix(14, true, text, (w as i32 - 8).max(0));
+            let width = font.width(14, text);
+            let x = (sx - width / 2).clamp(2, (w as i32 - width - 2).max(2));
+            for &(left, right, top) in &occupied {
+                if x < right && x + width > left && (y - top).abs() < 18 {
+                    y = top - 18;
+                }
+            }
+            occupied.push((x, x + width, y));
+            font.draw(screen, x + 1, y + 1, 14, BLACK, true, text);
+            font.draw(screen, x, y, 14, pack(255, 255, 0), true, text);
         }
     }
 
     /// Draws the full playing screen.
     pub fn draw(&mut self, screen: &mut Screen, font: &mut Font) {
+        self.speech.retain(|_, (_, remaining)| {
+            *remaining -= self.frame_delta_ms.max(0.0);
+            *remaining > 0.0
+        });
         if self.level_up_ms > 0.0 {
             self.level_up_ms -= self.frame_delta_ms.max(0.0);
             if self.level_up_ms <= 0.0 {
@@ -3444,31 +3578,7 @@ impl GameState {
             }
         }
 
-        // local player: gold dot with outline + name
-        let (px, py) = self
-            .camera
-            .world_to_screen(w, h, self.player.x, self.player.y);
-        let rad = (zoom * 0.32).max(4.0) as i32;
-        screen.fill_rect(px as i32 - rad, py as i32 - rad, rad * 2, rad * 2, GOLD);
-        screen.rect_outline(
-            px as i32 - rad - 1,
-            py as i32 - rad - 1,
-            rad * 2 + 2,
-            rad * 2 + 2,
-            WHITE,
-        );
-        let uname = self.username.as_str();
-        let tw = font.width(11, uname);
-        font.draw(
-            screen,
-            px as i32 - tw / 2,
-            py as i32 - rad - 20,
-            11,
-            GOLD,
-            true,
-            uname,
-        );
-
+        self.draw_player_labels(screen, font);
         self.draw_darkness(screen);
         self.draw_interface(screen, font);
     }
@@ -3574,22 +3684,7 @@ impl GameState {
             );
         }
 
-        // local player name
-        let [x, y, z] = self.cam3.target;
-        if let Some((sx, sy)) = self.cam3.world_to_screen(w, h, [x, y + 1.0, z]) {
-            let uname = self.username.as_str();
-            let tw = font.width(11, uname);
-            font.draw(
-                screen,
-                sx as i32 - tw / 2,
-                sy as i32 - 20,
-                11,
-                GOLD,
-                true,
-                uname,
-            );
-        }
-
+        self.draw_player_labels(screen, font);
         self.draw_darkness(screen);
         self.draw_interface(screen, font);
     }
@@ -3622,7 +3717,7 @@ impl GameState {
             .tutorial_step
             .and_then(rs2009_protocol::tutorial::objective)
         {
-            if self.dialogue.is_none() {
+            if self.dialogue.is_none() && !self.chat_open && self.speech.is_empty() {
                 let [x, y, w, h] =
                     Self::tutorial_chat_rect(screen.width as i32, screen.height as i32);
                 crate::app::draw_stone_panel(screen, [x, y, w, h]);
@@ -4239,6 +4334,38 @@ mod tests {
         assert_eq!(s.npcs[&1].hp_pct, 40);
         s.handle_event(SessionEvent::NpcRemove(1));
         assert!(!s.npcs.contains_key(&1));
+    }
+
+    #[test]
+    fn public_speech_draws_once_and_expires_without_hiding_history() {
+        let mut s = state();
+        s.handle_event(SessionEvent::Region {
+            x: 3222,
+            y: 3218,
+            plane: 0,
+        });
+        s.handle_event(SessionEvent::Nearby(vec![
+            rs2009_protocol::packets::NearbyPlayer {
+                name: "bob".into(),
+                x: 3224,
+                y: 3218,
+                plane: 0,
+                design: CharacterDesign::default(),
+            },
+        ]));
+        s.handle_event(SessionEvent::Message("bob: hello".into()));
+        s.handle_event(SessionEvent::Speech("bob".into(), "hello".into()));
+        let mut screen = Screen::new(765, 503);
+        let mut font = Font::embedded();
+        s.draw_player_labels(&mut screen, &mut font);
+        assert!(screen.buf.iter().any(|&p| p == pack(255, 255, 0)));
+        s.frame_delta_ms = 3100.0;
+        s.draw(&mut screen, &mut font);
+        assert!(s.speech.is_empty());
+        assert_eq!(s.chat.len(), 1);
+        s.handle_event(SessionEvent::Speech("bob".into(), "bye".into()));
+        s.handle_event(SessionEvent::Nearby(Vec::new()));
+        assert!(s.others.is_empty() && s.speech.is_empty());
     }
 
     #[test]
