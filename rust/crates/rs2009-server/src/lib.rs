@@ -14,16 +14,20 @@
 //! The tick engine runs at exactly **600 ms** with drift compensation
 //! (interval is measured from tick *start*, matching upstream's schedule).
 
+pub mod agility;
 pub mod bosses;
 pub mod combat;
+pub mod conditions;
 pub mod dyes;
 pub mod fletching;
 pub mod ge;
+pub mod godbooks;
 pub mod herblore;
 pub mod items;
 pub mod jewellery;
 pub mod js5_fileserver;
 pub mod lamps;
+pub mod lights;
 pub mod login_service;
 pub mod movement;
 pub mod net;
@@ -35,6 +39,7 @@ pub mod runecrafting;
 pub mod shops;
 pub mod skilling;
 pub mod skills;
+pub mod thieving;
 pub mod world;
 
 use rs2009_config::{ClientConfig, WorldProps};

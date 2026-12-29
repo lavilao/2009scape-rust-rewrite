@@ -87,6 +87,38 @@ pub struct Player {
     /// Boss kill counters (#111), indexed by the family ordinal in
     /// [`crate::bosses::BOSSES`].
     pub boss_kills: [u32; crate::bosses::BOSS_COUNT],
+    /// Last darkness overlay id sent to this player (#110); 255 = none sent.
+    pub dark_overlay: u8,
+    /// God book being filled (#108): index into `godbooks::BOOKS`, or 255.
+    pub god_book: u8,
+    /// Pages already in that book as a 4-bit mask (#108).
+    pub god_pages: u8,
+    /// Filled book chosen for the preach menu (#108).
+    pub pending_book: Option<u8>,
+    /// Jossik's book-sale menu is open (#108).
+    pub pending_jossik: bool,
+    /// Tick until which the player is stunned by a failed pickpocket (#70).
+    pub stunned_until: u64,
+    /// Completed Agility course laps (#66), persisted in saves.
+    pub agility_laps: u32,
+    /// Gnome course obstacle bits passed in the current lap (#66).
+    pub course_flags: u8,
+    /// Fractional run energy carried between drains/restores (#66).
+    pub run_energy_frac: f32,
+    /// Poison severity (#75): 0 = not poisoned.
+    pub poison_severity: u16,
+    /// Ticks until the next poison hit (#75).
+    pub poison_ticks: u16,
+    /// Remaining disease hits (#75): 0 = healthy.
+    pub disease_hits: u8,
+    /// Ticks until the next disease hit (#75).
+    pub disease_ticks: u16,
+    /// Remaining poison immunity ticks (#75).
+    pub poison_immunity_ticks: u32,
+    /// Remaining movement lock from bind/snare/entangle (#75).
+    pub freeze_ticks: u16,
+    /// Remaining teleblock ticks (#75).
+    pub teleblock_ticks: u16,
 }
 
 impl Player {
@@ -146,6 +178,22 @@ impl Player {
                 }
                 counts
             },
+            dark_overlay: 255,
+            god_book: save.god_book,
+            god_pages: save.god_pages,
+            pending_book: None,
+            pending_jossik: false,
+            stunned_until: 0,
+            agility_laps: save.agility_laps,
+            course_flags: 0,
+            run_energy_frac: 0.0,
+            poison_severity: save.poison_severity,
+            poison_ticks: save.poison_ticks,
+            disease_hits: save.disease_hits,
+            disease_ticks: save.disease_ticks,
+            poison_immunity_ticks: save.poison_immunity_ticks,
+            freeze_ticks: save.freeze_ticks,
+            teleblock_ticks: save.teleblock_ticks,
         };
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
@@ -174,6 +222,16 @@ impl Player {
                 .filter(|(_, kills)| **kills > 0)
                 .map(|(boss, kills)| (boss as u8, *kills))
                 .collect(),
+            god_book: self.god_book,
+            god_pages: self.god_pages,
+            agility_laps: self.agility_laps,
+            poison_severity: self.poison_severity,
+            poison_ticks: self.poison_ticks,
+            disease_hits: self.disease_hits,
+            disease_ticks: self.disease_ticks,
+            poison_immunity_ticks: self.poison_immunity_ticks,
+            freeze_ticks: self.freeze_ticks,
+            teleblock_ticks: self.teleblock_ticks,
         }
     }
 
@@ -184,16 +242,37 @@ impl Player {
         *slot
     }
 
-    /// Consumes run energy for a distance. 1 energy per tile run is the
-    /// classic approximation (doubled when carrying weight — not modelled).
+    /// Consumes run energy for a distance using the upstream 0.55 a tile
+    /// rate (#66, `WalkingQueue.getEnergyDrainRate`).
     pub fn drain_run_energy(&mut self, tiles: usize) {
-        self.run_energy = self.run_energy.saturating_sub(tiles as u8);
+        let exact = self.run_energy as f32 + self.run_energy_frac
+            - crate::agility::ENERGY_DRAIN_PER_TILE * tiles as f32;
+        let exact = exact.max(0.0);
+        self.run_energy = exact.floor() as u8;
+        self.run_energy_frac = if self.run_energy == 0 {
+            0.0
+        } else {
+            exact - self.run_energy as f32
+        };
     }
 
-    /// Full tick regen every N ticks.
-    pub fn energy_tick(&mut self, tick: u64) {
-        if tick % 30 == 0 && self.run_energy < 100 {
-            self.run_energy += 1;
+    /// Restores run energy every tick at the upstream rate
+    /// `100 / ((175 - Agility) / 0.6)` (#66).
+    pub fn energy_tick(&mut self, _tick: u64) {
+        if self.run_energy >= 100 {
+            self.run_energy_frac = 0.0;
+            return;
+        }
+        let agility = self.skills.levels()[skill_id::AGILITY];
+        let exact = self.run_energy as f32
+            + self.run_energy_frac
+            + crate::agility::energy_restore_per_tick(agility);
+        if exact >= 100.0 {
+            self.run_energy = 100;
+            self.run_energy_frac = 0.0;
+        } else {
+            self.run_energy = exact.floor() as u8;
+            self.run_energy_frac = exact - self.run_energy as f32;
         }
     }
 
@@ -276,12 +355,39 @@ mod tests {
     #[test]
     fn energy_drains_and_regen() {
         let mut p = Player::from_save(1, "t", Rights::Player, IronManMode::None, &save(), 0);
+        // upstream drain: 0.55 a tile -> 100 - 16.5 = 83.5 -> shown as 83
         p.drain_run_energy(30);
-        assert_eq!(p.run_energy, 70);
-        for tick in 1..91 {
+        assert_eq!(p.run_energy, 83);
+        // level 1 restore: 60 / (175 - 1) = 0.3448 a tick
+        for tick in 1..=10 {
             p.energy_tick(tick);
         }
-        assert_eq!(p.run_energy, 73, "+1 per 30 ticks (30, 60, 90)");
+        assert_eq!(p.run_energy, 86, "83.5 + 10 * 0.3448 = 86.95");
+        for tick in 11..=90 {
+            p.energy_tick(tick);
+        }
+        assert_eq!(p.run_energy, 100);
+    }
+
+    #[test]
+    fn energy_restore_scales_with_agility() {
+        let save = save();
+        let mut low = Player::from_save(1, "low", Rights::Player, IronManMode::None, &save, 0);
+        let mut high = Player::from_save(2, "high", Rights::Player, IronManMode::None, &save, 0);
+        low.run_energy = 50;
+        high.run_energy = 50;
+        high.skills.add_xp(skill_id::AGILITY, 13_034_431.0, 1.0);
+        for tick in 1..=20 {
+            low.energy_tick(tick);
+            high.energy_tick(tick);
+        }
+        assert!(
+            high.run_energy > low.run_energy,
+            "agility speeds energy restore"
+        );
+        // low: 50 + 20 * 0.3448 = 56.9 -> 56; high (99): 50 + 20 * 0.7895 = 65.8 -> 65
+        assert_eq!(low.run_energy, 56);
+        assert_eq!(high.run_energy, 65);
     }
 
     #[test]

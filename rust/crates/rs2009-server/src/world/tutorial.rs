@@ -203,6 +203,7 @@ impl WorldState {
                         obj_id: loc.obj_id,
                         position: tile,
                         respawn_at: None,
+                        restore_id: None,
                     });
                 }
             }
@@ -235,6 +236,8 @@ impl WorldState {
                 respawn_at: None,
                 wander_cooldown: 0,
                 target: None,
+                poison_severity: 0,
+                poison_ticks: 0,
             });
         }
         // Keep the original visible spot NPC; use the fishing engine at its tile.
@@ -247,6 +250,7 @@ impl WorldState {
                 obj_id: crate::skilling::OBJECT_FISHING_SPOT,
                 position: npc.position,
                 respawn_at: None,
+                restore_id: None,
             });
         }
         self.tutorial_enabled = true;

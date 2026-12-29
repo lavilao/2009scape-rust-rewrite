@@ -66,6 +66,7 @@ pub enum Command {
     Chat(String),
     AttackNpc(u16),
     NpcTalk(u16),
+    Pickpocket(u16),
     Pickup {
         x: u16,
         y: u16,
@@ -123,6 +124,7 @@ pub enum SessionEvent {
     LoginFailed(u8),
     Message(String),
     RunEnergy(u8),
+    Overlay(u8),
     Skill {
         skill: u8,
         level: u8,
@@ -447,10 +449,113 @@ pub fn object_verb(obj_id: u16) -> &'static str {
         3014..=3026 => "Open",
         3028 | 3030 => "Climb-up",
         3029 | 3031 => "Climb-down", // range
-        2644 => "Spin",              // spinning wheel
-        2716 => "Operate",           // mill hopper
+        4706 | 4708 | 2561 | 6163 | 34384 | 4874 | 6166 | 635 | 6574 | 34383 | 2560 | 14011
+        | 7053 | 34387 | 2563 | 4278 | 4277 | 4705 | 4707 | 17031 | 2565 | 6164 | 34382 | 34386
+        | 2562 | 6162 | 34385 | 4878 | 4877 | 4876 | 4875 | 19127 => "Steal-from",
+        2566..=2570 | 2573 => "Search", // thievable chests (#70)
+        // Agility course obstacles and shortcuts (#66)
+        2295 | 2296 | 9322 | 9324 | 35997 | 35999 => "Walk-across",
+        2332 | 3931 | 3932 | 3933 => "Cross",
+        2285
+        | 2286
+        | 11844
+        | 993
+        | 3730
+        | 7527
+        | 12982
+        | 19222
+        | 22302
+        | 29460
+        | 33842
+        | 34776
+        | 39508..=39510 => "Climb-over",
+        35970 => "Climb",
+        2312 => "Walk-on",
+        2314 | 2315 => "Climb-down",
+        154 | 4058 => "Squeeze-through",
+        9300 => "Jump-over",
+        2644 => "Spin",    // spinning wheel
+        2716 => "Operate", // mill hopper
         _ => "Use",
     }
+}
+
+/// True when the NPC has a "Pickpocket" option (#70), mirroring the
+/// upstream `Pickpockets.kt` id lists.
+pub fn is_pickpocketable(npc_id: u16) -> bool {
+    matches!(
+        npc_id,
+        1..=6
+            | 16
+            | 24
+            | 25
+            | 170
+            | 1086
+            | 2683
+            | 2684
+            | 3224
+            | 3915
+            | 3226
+            | 3227
+            | 5924
+            | 5923
+            | 7
+            | 1757
+            | 1758
+            | 1714
+            | 1715
+            | 15
+            | 18
+            | 187
+            | 2267..=2269
+            | 8122
+            | 5752..=5768
+            | 2234
+            | 2235
+            | 3299
+            | 9
+            | 32
+            | 206
+            | 296..=299
+            | 344..=346
+            | 368
+            | 678
+            | 812
+            | 2699..=2703
+            | 3228..=3233
+            | 3241
+            | 3407
+            | 3408
+            | 4307..=4311
+            | 5919
+            | 5920
+            | 1305
+            | 1306
+            | 1308..=1314
+            | 2462
+            | 1880
+            | 1881
+            | 6174
+            | 1926
+            | 1921
+            | 23
+            | 26
+            | 34
+            | 1905
+            | 20
+            | 2256
+            | 66..=68
+            | 159..=161
+            | 168
+            | 169
+            | 2249..=2251
+            | 2371
+            | 2649
+            | 2650
+            | 6002
+            | 6004
+            | 21
+    )
 }
 
 /// The display name of a seeded world object (issue #92).
@@ -474,6 +579,35 @@ pub fn object_name(obj_id: u16) -> &'static str {
         3045 => "Bank booth",
         2644 => "Spinning wheel",
         2716 => "Hopper",
+        4706 | 4708 => "Vegetable stall",
+        2561 | 6163 | 34384 => "Baker's stall",
+        4874 | 6166 => "Crafting stall",
+        635 | 6574 => "Tea stall",
+        34383 | 2560 => "Silk stall",
+        14011 => "Wine stall",
+        7053 => "Market stall",
+        34387 | 2563 | 4278 => "Fur stall",
+        4277 | 4705 | 4707 => "Fish stall",
+        17031 => "Crossbow stall",
+        2565 | 6164 | 34382 => "Silver stall",
+        34386 => "Spice stall",
+        2562 | 6162 | 34385 => "Gem stall",
+        4878 => "Scimitar stall",
+        4877 => "Magic stall",
+        4876 => "General stall",
+        4875 => "Food stall",
+        19127 => "Candles stall",
+        2566..=2570 | 2573 => "Chest",
+        2295 | 2296 | 9322 | 9324 | 35997 | 35999 | 2332 | 3931 | 3932 | 3933 => "Log balance",
+        2285 | 2286 => "Obstacle net",
+        35970 | 2314 | 2315 => "Tree branch",
+        2312 => "Balancing rope",
+        154 | 4058 => "Obstacle pipe",
+        11844 => "Crumbling wall",
+        9300 => "Fence",
+        993 | 3730 | 7527 | 12982 | 19222 | 22302 | 29460 | 33842 | 34776 | 39508..=39510 => {
+            "Stile"
+        }
         _ => "Object",
     }
 }
@@ -565,6 +699,11 @@ pub fn item_action_for(item_id: u16) -> u8 {
         315 | 319 | 325 | 333 | 339 | 347 | 355 | 361 | 373 | 379 | 385 | 1969 | 2309 => {
             item_action::EAT
         }
+        // poison cures / antidotes / karambwan (#75): clicked to eat/drink
+        464 | 465 | 2446 | 175 | 177 | 179 | 5943 | 5945 | 5947 | 5949 | 5952 | 5954 | 5956
+        | 5958 | 2448 | 181 | 183 | 185 | 10925 | 10927 | 10929 | 10931 | 4417 | 4419 | 4421
+        | 4423 | 4842 | 4844 | 4846 | 4848 | 11437 | 11439 | 11433 | 11435 | 11501 | 11503
+        | 11473 | 11475 | 3146 => item_action::EAT,
         // bones
         526 | 532 => item_action::BURY,
         // logs
@@ -582,6 +721,14 @@ pub fn item_action_for(item_id: u16) -> u8 {
         // grimy herbs (Herblore #67): left-click cleans them
         199 | 201 | 203 | 205 | 207 | 209 | 211 | 213 | 215 | 217 | 219 | 1525 | 1527 | 1529
         | 1531 | 1533 | 2485 | 3049 | 3051 | 12174 => item_action::CLEAN,
+        // lit light sources (#110): left-click extinguishes them
+        33 | 32 | 594 | 4531 | 4534 | 4524 | 4539 | 4550 | 4702 | 9065 | 5013 => {
+            item_action::EXTINGUISH
+        }
+        // damaged god books (#108): left-click checks the pages
+        3839 | 3841 | 3843 => item_action::CHECK,
+        // filled god books (#108): left-click preaches
+        3840 | 3842 | 3844 => item_action::PREACH,
         _ => item_action::EQUIP,
     }
 }
@@ -589,6 +736,9 @@ pub fn item_action_for(item_id: u16) -> u8 {
 /// The menu label of an inventory item's primary action (issue #92) —
 /// the real 2009 option names.
 pub fn item_action_label(item_id: u16) -> &'static str {
+    if is_drink_item(item_id) {
+        return "Drink";
+    }
     match item_action_for(item_id) {
         item_action::EAT => "Eat",
         item_action::BURY => "Bury",
@@ -598,6 +748,9 @@ pub fn item_action_label(item_id: u16) -> &'static str {
         item_action::RUB => "Rub",
         item_action::LOCATE => "Locate",
         item_action::CLEAN => "Clean",
+        item_action::EXTINGUISH => "Extinguish",
+        item_action::CHECK => "Check",
+        item_action::PREACH => "Preach",
         item_action::SMELT => "Smelt",
         item_action::SMITH => "Smith",
         item_action::DROP => "Drop",
@@ -605,6 +758,48 @@ pub fn item_action_label(item_id: u16) -> &'static str {
         item_action::EQUIP => "Wear",
         _ => "Use",
     }
+}
+
+/// True for curative potion/mix items (#75): their menu verb is "Drink".
+pub fn is_drink_item(item_id: u16) -> bool {
+    matches!(
+        item_id,
+        2446 | 175
+            | 177
+            | 179
+            | 5943
+            | 5945
+            | 5947
+            | 5949
+            | 5952
+            | 5954
+            | 5956
+            | 5958
+            | 2448
+            | 181
+            | 183
+            | 185
+            | 10925
+            | 10927
+            | 10929
+            | 10931
+            | 4417
+            | 4419
+            | 4421
+            | 4423
+            | 4842
+            | 4844
+            | 4846
+            | 4848
+            | 11437
+            | 11439
+            | 11433
+            | 11435
+            | 11501
+            | 11503
+            | 11473
+            | 11475
+    )
 }
 
 /// True for the enchanted jewellery pieces of upstream
@@ -878,6 +1073,7 @@ pub enum MenuAction {
     Walk(u16, u16),
     Attack(u16),
     Talk(u16),
+    Pickpocket(u16),
     Pickup(u16, u16, u16),
     Examine(String),
     Tab(&'static str),
@@ -1098,6 +1294,9 @@ pub struct GameState {
     pub chat_input: String,
     pub chat_open: bool,
     pub run_energy: u8,
+    /// Darkness overlay in a dark zone (#110): 0 clear, 96 darkness,
+    /// 97 dim, 98 medium.
+    pub overlay: u8,
     pub click_marker: Option<(u16, u16)>,
     pub fps: u32,
     pub(crate) show_debug: bool,
@@ -1159,6 +1358,7 @@ impl GameState {
             chat_input: String::new(),
             chat_open: false,
             run_energy: 100,
+            overlay: 0,
             click_marker: None,
             fps: 0,
             show_debug: false,
@@ -1180,6 +1380,7 @@ impl GameState {
             }
             SessionEvent::Message(text) => self.push_chat(&text),
             SessionEvent::RunEnergy(e) => self.run_energy = e,
+            SessionEvent::Overlay(id) => self.overlay = id,
             SessionEvent::Skill { skill, level, xp } => {
                 if let Some(state) = self.skills.get_mut(skill as usize) {
                     let previous = state.level;
@@ -1769,6 +1970,13 @@ impl GameState {
                         action: MenuAction::Talk(index),
                     });
                 }
+                if is_pickpocketable(view.npc_id) {
+                    entries.push(MenuEntry {
+                        action_label: "Pickpocket",
+                        target: name.clone(),
+                        action: MenuAction::Pickpocket(index),
+                    });
+                }
                 entries.push(MenuEntry {
                     action_label: "Attack",
                     target: name.clone(),
@@ -1870,6 +2078,7 @@ impl GameState {
                 Some(Command::AttackNpc(index))
             }
             MenuAction::Talk(index) => Some(Command::NpcTalk(index)),
+            MenuAction::Pickpocket(index) => Some(Command::Pickpocket(index)),
             MenuAction::Pickup(x, y, item) => Some(Command::Pickup {
                 x,
                 y,
@@ -3241,6 +3450,7 @@ impl GameState {
             uname,
         );
 
+        self.draw_darkness(screen);
         self.draw_interface(screen, font);
     }
 
@@ -3360,7 +3570,26 @@ impl GameState {
             );
         }
 
+        self.draw_darkness(screen);
         self.draw_interface(screen, font);
+    }
+
+    /// Draws the darkness overlay (#110) over the world view, under the HUD.
+    fn draw_darkness(&self, screen: &mut Screen) {
+        let alpha = match self.overlay {
+            96 => 235,
+            97 => 150,
+            98 => 90,
+            _ => return,
+        };
+        screen.blend_rect(
+            0,
+            0,
+            screen.width as i32,
+            screen.height as i32,
+            BLACK,
+            alpha,
+        );
     }
 
     fn draw_interface(&mut self, screen: &mut Screen, font: &mut Font) {
@@ -4418,6 +4647,51 @@ mod tests {
     }
 
     #[test]
+    fn agility_course_and_shortcut_objects_are_wired() {
+        // Gnome Stronghold obstacles (#66)
+        assert_eq!(object_verb(2295), "Walk-across");
+        assert_eq!(object_name(2295), "Log balance");
+        assert_eq!(object_verb(2285), "Climb-over");
+        assert_eq!(object_name(2285), "Obstacle net");
+        assert_eq!(object_verb(35970), "Climb");
+        assert_eq!(object_name(35970), "Tree branch");
+        assert_eq!(object_verb(2312), "Walk-on");
+        assert_eq!(object_name(2312), "Balancing rope");
+        assert_eq!(object_verb(2314), "Climb-down");
+        assert_eq!(object_name(2315), "Tree branch");
+        assert_eq!(object_verb(2286), "Climb-over");
+        assert_eq!(object_verb(154), "Squeeze-through");
+        assert_eq!(object_name(4058), "Obstacle pipe");
+        // shortcuts
+        assert_eq!(object_verb(2332), "Cross");
+        assert_eq!(object_name(2296), "Log balance");
+        assert_eq!(object_verb(11844), "Climb-over");
+        assert_eq!(object_name(11844), "Crumbling wall");
+        assert_eq!(object_verb(9300), "Jump-over");
+        assert_eq!(object_name(9300), "Fence");
+        assert_eq!(object_verb(993), "Climb-over");
+        assert_eq!(object_name(19222), "Stile");
+    }
+
+    #[test]
+    fn pickpocket_menu_and_stall_objects_are_wired() {
+        // upstream Pickpockets id lists reach the client menu (#70)
+        assert!(is_pickpocketable(1)); // Man
+        assert!(is_pickpocketable(1714)); // male H.A.M. member
+        assert!(is_pickpocketable(21)); // Hero
+        assert!(!is_pickpocketable(0)); // Hans
+        assert!(!is_pickpocketable(50)); // King Black Dragon
+                                         // stalls use the "Steal-from" verb and their real names
+        assert_eq!(object_verb(4706), "Steal-from");
+        assert_eq!(object_name(4706), "Vegetable stall");
+        assert_eq!(object_verb(14011), "Steal-from");
+        assert_eq!(object_name(14011), "Wine stall");
+        // thievable chests are searchable
+        assert_eq!(object_verb(2566), "Search");
+        assert_eq!(object_name(2570), "Chest");
+    }
+
+    #[test]
     fn object_menu_uses_the_real_verb() {
         let mut s = state();
         s.objects.push(ObjectView {
@@ -4960,7 +5234,15 @@ mod tests {
         assert_eq!(item_action_for(1511), item_action::LIGHT); // logs
         assert_eq!(item_action_for(317), item_action::COOK); // raw shrimp
         assert_eq!(item_action_for(1277), item_action::EQUIP); // sword
-                                                               // every upstream lamp (#112) rubs instead of equipping
+        assert_eq!(item_action_for(33), item_action::EXTINGUISH); // lit candle
+        assert_eq!(item_action_for(4539), item_action::EXTINGUISH); // lit oil lantern
+        assert_eq!(item_action_label(4550), "Extinguish"); // bullseye lantern
+        assert_eq!(item_action_for(36), item_action::EQUIP); // unlit candle
+        assert_eq!(item_action_for(3839), item_action::CHECK); // damaged book
+        assert_eq!(item_action_label(3841), "Check");
+        assert_eq!(item_action_for(3840), item_action::PREACH); // holy book
+        assert_eq!(item_action_label(3844), "Preach");
+        // every upstream lamp (#112) rubs instead of equipping
         for lamp in [
             2528, 4447, 12627, 12628, 13227, 11137, 11139, 11141, 11753, 11754, 11755, 11185,
             11186, 11187, 14574, 14575, 14576, 14580, 14581, 14582, 14633, 14634, 14635,
@@ -5250,5 +5532,23 @@ mod tests {
             walking,
             "run toggle changes the orb art"
         );
+    }
+
+    #[test]
+    fn condition_cure_items_are_eaten_and_potions_are_drunk() {
+        // antipoison / antidote / relicym potions use the Drink verb (#75)
+        assert_eq!(item_action_for(175), item_action::EAT);
+        assert_eq!(item_action_label(175), "Drink");
+        assert_eq!(item_action_for(2448), item_action::EAT);
+        assert_eq!(item_action_label(2448), "Drink");
+        assert_eq!(item_action_label(4842), "Drink");
+        assert_eq!(item_action_label(5952), "Drink");
+        // strange fruit and poison karambwan are eaten
+        assert_eq!(item_action_for(464), item_action::EAT);
+        assert_eq!(item_action_label(464), "Eat");
+        assert_eq!(item_action_for(3146), item_action::EAT);
+        assert_eq!(item_action_label(3146), "Eat");
+        // ordinary items still equip
+        assert_eq!(item_action_for(1205), item_action::EQUIP);
     }
 }

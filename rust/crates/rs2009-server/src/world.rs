@@ -375,6 +375,10 @@ pub struct LiveNpc {
     pub wander_cooldown: u8,
     /// Player this NPC is fighting (retaliation target).
     pub target: Option<String>,
+    /// Poison severity applied to this NPC (#75): 0 = not poisoned.
+    pub poison_severity: u16,
+    /// Ticks until the next poison hit on this NPC (#75).
+    pub poison_ticks: u16,
 }
 
 impl LiveNpc {
@@ -428,6 +432,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .into_iter()
         .chain(crate::shops::shop_npc_spawns())
         .chain(farm_npc_spawns())
+        .chain(crate::conditions::condition_npc_spawns())
         .collect();
     // curated actors (quest/shop/farm) are authoritative: drop every
     // upstream spawn that shares one of their ids, so tests and players
@@ -658,6 +663,8 @@ pub struct LiveObject {
     pub position: Position,
     /// None = ready, Some(tick) = depleted until that tick.
     pub respawn_at: Option<u64>,
+    /// Object id restored when a transformed object refills (#70 stalls/chests).
+    pub restore_id: Option<u16>,
 }
 
 impl LiveObject {
@@ -790,6 +797,8 @@ impl WorldState {
                     respawn_at: None,
                     wander_cooldown: rand::thread_rng().gen_range(3..10),
                     target: None,
+                    poison_severity: 0,
+                    poison_ticks: 0,
                 });
             }
         }
@@ -838,15 +847,28 @@ impl WorldState {
                         despawn_at: u64::MAX, // quest items never despawn
                     });
                 }
+                // condition slice (#75): antipoison + weapon poison on the
+                // Lumbridge Castle kitchen table so the feature is reachable
+                for &(item_id, amount, x, y) in crate::conditions::CONDITION_GROUND_ITEMS {
+                    items.push(GroundItem {
+                        item_id,
+                        amount,
+                        position: Position { x, y, plane: 0 },
+                        despawn_at: u64::MAX,
+                    });
+                }
                 items
             },
             objects: {
                 let mut objects: Vec<LiveObject> = lumbridge_skill_objects()
                     .into_iter()
+                    .chain(crate::thieving::seeded_objects())
+                    .chain(crate::agility::seeded_objects())
                     .map(|(obj_id, position)| LiveObject {
                         obj_id,
                         position,
                         respawn_at: None,
+                        restore_id: None,
                     })
                     .collect();
                 // quest/skill objects: wheat patch, mill hopper, furnace,
@@ -872,6 +894,7 @@ impl WorldState {
                         obj_id,
                         position: Position { x, y, plane: 0 },
                         respawn_at: None,
+                        restore_id: None,
                     });
                 }
                 // runecrafting (#59): the six F2P altar ruins, their
@@ -885,6 +908,7 @@ impl WorldState {
                         obj_id,
                         position: Position { x, y, plane: 0 },
                         respawn_at: None,
+                        restore_id: None,
                     });
                 }
                 objects
@@ -1162,10 +1186,18 @@ impl WorldState {
         for obj in self.objects.iter_mut() {
             if obj.respawn_at.is_some_and(|at| tick >= at) {
                 obj.respawn_at = None;
+                if let Some(restore) = obj.restore_id.take() {
+                    obj.obj_id = restore;
+                }
             }
         }
         for obj in regrown {
-            self.broadcast(&packets::encode_object_update(&obj.view()));
+            let view = LiveObject {
+                obj_id: obj.restore_id.unwrap_or(obj.obj_id),
+                restore_id: None,
+                ..obj
+            };
+            self.broadcast(&packets::encode_object_update(&view.view()));
         }
     }
 
@@ -1318,6 +1350,7 @@ impl WorldState {
         }
     }
 
+<<<<<<< HEAD
     /// Queue an interaction behind a validated path. The action is checked again
     /// on arrival, in case the NPC moved or the object disappeared.
     fn approach_interaction(&mut self, username:&str, target:Position, action:Interaction, door:bool) -> bool {
@@ -1340,6 +1373,526 @@ impl WorldState {
         true
     }
 
+=======
+    // ---- combat conditions (#75) ------------------------------------------
+
+    /// Applies poison with the given severity. Returns true when the poison
+    /// timer was newly started or raised (upstream `applyPoison`).
+    pub fn apply_poison(&mut self, username: &str, severity: u16) -> bool {
+        let newly = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if severity == 0 || player.poison_immunity_ticks > 0 {
+                return false;
+            }
+            if player.poison_severity > severity {
+                return false;
+            }
+            let newly = player.poison_severity == 0;
+            player.poison_severity = severity;
+            if newly {
+                player.poison_ticks = crate::conditions::POISON_INTERVAL;
+            }
+            newly
+        };
+        if newly {
+            self.message(username, "You have been poisoned.");
+        }
+        true
+    }
+
+    /// Applies disease: 25 hits every 30 ticks (upstream `Disease.kt`).
+    pub fn apply_disease(&mut self, username: &str) -> bool {
+        {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if player.disease_hits > 0 {
+                return false;
+            }
+            player.disease_hits = crate::conditions::DISEASE_HITS;
+            player.disease_ticks = crate::conditions::DISEASE_INTERVAL;
+        }
+        self.message(username, "You have become diseased.");
+        true
+    }
+
+    /// Locks the player's movement for `ticks` (bind/snare/entangle, #75).
+    pub fn apply_bind(&mut self, username: &str, ticks: u16) -> bool {
+        let newly = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            let newly = player.freeze_ticks == 0;
+            player.freeze_ticks = player.freeze_ticks.max(ticks);
+            player.walk_target = None;
+            player.walk_path.clear();
+            newly
+        };
+        if newly {
+            self.message(username, "A magical force stops you from moving!");
+        }
+        true
+    }
+
+    /// Blocks all teleports for `ticks` (teleblock, #75).
+    pub fn apply_teleblock(&mut self, username: &str, ticks: u16) -> bool {
+        let newly = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            let newly = player.teleblock_ticks == 0;
+            player.teleblock_ticks = player.teleblock_ticks.max(ticks);
+            newly
+        };
+        if newly {
+            self.message(username, "You have been teleblocked.");
+        }
+        true
+    }
+
+    /// Handles a player death: keeps the 3 most valuable stacks, drops the
+    /// rest at the death tile under a 2-minute gravestone, clears conditions
+    /// and respawns the player (#75).
+    pub fn kill_player(&mut self, username: &str) {
+        let Some(player) = self.players.get(username) else {
+            return;
+        };
+        let death_pos = player.position;
+        let respawn = tutorial::respawn(player).unwrap_or(SPAWN);
+        let inv_len = player.inventory.len();
+        let combined: Vec<(u16, u32)> = player
+            .inventory
+            .iter()
+            .chain(player.equipment.iter())
+            .map(|s| (s.id, s.amount))
+            .collect();
+        let values: Vec<u32> = combined
+            .iter()
+            .map(|(id, _)| self.item_defs.get(*id).map(|d| d.shop_price).unwrap_or(0))
+            .collect();
+        let kept = crate::conditions::kept_indices(&values);
+        let mut keep_flags = vec![false; combined.len()];
+        for idx in kept {
+            if let Some(flag) = keep_flags.get_mut(idx) {
+                *flag = true;
+            }
+        }
+        let mut inv_new = Vec::new();
+        let mut equip_new = Vec::new();
+        let mut drops: Vec<(u16, u32)> = Vec::new();
+        for (i, (id, amount)) in combined.iter().enumerate() {
+            if keep_flags[i] {
+                if i < inv_len {
+                    inv_new.push(ItemStack {
+                        id: *id,
+                        amount: *amount,
+                    });
+                } else {
+                    equip_new.push(ItemStack {
+                        id: *id,
+                        amount: *amount,
+                    });
+                }
+            } else {
+                drops.push((*id, *amount));
+            }
+        }
+        let despawn_at = self.tick_count + crate::conditions::GRAVESTONE_TICKS;
+        let Some(player) = self.players.get_mut(username) else {
+            return;
+        };
+        player.inventory = inv_new;
+        player.equipment = equip_new;
+        player.current_hp = player.max_hp();
+        player.position = respawn;
+        player.walk_target = None;
+        player.walk_path.clear();
+        player.combat_target = None;
+        player.skill_action = None;
+        player.skilling_cooldown = 0;
+        player.stunned_until = 0;
+        player.poison_severity = 0;
+        player.poison_ticks = 0;
+        player.disease_hits = 0;
+        player.disease_ticks = 0;
+        player.poison_immunity_ticks = 0;
+        player.freeze_ticks = 0;
+        player.teleblock_ticks = 0;
+        player.active_prayers = 0;
+        for (item_id, amount) in drops.iter() {
+            self.ground_items.push(GroundItem {
+                item_id: *item_id,
+                amount: *amount,
+                position: death_pos,
+                despawn_at,
+            });
+            self.broadcast(&packets::encode_ground_item_spawn(&GroundItemView {
+                x: death_pos.x,
+                y: death_pos.y,
+                plane: death_pos.plane,
+                item_id: *item_id,
+                amount: *amount,
+            }));
+        }
+        self.message(username, "Oh dear, you are dead!");
+        if !drops.is_empty() {
+            self.message(
+                username,
+                "Because of your current gravestone, you have 2 minutes to get your items back.",
+            );
+        }
+        self.send_to(
+            username,
+            &packets::encode_player_pos(respawn.x, respawn.y, respawn.plane),
+        );
+        self.send_item_panels(username);
+        self.update_darkness(username);
+    }
+
+    /// Moves the player to a course/shortcut destination without the
+    /// teleport flavour message (#66).
+    fn move_player_to(&mut self, username: &str, pos: Position) {
+        if let Some(player) = self.players.get_mut(username) {
+            player.walk_target = None;
+            player.combat_target = None;
+            player.skill_action = None;
+            player.skilling_cooldown = 0;
+            player.walk_path.clear();
+            player.position = pos;
+        }
+        self.send_to(
+            username,
+            &packets::encode_player_pos(pos.x, pos.y, pos.plane),
+        );
+        self.update_darkness(username);
+    }
+
+    /// Crosses one Gnome Stronghold course obstacle (#66,
+    /// `GnomeStrongholdCourse.kt`).
+    fn cross_course_obstacle(&mut self, username: &str, obj_id: u16) -> bool {
+        let Some(obstacle) = crate::agility::course_obstacle(obj_id) else {
+            return false;
+        };
+        let Some(from) = self.players.get(username).map(|p| p.position) else {
+            return false;
+        };
+        let Some(dest) = crate::agility::course_destination(obj_id, from) else {
+            return false;
+        };
+        if !obstacle.start_msg.is_empty() {
+            self.message(username, obstacle.start_msg);
+        }
+        self.play_sequence(username, obstacle.anim);
+        self.move_player_to(username, dest);
+        if !obstacle.end_msg.is_empty() {
+            self.message(username, obstacle.end_msg);
+        }
+        self.add_player_xp(username, skill_id::AGILITY, obstacle.xp);
+        // flag the obstacle and award the 39 XP lap bonus on the last one
+        let mut lap_done = false;
+        if let Some(player) = self.players.get_mut(username) {
+            player.course_flags |= 1 << obstacle.index;
+            if obstacle.index == 6
+                && player.course_flags & crate::agility::GNOME_LAP_MASK
+                    == crate::agility::GNOME_LAP_MASK
+            {
+                player.course_flags = 0;
+                player.agility_laps = player.agility_laps.saturating_add(1);
+                lap_done = true;
+            }
+        }
+        if lap_done {
+            self.add_player_xp(username, skill_id::AGILITY, crate::agility::GNOME_LAP_XP);
+        }
+        true
+    }
+
+    /// Uses an Agility shortcut (#66, upstream `AgilityShortcut`).
+    fn use_agility_shortcut(
+        &mut self,
+        username: &str,
+        shortcut: &'static crate::agility::Shortcut,
+        object: Position,
+    ) -> bool {
+        let Some(player) = self.players.get(username) else {
+            return false;
+        };
+        let level = player.skills.levels()[skill_id::AGILITY];
+        let from = player.position;
+        if level < shortcut.level {
+            self.message(username, &crate::agility::level_message(shortcut.level));
+            return true;
+        }
+        let dest = crate::agility::shortcut_destination(shortcut, from, object);
+        self.play_sequence(username, shortcut.anim);
+        self.move_player_to(username, dest);
+        if shortcut.xp > 0.0 {
+            self.add_player_xp(username, skill_id::AGILITY, shortcut.xp);
+        }
+        true
+    }
+
+    /// Pickpockets an NPC (#70, upstream `ThievingListeners`).
+    pub fn pickpocket(&mut self, username: &str, index: u16) -> bool {
+        let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
+            return false;
+        };
+        let (npc_id, npc_pos) = (npc.npc_id, npc.position);
+        let Some(def) = crate::thieving::pickpocket_for(npc_id) else {
+            return false;
+        };
+        let tick = self.tick_count;
+        let (pos, level) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            (player.position, player.skills.levels()[skill_id::THIEVING])
+        };
+        if pos.plane != npc_pos.plane || chebyshev(&pos, &npc_pos) > 2 {
+            self.message(username, "You need to get closer to do that.");
+            return true;
+        }
+        if tick
+            < self
+                .players
+                .get(username)
+                .map(|p| p.stunned_until)
+                .unwrap_or(0)
+        {
+            return true;
+        }
+        let (in_combat, has_space) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            (player.combat_target.is_some(), player.inventory.len() < 28)
+        };
+        if in_combat {
+            self.message(username, "You can't pickpocket while in combat.");
+            return true;
+        }
+        if level < def.level {
+            self.message(
+                username,
+                &format!("You need a Thieving level of {} to do that.", def.level),
+            );
+            return true;
+        }
+        if !has_space {
+            self.message(
+                username,
+                "You don't have enough inventory space to do that.",
+            );
+            return true;
+        }
+        self.play_sequence(username, 881); // PICKPOCKET_ANIM
+        let success = {
+            let chance = crate::thieving::success_chance(def.low, def.high, level);
+            rand::thread_rng().gen_bool(chance)
+        };
+        if !success {
+            // failed pickpocket: stun + damage, like upstream manualHit
+            let hit = {
+                let mut rng = rand::thread_rng();
+                rng.gen_range(def.stun_min..=def.stun_max.max(def.stun_min)) as i32
+            };
+            let mut died = false;
+            if let Some(player) = self.players.get_mut(username) {
+                player.current_hp -= hit;
+                player.stunned_until = tick + def.stun_ticks;
+                player.walk_target = None;
+                player.walk_path.clear();
+                player.skill_action = None;
+                player.combat_target = None;
+                if player.current_hp <= 0 {
+                    died = true;
+                }
+            }
+            if died {
+                self.kill_player(username);
+            }
+            return true;
+        }
+        let (item_id, amount) = {
+            let mut rng = rand::thread_rng();
+            crate::thieving::roll_loot(def.loot, &mut rng)
+        };
+        let added = {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            player.add_item(item_id, amount)
+        };
+        if !added {
+            self.message(
+                username,
+                "You don't have enough inventory space to do that.",
+            );
+            return true;
+        }
+        self.add_player_xp(username, skill_id::THIEVING, def.xp);
+        self.send_item_panels(username);
+        true
+    }
+
+    /// Steals one item from a market stall (#70, upstream `StallThiefPulse`).
+    fn steal_from_stall(&mut self, username: &str, x: u16, y: u16, obj_id: u16) -> bool {
+        let Some(stall) = crate::thieving::stall_for(obj_id) else {
+            return false;
+        };
+        let tick = self.tick_count;
+        let Some(plane) = self.players.get(username).map(|p| p.position.plane) else {
+            return false;
+        };
+        let (level, in_combat, full) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            (
+                player.skills.levels()[skill_id::THIEVING],
+                player.combat_target.is_some(),
+                player.inventory.len() >= 28,
+            )
+        };
+        if in_combat {
+            self.message(
+                username,
+                "You cant steal from the market stall during combat!",
+            );
+            return true;
+        }
+        if level < stall.level {
+            self.message(
+                username,
+                &format!(
+                    "You need to be level {} to steal from the {}.",
+                    stall.level, stall.display
+                ),
+            );
+            return true;
+        }
+        if full {
+            self.message(username, "You don't have enough inventory space.");
+            return true;
+        }
+        // the stall starts empty and refills after its delay
+        let empty_id = crate::thieving::empty_stall_id(stall, obj_id);
+        if let Some(obj) = self
+            .objects
+            .iter_mut()
+            .find(|o| o.position.x == x && o.position.y == y && o.position.plane == plane)
+        {
+            obj.obj_id = empty_id;
+            obj.restore_id = Some(obj_id);
+            obj.respawn_at = Some(tick + stall.delay.max(1));
+            let view = obj.view();
+            self.broadcast(&packets::encode_object_update(&view));
+        }
+        self.play_sequence(username, 832); // StallThiefPulse ANIMATION
+        if stall.name != "CANDLES" {
+            self.message(
+                username,
+                &format!(
+                    "You attempt to steal some {} from the {}",
+                    stall.msg_item, stall.display
+                ),
+            );
+        }
+        let reward = {
+            let mut rng = rand::thread_rng();
+            let idx = rng.gen_range(0..stall.rewards.len());
+            stall.rewards[idx]
+        };
+        let added = self
+            .players
+            .get_mut(username)
+            .map(|p| p.add_item(reward, 1))
+            .unwrap_or(false);
+        if !added {
+            self.message(username, "You don't have enough inventory space.");
+            return true;
+        }
+        self.add_player_xp(username, skill_id::THIEVING, stall.xp);
+        self.send_item_panels(username);
+        if stall.name != "CANDLES" {
+            let name = item_name(reward).to_lowercase();
+            let article = if name.starts_with(['a', 'e', 'i', 'o', 'u']) {
+                "an"
+            } else {
+                "a"
+            };
+            self.message(
+                username,
+                &format!("You steal {} {} from the {}.", article, name, stall.display),
+            );
+        }
+        true
+    }
+
+    /// Searches a thievable chest for traps and takes its loot (#70,
+    /// upstream `ThievableChestPlugin`).
+    fn search_chest(&mut self, username: &str, x: u16, y: u16, obj_id: u16) -> bool {
+        let Some(chest) = crate::thieving::chest_for(obj_id) else {
+            return false;
+        };
+        let tick = self.tick_count;
+        let Some(plane) = self.players.get(username).map(|p| p.position.plane) else {
+            return false;
+        };
+        let (level, full) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            (
+                player.skills.levels()[skill_id::THIEVING],
+                player.inventory.len() >= 28,
+            )
+        };
+        if level < chest.level {
+            self.play_sequence(username, 536);
+            self.message(username, "You search the chest for traps.");
+            self.message(username, "You find nothing.");
+            return true;
+        }
+        if full {
+            self.message(username, "Not enough inventory space.");
+            return true;
+        }
+        self.play_sequence(username, 536);
+        self.message(username, "You find a trap on the chest...");
+        self.message(username, "You disable the trap.");
+        self.message(username, "You open the chest.");
+        let mut any = false;
+        if let Some(player) = self.players.get_mut(username) {
+            for (item_id, amount) in chest.rewards {
+                if player.add_item(*item_id, *amount) {
+                    any = true;
+                }
+            }
+        }
+        if !any {
+            self.message(username, "Not enough inventory space.");
+            return true;
+        }
+        self.message(username, "You find treasure inside!");
+        self.add_player_xp(username, skill_id::THIEVING, chest.xp);
+        self.send_item_panels(username);
+        if let Some(obj) = self
+            .objects
+            .iter_mut()
+            .find(|o| o.position.x == x && o.position.y == y && o.position.plane == plane)
+        {
+            obj.obj_id = crate::thieving::OPEN_CHEST_ID;
+            obj.restore_id = Some(obj_id);
+            obj.respawn_at = Some(tick + chest.respawn.max(1));
+            let view = obj.view();
+            self.broadcast(&packets::encode_object_update(&view));
+        }
+        true
+    }
+>>>>>>> origin/main
 
     /// Starts a skilling action on the object at a tile (click).
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
@@ -1354,6 +1907,41 @@ impl WorldState {
                 o.position.x == x && o.position.y == y && o.position.plane == plane && o.ready()
             })
             .map(|o| (o.obj_id, o.position.plane));
+        // looted stalls and chests show their empty/open form (#70)
+        let depleted_restore = self
+            .objects
+            .iter()
+            .find(|o| {
+                o.position.x == x && o.position.y == y && o.position.plane == plane && !o.ready()
+            })
+            .and_then(|o| o.restore_id);
+        if let Some(full_id) = depleted_restore {
+            if crate::thieving::stall_for(full_id).is_some() {
+                self.message(username, "The stall is empty.");
+                return true;
+            }
+            if crate::thieving::chest_for(full_id).is_some() {
+                self.message(
+                    username,
+                    "It looks like this chest has already been looted.",
+                );
+                return true;
+            }
+        }
+        if let Some((obj_id, _)) = obj_here {
+            if crate::thieving::stall_for(obj_id).is_some() {
+                return self.steal_from_stall(username, x, y, obj_id);
+            }
+            if crate::thieving::chest_for(obj_id).is_some() {
+                return self.search_chest(username, x, y, obj_id);
+            }
+            if crate::agility::course_obstacle(obj_id).is_some() {
+                return self.cross_course_obstacle(username, obj_id);
+            }
+            if let Some(shortcut) = crate::agility::shortcut_for(obj_id) {
+                return self.use_agility_shortcut(username, shortcut, Position { x, y, plane });
+            }
+        }
         if let Some((obj_id, plane)) = obj_here {
             if self.approach_interaction(username,Position{x,y,plane},Interaction::Object(x,y),tutorial::is_door(obj_id) || DOOR_IDS.contains(&obj_id)) {return true;}
             if self.tutorial_object(username, obj_id, Position { x, y, plane }) {
@@ -1644,6 +2232,8 @@ impl WorldState {
         let mut arrivals = Vec::new();
         let mut moved: Vec<(String, Position)> = Vec::new();
         let mut energy_frames: Vec<(String, u8)> = Vec::new();
+        let mut condition_msgs: Vec<(String, String)> = Vec::new();
+        let mut condition_deaths: Vec<String> = Vec::new();
         for (name, player) in self.players.iter_mut() {
             // energy + hp regen
             let before = player.run_energy;
@@ -1658,6 +2248,81 @@ impl WorldState {
                 player.combat_cooldown -= 1;
             }
 
+            // poison immunity timer (#75)
+            if player.poison_immunity_ticks > 0 {
+                player.poison_immunity_ticks -= 1;
+                if player.poison_immunity_ticks == 0 {
+                    condition_msgs.push((
+                        name.clone(),
+                        "Your poison immunity has expired.".to_string(),
+                    ));
+                }
+            }
+            // poison timer: 30 ticks, damage from the current severity then
+            // severity drops by one (#75, upstream Poison.kt)
+            if player.poison_severity > 0 {
+                if player.poison_ticks <= 1 {
+                    let dmg = crate::conditions::poison_damage(player.poison_severity);
+                    player.current_hp -= dmg;
+                    player.poison_severity -= 1;
+                    if player.poison_severity == 0 {
+                        player.poison_ticks = 0;
+                        condition_msgs.push((name.clone(), "The poison has worn off.".to_string()));
+                    } else {
+                        player.poison_ticks = crate::conditions::POISON_INTERVAL;
+                    }
+                    if player.current_hp <= 0 {
+                        condition_deaths.push(name.clone());
+                        continue;
+                    }
+                } else {
+                    player.poison_ticks -= 1;
+                }
+            }
+            // disease timer: 25 hits, 1..=4 damage + random skill drain
+            if player.disease_hits > 0 {
+                if player.disease_ticks <= 1 {
+                    let mut rng = rand::thread_rng();
+                    let dmg = rng.gen_range(1..=4i32);
+                    player.current_hp -= dmg;
+                    let mut skill = rng.gen_range(0..24usize);
+                    if skill == 3 {
+                        skill = 2; // disease never drains Hitpoints
+                    }
+                    player.skills.drain_level(skill, dmg as u8);
+                    player.disease_hits -= 1;
+                    if player.disease_hits == 0 {
+                        player.disease_ticks = 0;
+                        condition_msgs
+                            .push((name.clone(), "The disease has wore off.".to_string()));
+                    } else {
+                        player.disease_ticks = crate::conditions::DISEASE_INTERVAL;
+                    }
+                    if player.current_hp <= 0 {
+                        condition_deaths.push(name.clone());
+                        continue;
+                    }
+                } else {
+                    player.disease_ticks -= 1;
+                }
+            }
+            if player.teleblock_ticks > 0 {
+                player.teleblock_ticks -= 1;
+            }
+
+            // a failed pickpocket stuns the player for a few ticks (#70)
+            if tick < player.stunned_until {
+                player.walk_target = None;
+                player.walk_path.clear();
+                continue;
+            }
+            // bind/snare/entangle locks movement (#75)
+            if player.freeze_ticks > 0 {
+                player.freeze_ticks -= 1;
+                player.walk_target = None;
+                player.walk_path.clear();
+                continue;
+            }
             // movement: follow the precomputed A* path, 1-2 tiles per tick
             let mut steps = if player.running { 2 } else { 1 };
             while steps > 0 {
@@ -1695,17 +2360,41 @@ impl WorldState {
                 steps -= 1;
             }
         }
+        let mut overlay_frames: Vec<(String, u8)> = Vec::new();
+        for (name, player) in self.players.iter_mut() {
+            if let Some(overlay) = crate::lights::sync(
+                &mut player.dark_overlay,
+                player.position,
+                &player.inventory,
+                &player.equipment,
+            ) {
+                overlay_frames.push((name.clone(), overlay));
+            }
+        }
         for (name, pos) in moved {
             self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
         }
+<<<<<<< HEAD
         for (name,action) in arrivals {
             match action {
                 Interaction::Talk(index)=>self.talk_to(&name,index),
                 Interaction::Object(x,y)=>self.object_action(&name,x,y),
             };
+=======
+        for (name, overlay) in overlay_frames {
+            self.send_to(&name, &packets::encode_overlay(overlay));
+>>>>>>> origin/main
         }
         for (name, energy) in energy_frames {
             self.send_to(&name, &packets::encode_run_energy(energy));
+        }
+        for (name, text) in condition_msgs {
+            self.message(&name, &text);
+        }
+        condition_deaths.sort();
+        condition_deaths.dedup();
+        for name in condition_deaths {
+            self.kill_player(&name);
         }
     }
 
@@ -1714,6 +2403,7 @@ impl WorldState {
         let player_positions: Vec<Position> = self.players.values().map(|p| p.position).collect();
         let mut updates: Vec<(NpcView,)> = Vec::new();
         let mut removals: Vec<u16> = Vec::new();
+        let mut poison_deaths: Vec<(u16, Position)> = Vec::new();
         for npc in self.npcs.iter_mut() {
             if let Some(at) = npc.respawn_at {
                 if tick >= at {
@@ -1733,6 +2423,31 @@ impl WorldState {
                     .any(|p| chebyshev(p, &npc.position) <= 48)
             {
                 continue;
+            }
+            // poison timer on the NPC (#75): same 30-tick severity rule
+            if npc.poison_severity > 0 {
+                if npc.poison_ticks <= 1 {
+                    let dmg = crate::conditions::poison_damage(npc.poison_severity);
+                    npc.hp -= dmg as i16;
+                    npc.poison_severity -= 1;
+                    if npc.poison_severity == 0 {
+                        npc.poison_ticks = 0;
+                    } else {
+                        npc.poison_ticks = crate::conditions::POISON_INTERVAL;
+                    }
+                    if npc.hp <= 0 {
+                        npc.hp = 0;
+                        npc.respawn_at = Some(tick + 16);
+                        npc.target = None;
+                        removals.push(npc.index);
+                        poison_deaths.push((npc.npc_id, npc.position));
+                        continue;
+                    }
+                    updates.push((npc.view(),));
+                    continue;
+                } else {
+                    npc.poison_ticks -= 1;
+                }
             }
             // wander only when not in a fight
             if npc.target.is_some() {
@@ -1764,7 +2479,14 @@ impl WorldState {
                 updates.push((npc.view(),));
             }
         }
-        let _ = &removals;
+        for (npc_id, pos) in poison_deaths {
+            for (item_id, amount) in roll_npc_drops(npc_id) {
+                self.spawn_ground_item(item_id, amount, pos);
+            }
+        }
+        for idx in removals {
+            self.broadcast(&packets::encode_npc_remove(idx));
+        }
         for (view,) in updates {
             self.broadcast(&packets::encode_npc_update(&view));
         }
@@ -1787,6 +2509,7 @@ impl WorldState {
         let mut quest_teleports: Vec<(String, Position)> = Vec::new();
 
         let usernames: Vec<String> = self.players.keys().cloned().collect();
+        let mut first_attacker: HashMap<u16, String> = HashMap::new();
         for name in usernames {
             let Some(player) = self.players.get_mut(&name) else {
                 continue;
@@ -1804,9 +2527,41 @@ impl WorldState {
             }
             let npc_pos = npc.position;
             let npc_id = npc.npc_id;
+            // single-way combat: only one player may fight an NPC unless the
+            // player stands in a multi-way zone (#75, upstream checkMulti)
+            if !crate::conditions::in_multi_combat(player.position) {
+                if let Some(other) = first_attacker.get(&target_idx) {
+                    if other != &name {
+                        chat.push((
+                            name.clone(),
+                            "Someone else is already fighting this.".to_string(),
+                        ));
+                        player.combat_target = None;
+                        continue;
+                    }
+                } else {
+                    first_attacker.insert(target_idx, name.clone());
+                }
+            }
             let dist = chebyshev(&player.position, &npc_pos);
             // combat style by equipment/spell selection (#48)
             let style = combat_style(player, &self.item_defs);
+            // poisoned weapon severity (#75, upstream MeleeSwingHandler)
+            let weapon_poison = if style == CombatStyle::Melee {
+                player
+                    .equipment
+                    .iter()
+                    .find(|s| {
+                        self.item_defs
+                            .get(s.id)
+                            .is_some_and(|d| d.equipment_slot == crate::items::slot::WEAPON)
+                    })
+                    .and_then(|s| {
+                        crate::conditions::weapon_poison_severity(self.item_defs.name(s.id))
+                    })
+            } else {
+                None
+            };
             let reach = if style == CombatStyle::Melee { 1 } else { 8 };
             let map:&dyn TileMap = match &self.terrain {Some(m)=>m,None=>&OpenWorldMap};
             if dist > reach || (reach==1 && !crate::movement::crossing_clear(map,player.position,npc_pos)) {
@@ -1920,6 +2675,15 @@ impl WorldState {
                 npc.hp -= dmg as i16;
                 if def.retaliates {
                     npc.target = Some(name.clone());
+                }
+                // poisoned weapons poison NPCs on a hit: 40% chance (#75)
+                if dmg > 0 && npc.hp > 0 {
+                    if let Some(sev) = weapon_poison {
+                        if rand::thread_rng().gen_range(0..10) < 4 && npc.poison_severity <= sev {
+                            npc.poison_severity = sev;
+                            npc.poison_ticks = crate::conditions::POISON_INTERVAL;
+                        }
+                    }
                 }
                 (npc.hp <= 0, npc.hp)
             };
@@ -2071,12 +2835,22 @@ impl WorldState {
                     format!("The {} misses you.", def.name)
                 },
             ));
+            // poisonous monsters (Poison spider, #75): 40% chance on a hit
+            if dmg > 0 && npc.npc_id == crate::conditions::POISON_SPIDER_ID {
+                let poisonable = player.poison_immunity_ticks == 0
+                    && (player.poison_severity == 0 || player.poison_severity < 20);
+                if poisonable && rand::thread_rng().gen_range(0..10) < 4 {
+                    let newly = player.poison_severity == 0;
+                    player.poison_severity = 20;
+                    if newly {
+                        player.poison_ticks = crate::conditions::POISON_INTERVAL;
+                        chat.push((target.clone(), "You have been poisoned.".to_string()));
+                    }
+                }
+            }
             if player.current_hp <= 0 {
-                player.current_hp = player.max_hp();
-                player.position = tutorial::respawn(player).unwrap_or(SPAWN);
                 player.walk_target = None;
                 player.combat_target = None;
-                chat.push((target.clone(), "Oh dear, you are dead!".to_string()));
                 dead_players.push(target.clone());
             }
         }
@@ -2116,17 +2890,10 @@ impl WorldState {
         for idx in removals {
             self.broadcast(&packets::encode_npc_remove(idx));
         }
+        dead_players.sort();
+        dead_players.dedup();
         for name in dead_players {
-            if let Some(player) = self.players.get(&name) {
-                self.send_to(
-                    &name,
-                    &packets::encode_player_pos(
-                        player.position.x,
-                        player.position.y,
-                        player.position.plane,
-                    ),
-                );
-            }
+            self.kill_player(&name);
         }
         // quest kill hooks: journal refresh + the voyage home
         for (name, _, _) in &quest_updates {
@@ -2148,6 +2915,9 @@ impl WorldState {
             let Some(player) = self.players.get_mut(username) else {
                 return false;
             };
+            if self.tick_count < player.stunned_until {
+                return false;
+            }
             if player.tutorial_step == Some(0)
                 || player.tutorial_step.is_some()
                     && !tutorial::on_island(Position {
@@ -2737,6 +3507,9 @@ impl WorldState {
             }
             packets::item_action::CLEAN => self.clean_herb(username, slot),
             packets::item_action::LIGHT => self.light_item(username, slot),
+            packets::item_action::EXTINGUISH => self.extinguish_source(username, slot),
+            packets::item_action::CHECK => self.check_book(username, slot),
+            packets::item_action::PREACH => self.preach_menu(username, slot),
             packets::item_action::COOK => self.cook_from_pack(username, slot),
             packets::item_action::SMELT | packets::item_action::SMITH => {
                 // smelting/smithing happen at the furnace/anvil objects;
@@ -2767,7 +3540,10 @@ impl WorldState {
 
     // ---- consumables / firemaking (#44 #49) ------------------------------------
 
-    /// Eats a food item: heals hitpoints by the food's value.
+    /// Eats a food item: heals hitpoints by the food's value. Curative items
+    /// (#75: antipoison, antidote, Sanfew, Relicym's, Guthix rest, strange
+    /// fruit) also cure poison/disease. Poison karambwan hurts the eater by
+    /// 5 when above 5 hitpoints (upstream `PoisonKarambwanEffect`).
     fn eat_item(&mut self, username: &str, slot: u8) -> bool {
         let (id, heal, name) = {
             let Some(player) = self.players.get(username) else {
@@ -2782,6 +3558,58 @@ impl WorldState {
                 self.item_defs.name(stack.id).to_string(),
             )
         };
+        // poison karambwan: 5 damage when above 5 hitpoints
+        if id == crate::conditions::POISON_KARAMBWAN {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if player.current_hp > 5 {
+                player.current_hp -= 5;
+            }
+            stack_decrement(player, slot);
+            self.message(username, &format!("You eat the {name}."));
+            self.send_item_panels(username);
+            return true;
+        }
+        // curative potions / fruit (#75)
+        if let Some(effect) = crate::conditions::cure_effect(id) {
+            let Some(player) = self.players.get_mut(username) else {
+                return false;
+            };
+            if effect.cure_poison {
+                player.poison_severity = 0;
+                player.poison_ticks = 0;
+                if effect.immunity_ticks > 0 {
+                    player.poison_immunity_ticks = effect.immunity_ticks;
+                }
+            }
+            if effect.cure_disease {
+                player.disease_hits = 0;
+                player.disease_ticks = 0;
+            } else if effect.ease_disease && player.disease_hits > 0 {
+                player.disease_hits = player.disease_hits.saturating_sub(9);
+                if player.disease_hits == 0 {
+                    player.disease_ticks = 0;
+                }
+            }
+            if effect.heal > 0 {
+                player.current_hp = (player.current_hp + effect.heal).min(player.max_hp());
+            }
+            stack_decrement(player, slot);
+            let verb = if effect.potion { "drink" } else { "eat" };
+            let ease_msg = if effect.ease_disease && player.disease_hits > 0 {
+                " You feel slightly better."
+            } else if effect.ease_disease && effect.cure_poison {
+                ""
+            } else if effect.ease_disease {
+                " The disease has been cured."
+            } else {
+                ""
+            };
+            self.message(username, &format!("You {verb} the {name}.{ease_msg}"));
+            self.send_item_panels(username);
+            return true;
+        }
         if heal == 0 {
             self.message(username, "You can't eat that.");
             return true;
@@ -2947,6 +3775,13 @@ impl WorldState {
         if matches!((a, b), (590, 1511) | (1511, 590)) {
             return self.light_item(username, if a == 1511 { used } else { target });
         }
+        // light sources + tinderbox (#110)
+        if a == ITEM_TINDERBOX && crate::lights::for_raw(b).is_some() {
+            return self.ignite_source(username, target);
+        }
+        if b == ITEM_TINDERBOX && crate::lights::for_raw(a).is_some() {
+            return self.ignite_source(username, used);
+        }
         // fletching (#65)
         if let Some(log) = crate::fletching::knife_log(a, b) {
             return self.knife_on_log(username, log);
@@ -2962,6 +3797,13 @@ impl WorldState {
         }
         if let Some(row) = crate::fletching::bolt_pair(a, b) {
             return self.finish_bolts(username, row);
+        }
+        // god books (#108): page into damaged book, book on symbol
+        if let Some((book_idx, page_idx)) = crate::godbooks::page_pair(a, b) {
+            return self.insert_god_page(username, used, target, a, b, book_idx, page_idx);
+        }
+        if let Some((book_idx, symbol, product)) = crate::godbooks::bless_pair(a, b) {
+            return self.bless_symbol(username, used, target, a, b, book_idx, symbol, product);
         }
         // item dyes (#109): mixing, capes and goblin mail
         if let Some(handled) = self.dye_pair(username, used, target, a, b) {
@@ -3357,9 +4199,390 @@ impl WorldState {
         true
     }
 
+    // ---- god books (#108) ----------------------------------------------------
+
+    /// "Check" on a damaged book: reports which of the four pages are in.
+    fn check_book(&mut self, username: &str, slot: u8) -> bool {
+        let (book_idx, pages) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return false;
+            };
+            let Some(book_idx) = crate::godbooks::book_for_damaged(stack.id) else {
+                return false;
+            };
+            let pages = if player.god_book == book_idx as u8 {
+                player.god_pages
+            } else {
+                0
+            };
+            (book_idx, pages)
+        };
+        for line in crate::godbooks::check_lines(book_idx, pages) {
+            self.message(username, &line);
+        }
+        true
+    }
+
+    /// "Preach" on a filled book: opens the sermon menu.
+    fn preach_menu(&mut self, username: &str, slot: u8) -> bool {
+        let book_idx = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return false;
+            };
+            let Some(book_idx) = crate::godbooks::book_for_filled(stack.id) else {
+                return false;
+            };
+            book_idx
+        };
+        let book = &crate::godbooks::BOOKS[book_idx];
+        if let Some(player) = self.players.get_mut(username) {
+            player.pending_book = Some(book_idx as u8);
+            player.pending_fletch = None;
+            player.pending_lamp = None;
+            player.pending_jewellery = None;
+            player.pending_jossik = false;
+        }
+        let options = vec![
+            "Weddings".to_string(),
+            "Last Rites".to_string(),
+            "Blessings".to_string(),
+            "Preaching".to_string(),
+        ];
+        self.send_to(
+            username,
+            &packets::encode_dialogue(&packets::DialogueView {
+                npc_index: 0,
+                name: book.name.into(),
+                line: "Choose a sermon.".into(),
+                options,
+            }),
+        );
+        true
+    }
+
+    /// Plays the chosen sermon: upstream `HOLY_DIALOGUE.say` (animation,
+    /// the line, then the "Amen" line for a preaching).
+    fn preach_sermon(&mut self, username: &str, book_idx: u8, option: u8) {
+        let Some(book) = crate::godbooks::BOOKS.get(book_idx as usize) else {
+            return;
+        };
+        let (line, preach) = match option {
+            0 => (book.wedding, false),
+            1 => (book.last_rites, false),
+            2 => (book.blessing, false),
+            3 => {
+                let idx = (self.tick_count as usize) % book.preachings.len();
+                (book.preachings[idx], true)
+            }
+            _ => return,
+        };
+        self.play_sequence(username, book.animation);
+        self.message(username, line);
+        if preach {
+            self.message(username, book.amen);
+        }
+    }
+
+    /// Puts a page into its damaged book (#108, `GodBook.insertPage`).
+    /// Completing the fourth page turns the damaged book into the filled
+    /// book and announces the symbols it can bless.
+    #[allow(clippy::too_many_arguments)]
+    fn insert_god_page(
+        &mut self,
+        username: &str,
+        used: u8,
+        target: u8,
+        a: u16,
+        b: u16,
+        book_idx: usize,
+        page_idx: usize,
+    ) -> bool {
+        let book = &crate::godbooks::BOOKS[book_idx];
+        let (book_id, filled_id, page_id) = (book.damaged, book.filled, book.pages[page_idx]);
+        let page_slot = if a == page_id { used } else { target };
+        let pages_before = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            if player.god_book == book_idx as u8 {
+                player.god_pages
+            } else {
+                0
+            }
+        };
+        if pages_before & (1 << page_idx) != 0 {
+            self.message(username, "The book already has that page.");
+            return true;
+        }
+        let pages = pages_before | (1 << page_idx);
+        let complete = pages == 0b1111;
+        let Some(player) = self.players.get_mut(username) else {
+            return false;
+        };
+        let remove_page = match player.inventory.get_mut(page_slot as usize) {
+            Some(stack) => {
+                stack.amount = stack.amount.saturating_sub(1);
+                stack.amount == 0
+            }
+            None => false,
+        };
+        if remove_page {
+            player.inventory.remove(page_slot as usize);
+        }
+        if complete {
+            if let Some(stack) = player.inventory.iter_mut().find(|s| s.id == book_id) {
+                stack.id = filled_id;
+            }
+            player.god_book = rs2009_db::saves::no_god_book();
+            player.god_pages = 0;
+        } else {
+            player.god_book = book_idx as u8;
+            player.god_pages = pages;
+        }
+        drop(player);
+        self.message(username, "You add the page to the book...");
+        if complete {
+            self.message(username, "The book is now complete!");
+            self.message(
+                username,
+                &format!(
+                    "You can now use it to bless {}!",
+                    crate::godbooks::bless_target_name(book_idx)
+                ),
+            );
+        }
+        self.send_item_panels(username);
+        true
+    }
+
+    /// Uses a filled book on a symbol (#108, `GodBookListeners.bless`):
+    /// needs Prayer 50 and 4 prayer points, drains the points and swaps
+    /// the symbol for its blessed version.
+    #[allow(clippy::too_many_arguments)]
+    fn bless_symbol(
+        &mut self,
+        username: &str,
+        used: u8,
+        target: u8,
+        a: u16,
+        b: u16,
+        _book_idx: usize,
+        symbol: u16,
+        product: u16,
+    ) -> bool {
+        let (level, points) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            (
+                player.skills.levels()[skill_id::PRAYER],
+                player.prayer_points,
+            )
+        };
+        if level < 50 {
+            self.message(
+                username,
+                "You need a Prayer level of at least 50 in order to do this.",
+            );
+            return true;
+        }
+        if points < 4 {
+            self.message(
+                username,
+                "You need at least 4 prayer points in order to do this.",
+            );
+            return true;
+        }
+        let symbol_slot = if a == symbol { used } else { target };
+        self.message(
+            username,
+            &format!("You bless the {}.", crate::godbooks::symbol_name(symbol)),
+        );
+        if let Some(player) = self.players.get_mut(username) {
+            player.prayer_points = player.prayer_points.saturating_sub(4);
+            if let Some(stack) = player.inventory.get_mut(symbol_slot as usize) {
+                stack.id = product;
+            }
+        }
+        self.send_item_panels(username);
+        true
+    }
+
+    /// Jossik's damaged-book sale (#108, `JossikDialogue`): each book
+    /// costs 5000 coins.
+    fn jossik_talk(&mut self, username: &str, index: u16) -> bool {
+        if let Some(player) = self.players.get_mut(username) {
+            player.pending_jossik = true;
+            player.pending_book = None;
+            player.pending_fletch = None;
+            player.pending_lamp = None;
+            player.pending_jewellery = None;
+        }
+        let mut options: Vec<String> = crate::godbooks::BOOKS
+            .iter()
+            .map(|b| b.name.to_string())
+            .collect();
+        options.push("Don't buy anything.".to_string());
+        self.send_to(
+            username,
+            &packets::encode_dialogue(&packets::DialogueView {
+                npc_index: index,
+                name: "Jossik".into(),
+                line: "Funnily enough I have! I found some books in caskets just the other day! I'll sell one to you for 5000 coins; what do you say?".into(),
+                options,
+            }),
+        );
+        true
+    }
+
+    /// Buys one damaged book from Jossik (option 3 = cancel).
+    fn buy_god_book(&mut self, username: &str, option: u8) {
+        let Some(book) = crate::godbooks::BOOKS.get(option as usize) else {
+            return;
+        };
+        let (coins, has_space) = {
+            let Some(player) = self.players.get(username) else {
+                return;
+            };
+            (player.count_item(995), player.inventory.len() < 28)
+        };
+        if coins < crate::godbooks::BOOK_PRICE {
+            self.message(username, "Sorry, I don't seem to have enough coins.");
+            return;
+        }
+        if !has_space {
+            self.message(username, "Sorry, I don't have enough inventory space.");
+            return;
+        }
+        if let Some(player) = self.players.get_mut(username) {
+            remove_items(player, 995, crate::godbooks::BOOK_PRICE);
+            player.add_item(book.damaged, 1);
+        }
+        self.message(username, "Here you go!");
+        self.send_item_panels(username);
+    }
+
+    /// Lights a light source with a tinderbox (#110, upstream
+    /// `LightSourceLighter`). Checks the region, the Firemaking level and
+    /// swaps the unlit item for its lit id.
+    fn ignite_source(&mut self, username: &str, slot: u8) -> bool {
+        let (id, pos, level, has_tinder) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize).copied() else {
+                return false;
+            };
+            (
+                stack.id,
+                player.position,
+                player.skills.levels()[skill_id::FIREMAKING],
+                player.count_item(ITEM_TINDERBOX) > 0,
+            )
+        };
+        let Some(light) = crate::lights::for_raw(id) else {
+            return false;
+        };
+        if !has_tinder {
+            self.message(username, "You need a tinderbox to light this.");
+            return true;
+        }
+        if crate::lights::tinderbox_damp(pos) {
+            self.message(
+                username,
+                "Your tinderbox is damp from the sea crossing. It won't work here.",
+            );
+            return true;
+        }
+        if level < light.level {
+            self.message(
+                username,
+                &format!(
+                    "You need a Firemaking level of at least {} to light this.",
+                    light.level
+                ),
+            );
+            return true;
+        }
+        if let Some(player) = self.players.get_mut(username) {
+            player.inventory[slot as usize].id = light.lit;
+        }
+        self.send_item_panels(username);
+        self.update_darkness(username);
+        true
+    }
+
+    /// Extinguishes a lit light source (#110, upstream
+    /// `LightSourceExtinguisher`): swaps it for the unlit id. Refused in a
+    /// dark zone or in the Temple of Ikov basement.
+    fn extinguish_source(&mut self, username: &str, slot: u8) -> bool {
+        let (lit, pos) = {
+            let Some(player) = self.players.get(username) else {
+                return false;
+            };
+            let Some(stack) = player.inventory.get(slot as usize) else {
+                return false;
+            };
+            (stack.id, player.position)
+        };
+        let Some(light) = crate::lights::for_lit(lit) else {
+            return false;
+        };
+        if crate::lights::blocks_removal(pos) {
+            self.message(
+                username,
+                &format!(
+                    "Extinguishing the {} would leave you without a light source.",
+                    light.name
+                ),
+            );
+            return true;
+        }
+        if let Some(player) = self.players.get_mut(username) {
+            player.inventory[slot as usize].id = light.raw;
+        }
+        self.send_item_panels(username);
+        self.update_darkness(username);
+        true
+    }
+
+    /// Sends the darkness overlay frame when the player's overlay changed
+    /// (#110). Safe to call after any movement or light-source change.
+    fn update_darkness(&mut self, username: &str) {
+        let frame = {
+            let Some(player) = self.players.get_mut(username) else {
+                return;
+            };
+            crate::lights::sync(
+                &mut player.dark_overlay,
+                player.position,
+                &player.inventory,
+                &player.equipment,
+            )
+            .map(packets::encode_overlay)
+        };
+        if let Some(frame) = frame {
+            self.send_to(username, &frame);
+        }
+    }
+
     /// Lights logs with a tinderbox: spawns a fire object on the player's
     /// tile that burns for ~60 ticks (36 s) and enables cooking there.
     fn light_item(&mut self, username: &str, slot: u8) -> bool {
+        let is_source = self
+            .players
+            .get(username)
+            .and_then(|p| p.inventory.get(slot as usize))
+            .is_some_and(|s| crate::lights::for_raw(s.id).is_some());
+        if is_source {
+            return self.ignite_source(username, slot);
+        }
         {
             let Some(player) = self.players.get(username) else {
                 return false;
@@ -3395,6 +4618,7 @@ impl WorldState {
             obj_id: OBJECT_FIRE,
             position: fire_at,
             respawn_at: None,
+            restore_id: None,
         });
         self.broadcast(&packets::encode_object_update(&packets::ObjectView {
             x: fire_at.x,
@@ -3566,6 +4790,7 @@ impl WorldState {
         self.message(username, &format!("You equip the {item_name}."));
         self.send_item_panels(username);
         self.announce_max_hit(username);
+        self.update_darkness(username);
         self.tutorial_event(username, tutorial::Action::Wear(stack.id));
         true
     }
@@ -3594,11 +4819,29 @@ impl WorldState {
         self.message(username, &format!("You remove the {name}."));
         self.send_item_panels(username);
         self.announce_max_hit(username);
+        self.update_darkness(username);
         true
     }
 
     /// Drops an inventory item onto the player's tile.
     fn drop_item(&mut self, username: &str, slot: u8) -> bool {
+        // dropping the only light source in a dark zone is refused (#110)
+        if let Some(player) = self.players.get(username) {
+            if let Some(stack) = player.inventory.get(slot as usize) {
+                if let Some(light) = crate::lights::for_lit(stack.id) {
+                    if crate::lights::blocks_removal(player.position) {
+                        self.message(
+                            username,
+                            &format!(
+                                "Dropping the {} would leave you without a light source.",
+                                light.name
+                            ),
+                        );
+                        return true;
+                    }
+                }
+            }
+        }
         let outcome = {
             let Some(player) = self.players.get_mut(username) else {
                 return false;
@@ -3611,10 +4854,20 @@ impl WorldState {
             (stack, tile)
         };
         let (stack, tile) = outcome;
-        self.spawn_ground_item(stack.id, stack.amount, tile);
+        // a dropped mining helmet goes out (upstream LightSourceListeners)
+        let (dropped_id, went_out) = if stack.id == 5013 {
+            (5014, true)
+        } else {
+            (stack.id, false)
+        };
+        self.spawn_ground_item(dropped_id, stack.amount, tile);
         let name = self.item_defs.name(stack.id).to_string();
         self.message(username, &format!("You drop the {name}."));
+        if went_out {
+            self.message(username, "The helmet goes out as you drop it.");
+        }
         self.send_item_panels(username);
+        self.update_darkness(username);
         true
     }
 
@@ -3664,6 +4917,9 @@ impl WorldState {
         }
         if let Some(player) = self.players.get_mut(username) {
             player.tutorial_talking = None;
+        }
+        if npc_id == crate::godbooks::JOSSIK {
+            return self.jossik_talk(username, index);
         }
         let Some(player) = self.players.get(username) else {
             return false;
@@ -3908,6 +5164,24 @@ impl WorldState {
             .and_then(|player| player.pending_jewellery.take());
         if let Some((slot, family)) = pending_jewellery {
             self.teleport_with_jewellery(username, slot, family as usize, option);
+            return;
+        }
+        // god book sermon menu (#108)
+        let pending_book = self
+            .players
+            .get_mut(username)
+            .and_then(|player| player.pending_book.take());
+        if let Some(book_idx) = pending_book {
+            self.preach_sermon(username, book_idx, option);
+            return;
+        }
+        // Jossik's book sale menu (#108)
+        let pending_jossik = self
+            .players
+            .get_mut(username)
+            .is_some_and(|player| std::mem::take(&mut player.pending_jossik));
+        if pending_jossik {
+            self.buy_god_book(username, option);
             return;
         }
         let state = {
@@ -4971,6 +6245,15 @@ impl WorldState {
             );
             return;
         }
+        // teleblock (#75): no teleporting while the timer is active
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.teleblock_ticks > 0)
+        {
+            self.message(username, "A magical force prevents you from teleporting.");
+            return;
+        }
         let pos = Position { x, y, plane };
         if let Some(player) = self.players.get_mut(username) {
             player.walk_target = None;
@@ -4984,6 +6267,7 @@ impl WorldState {
             username,
             &packets::encode_player_pos(pos.x, pos.y, pos.plane),
         );
+        self.update_darkness(username);
         self.message(username, flavor);
     }
 
@@ -5091,6 +6375,7 @@ impl WorldState {
                             plane: loc.plane,
                         },
                         respawn_at: None,
+                        restore_id: None,
                     });
                 }
             }
@@ -5789,14 +7074,18 @@ mod tests {
         assert!(matches!(result, LoginResult::AutoCreated(_)));
         assert!(msg.contains("Welcome"));
 
-        world.players.get_mut("ticktest").unwrap().run_energy = 50;
-        for _ in 0..29 {
+        // Agility 99 restore is 60 / (175 - 99) = 0.7895 a tick (#66)
+        {
+            let pl = world.players.get_mut("ticktest").unwrap();
+            pl.run_energy = 50;
+            pl.skills.add_xp(skill_id::AGILITY, 13_034_431.0, 1.0);
+        }
+        for _ in 0..10 {
             world.step_tick();
         }
-        assert_eq!(world.players.get("ticktest").unwrap().run_energy, 50);
-        world.step_tick(); // tick 30 -> +1
-        assert_eq!(world.players.get("ticktest").unwrap().run_energy, 51);
-        assert_eq!(world.tick_count, 30);
+        // 50 + 10 * 0.7895 = 57.89 -> shown as 57
+        assert_eq!(world.players.get("ticktest").unwrap().run_energy, 57);
+        assert_eq!(world.tick_count, 10);
     }
 
     #[test]
@@ -8031,6 +9320,8 @@ mod tests {
             respawn_at: None,
             wander_cooldown: 0,
             target: None,
+            poison_severity: 0,
+            poison_ticks: 0,
         });
         for expected in 1..=2u32 {
             {
@@ -8093,6 +9384,8 @@ mod tests {
             respawn_at: None,
             wander_cooldown: 0,
             target: None,
+            poison_severity: 0,
+            poison_ticks: 0,
         });
         assert!(world.attack_npc("mankiller", 60_001));
         world.step_tick();
@@ -8218,5 +9511,1103 @@ mod tests {
             assert_eq!(p.count_item(287), 1, "blue goblin mail");
             assert_eq!(p.count_item(ITEM_GOBLIN_MAIL), 0);
         }
+    }
+
+    /// Splits raw outbound frames into chat texts and overlay ids (#110).
+    fn light_frames(rx: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> (Vec<String>, Vec<u8>) {
+        let mut texts = Vec::new();
+        let mut overlays = Vec::new();
+        while let Ok(frame) = rx.try_recv() {
+            match frame[0] {
+                packets::OPCODE_MESSAGE => {
+                    let mut r = rs2009_protocol::buffer::PacketReader::new(&frame[1..]);
+                    if let Ok(text) = r.read_jagstr10() {
+                        texts.push(text);
+                    }
+                }
+                packets::OPCODE_OVERLAY => {
+                    if let Ok(id) = packets::decode_overlay(&frame[1..]) {
+                        overlays.push(id);
+                    }
+                }
+                _ => {}
+            }
+        }
+        (texts, overlays)
+    }
+
+    #[test]
+    fn light_sources_light_extinguish_and_update_the_darkness_overlay() {
+        let mut world = test_world();
+        world.login_player("lamper", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("lamper", tx);
+        // stand in the upstream DarkZone border box 1728,5120..1791,5247
+        {
+            let pl = world.players.get_mut("lamper").unwrap();
+            pl.position = p(1750, 5200);
+            pl.inventory.clear();
+            pl.add_item(ITEM_TINDERBOX, 1);
+            pl.add_item(36, 1); // unlit candle
+        }
+        world.update_darkness("lamper");
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![crate::lights::DARKNESS]);
+
+        // tinderbox on candle: unlit 36 -> lit 33, medium light 98
+        assert!(world.use_item_on_item("lamper", 0, 1));
+        assert_eq!(world.players["lamper"].count_item(33), 1);
+        assert_eq!(world.players["lamper"].count_item(36), 0);
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![crate::lights::DARKNESS_MEDIUM]);
+
+        // leave the dark zone: the overlay clears
+        world.players.get_mut("lamper").unwrap().position = SPAWN;
+        world.update_darkness("lamper");
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![0]);
+
+        // extinguish in daylight: back to the unlit candle
+        assert!(world.item_action("lamper", 1, packets::item_action::EXTINGUISH));
+        assert_eq!(world.players["lamper"].count_item(36), 1);
+        assert_eq!(world.players["lamper"].count_item(33), 0);
+
+        // back into the dark zone without a light: darkness again
+        world.players.get_mut("lamper").unwrap().position = p(1750, 5200);
+        world.update_darkness("lamper");
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![crate::lights::DARKNESS]);
+
+        // Firemaking gate: bullseye lantern needs level 49
+        {
+            let pl = world.players.get_mut("lamper").unwrap();
+            pl.inventory.clear();
+            pl.add_item(ITEM_TINDERBOX, 1);
+            pl.add_item(4548, 1);
+        }
+        assert!(world.use_item_on_item("lamper", 0, 1));
+        assert_eq!(world.players["lamper"].count_item(4548), 1);
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You need a Firemaking level of at least 49 to light this."),
+            "got {texts:?}"
+        );
+        // with the level the lantern lights and clears the darkness
+        world.players.get_mut("lamper").unwrap().skills.add_xp(
+            skill_id::FIREMAKING,
+            100_000.0,
+            1.0,
+        );
+        assert!(world.use_item_on_item("lamper", 0, 1));
+        assert_eq!(world.players["lamper"].count_item(4550), 1);
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![0]);
+
+        // lit candle in the dark: dropping or extinguishing it is refused
+        {
+            let pl = world.players.get_mut("lamper").unwrap();
+            pl.inventory.clear();
+            pl.add_item(33, 1);
+        }
+        world.update_darkness("lamper");
+        let _ = light_frames(&mut rx);
+        assert!(world.item_action("lamper", 0, packets::item_action::DROP));
+        assert_eq!(world.players["lamper"].count_item(33), 1, "not dropped");
+        assert!(!world.ground_items.iter().any(|g| g.item_id == 33));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Dropping the candle would leave you without a light source."),
+            "got {texts:?}"
+        );
+        assert!(world.item_action("lamper", 0, packets::item_action::EXTINGUISH));
+        assert_eq!(world.players["lamper"].count_item(33), 1, "still lit");
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| {
+                t == "Extinguishing the candle would leave you without a light source."
+            }),
+            "got {texts:?}"
+        );
+
+        // back in daylight the overlay clears
+        world.players.get_mut("lamper").unwrap().position = SPAWN;
+        world.update_darkness("lamper");
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![0]);
+    }
+
+    #[test]
+    fn moving_into_a_dark_zone_sends_the_overlay_and_a_dropped_helmet_goes_out() {
+        let mut world = test_world();
+        world.login_player("walker", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("walker", tx);
+        // a tick while standing in the dark zone pushes the darkness overlay
+        {
+            let pl = world.players.get_mut("walker").unwrap();
+            pl.position = p(3220, 9560); // region 12949
+            pl.dark_overlay = 0;
+        }
+        world.step_tick();
+        let (_, overlays) = light_frames(&mut rx);
+        assert_eq!(overlays, vec![crate::lights::DARKNESS]);
+
+        // dropping a lit mining helmet turns it into the unlit one
+        {
+            let pl = world.players.get_mut("walker").unwrap();
+            pl.position = SPAWN;
+            pl.inventory.clear();
+            pl.add_item(5013, 1);
+        }
+        assert!(world.item_action("walker", 0, packets::item_action::DROP));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "The helmet goes out as you drop it."),
+            "got {texts:?}"
+        );
+        assert!(world
+            .ground_items
+            .iter()
+            .any(|g| g.item_id == 5014 && g.position == SPAWN));
+    }
+
+    #[test]
+    fn god_book_pages_fill_the_book_check_and_preach() {
+        let mut world = test_world();
+        world.login_player("reader", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("reader", tx);
+        {
+            let player = world.players.get_mut("reader").unwrap();
+            player.inventory.clear();
+            player.add_item(3839, 1); // damaged Holy Book of Saradomin
+        }
+        // insert the four pages; the book stays in slot 0, the page in slot 1
+        for (n, page) in [3827u16, 3828, 3829, 3830].into_iter().enumerate() {
+            world.players.get_mut("reader").unwrap().add_item(page, 1);
+            assert!(world.use_item_on_item("reader", 0, 1));
+            if n == 0 {
+                // check reports the first page present, the second missing
+                assert!(world.item_action("reader", 0, packets::item_action::CHECK));
+                let (texts, _) = light_frames(&mut rx);
+                assert!(
+                    texts.iter().any(|t| t == "The first page is in the book."),
+                    "got {texts:?}"
+                );
+                assert!(
+                    texts.iter().any(|t| t == "The second page is missing."),
+                    "got {texts:?}"
+                );
+                // the same page again is refused
+                world.players.get_mut("reader").unwrap().add_item(page, 1);
+                assert!(world.use_item_on_item("reader", 0, 1));
+                let (texts, _) = light_frames(&mut rx);
+                assert!(
+                    texts.iter().any(|t| t == "The book already has that page."),
+                    "got {texts:?}"
+                );
+                assert_eq!(world.players["reader"].count_item(page), 1, "page kept");
+                world
+                    .players
+                    .get_mut("reader")
+                    .unwrap()
+                    .inventory
+                    .retain(|s| s.id != page);
+            }
+        }
+        let (texts, _) = light_frames(&mut rx);
+        assert!(texts.iter().any(|t| t == "You add the page to the book..."));
+        assert!(texts.iter().any(|t| t == "The book is now complete!"));
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You can now use it to bless holy symbols!"),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["reader"].count_item(3840), 1);
+        assert_eq!(world.players["reader"].count_item(3839), 0);
+
+        // preach opens the sermon menu; Weddings says the Saradomin line
+        assert!(world.item_action("reader", 0, packets::item_action::PREACH));
+        assert_eq!(world.players["reader"].pending_book, Some(0));
+        let _ = light_frames(&mut rx);
+        world.dialogue_choice("reader", 0);
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == crate::godbooks::BOOKS[0].wedding),
+            "got {texts:?}"
+        );
+        assert!(world.players["reader"].pending_book.is_none());
+        // Preaching ends with the real Amen line
+        assert!(world.item_action("reader", 0, packets::item_action::PREACH));
+        let _ = light_frames(&mut rx);
+        world.dialogue_choice("reader", 3);
+        let (texts, _) = light_frames(&mut rx);
+        let book = &crate::godbooks::BOOKS[0];
+        assert!(
+            texts.iter().any(|t| book.preachings.contains(&t.as_str())),
+            "got {texts:?}"
+        );
+        assert!(texts.iter().any(|t| t == book.amen), "got {texts:?}");
+    }
+
+    #[test]
+    fn god_books_bless_symbols_and_jossik_sells_damaged_books() {
+        let mut world = test_world();
+        world.login_player("priest", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        world.attach_session("priest", tx);
+        {
+            let player = world.players.get_mut("priest").unwrap();
+            player.inventory.clear();
+            player.add_item(3840, 1); // filled Holy Book
+            player.add_item(1716, 1); // unblessed symbol
+        }
+        // Prayer 1: refused
+        assert!(world.use_item_on_item("priest", 1, 0));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| { t == "You need a Prayer level of at least 50 in order to do this." }),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["priest"].count_item(1716), 1);
+        // level 50 with enough prayer points blesses it for 4 points
+        {
+            let player = world.players.get_mut("priest").unwrap();
+            player.skills.add_xp(skill_id::PRAYER, 200_000.0, 1.0);
+            player.prayer_points = 20;
+        }
+        assert!(world.use_item_on_item("priest", 1, 0));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You bless the unblessed symbol."),
+            "got {texts:?}"
+        );
+        let player = world.players.get("priest").unwrap();
+        assert_eq!(player.count_item(1718), 1, "holy symbol");
+        assert_eq!(player.count_item(1716), 0);
+        assert_eq!(player.prayer_points, 16);
+
+        // Unholy Book blesses an unpowered symbol; needs 4 prayer points
+        {
+            let player = world.players.get_mut("priest").unwrap();
+            player.inventory.clear();
+            player.add_item(3842, 1); // filled Unholy Book
+            player.add_item(1722, 1); // unpowered symbol
+            player.prayer_points = 2;
+        }
+        assert!(world.use_item_on_item("priest", 1, 0));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You need at least 4 prayer points in order to do this."),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["priest"].count_item(1722), 1);
+        world.players.get_mut("priest").unwrap().prayer_points = 10;
+        assert!(world.use_item_on_item("priest", 1, 0));
+        let player = world.players.get("priest").unwrap();
+        assert_eq!(player.count_item(1724), 1, "unholy symbol");
+        assert_eq!(player.prayer_points, 6);
+
+        // Jossik sells damaged books for 5000 coins
+        let idx = 60_000;
+        world.npcs.push(LiveNpc {
+            index: idx,
+            npc_id: crate::godbooks::JOSSIK,
+            spawn: p(3222, 3220),
+            position: p(3222, 3220),
+            wander_radius: 0,
+            hp: 10,
+            respawn_at: None,
+            wander_cooldown: 0,
+            target: None,
+            poison_severity: 0,
+            poison_ticks: 0,
+        });
+        {
+            let player = world.players.get_mut("priest").unwrap();
+            player.position = p(3222, 3221);
+            player.inventory.clear();
+            player.add_item(995, 7500);
+        }
+        let _ = light_frames(&mut rx);
+        assert!(world.talk_to("priest", idx));
+        assert!(world.players["priest"].pending_jossik);
+        world.dialogue_choice("priest", 1); // Guthix's Book of Balance
+        let (texts, _) = light_frames(&mut rx);
+        assert!(texts.iter().any(|t| t == "Here you go!"), "got {texts:?}");
+        let player = world.players.get("priest").unwrap();
+        assert_eq!(player.count_item(3843), 1, "damaged Guthix book");
+        assert_eq!(player.count_item(995), 2500);
+        // only 2500 coins left: the next book is refused
+        assert!(world.talk_to("priest", idx));
+        world.dialogue_choice("priest", 0); // Holy Book of Saradomin
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| { t == "Sorry, I don't seem to have enough coins." }),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["priest"].count_item(3839), 0);
+    }
+
+    fn attach_thief(world: &mut WorldState, name: &str) -> mpsc::UnboundedReceiver<Vec<u8>> {
+        // pin the XP rate so the test can assert the exact upstream values
+        world.props.default_xp_rate = 1.0;
+        world.login_player(name, "pw").unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        assert!(world.attach_session(name, tx));
+        rx
+    }
+
+    fn spawn_man(world: &mut WorldState, index: u16, npc_id: u16, pos: Position) {
+        world.npcs.push(LiveNpc {
+            index,
+            npc_id,
+            spawn: pos,
+            position: pos,
+            wander_radius: 0,
+            hp: 10,
+            respawn_at: None,
+            wander_cooldown: 0,
+            target: None,
+            poison_severity: 0,
+            poison_ticks: 0,
+        });
+    }
+
+    #[test]
+    fn pickpocket_man_gives_coins_and_8_thieving_xp() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "thief");
+        spawn_man(&mut world, 61_001, 1, p(3223, 3218));
+        {
+            let pl = world.players.get_mut("thief").unwrap();
+            pl.position = p(3222, 3218);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        // Man is 70.7% at level 1; try until one success lands
+        for _ in 0..80 {
+            world.players.get_mut("thief").unwrap().stunned_until = 0;
+            assert!(world.pickpocket("thief", 61_001));
+            if world.players["thief"].count_item(995) > 0 {
+                break;
+            }
+        }
+        let pl = world.players.get("thief").unwrap();
+        assert_eq!(pl.count_item(995), 3, "Man drops 3 coins");
+        assert_eq!(pl.skills.xp[skill_id::THIEVING], 8, "8 Thieving XP");
+    }
+
+    #[test]
+    fn pickpocket_level_gate_and_combat_block() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "lowbie");
+        // Farmer (id 7) needs Thieving 10
+        spawn_man(&mut world, 61_002, 7, p(3223, 3218));
+        {
+            let pl = world.players.get_mut("lowbie").unwrap();
+            pl.position = p(3222, 3218);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        assert!(world.pickpocket("lowbie", 61_002));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You need a Thieving level of 10 to do that."),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["lowbie"].count_item(995), 0);
+        assert_eq!(world.players["lowbie"].skills.xp[skill_id::THIEVING], 0);
+        // in combat: Man is refused outright
+        spawn_man(&mut world, 61_003, 1, p(3223, 3218));
+        world.players.get_mut("lowbie").unwrap().combat_target = Some(61_003);
+        assert!(world.pickpocket("lowbie", 61_003));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You can't pickpocket while in combat."),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["lowbie"].count_item(995), 0);
+    }
+
+    #[test]
+    fn failed_pickpocket_stuns_and_hurts_the_player() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "clumsy");
+        spawn_man(&mut world, 61_004, 1, p(3223, 3218));
+        {
+            let pl = world.players.get_mut("clumsy").unwrap();
+            pl.position = p(3222, 3218);
+            pl.inventory.clear();
+            pl.current_hp = 100;
+        }
+        let _ = light_frames(&mut rx);
+        let mut stunned = false;
+        for _ in 0..200 {
+            {
+                let pl = world.players.get_mut("clumsy").unwrap();
+                pl.stunned_until = 0;
+                pl.current_hp = 100;
+            }
+            assert!(world.pickpocket("clumsy", 61_004));
+            let pl = world.players.get("clumsy").unwrap();
+            if pl.stunned_until > world.tick_count {
+                assert_eq!(pl.stunned_until, world.tick_count + 5, "5-tick stun");
+                assert!(pl.current_hp < 100, "failed pickpocket deals damage");
+                stunned = true;
+                break;
+            }
+        }
+        assert!(stunned, "never failed a Man pickpocket in 200 tries");
+        // a stunned player cannot start a walk
+        assert!(!world.set_walk_target("clumsy", 3225, 3218, false));
+        let tick = world.tick_count;
+        // tick past the stun: walking works again
+        for _ in 0..6 {
+            world.step_tick();
+        }
+        assert!(world.tick_count > tick);
+        assert!(world.set_walk_target("clumsy", 3225, 3218, false));
+    }
+
+    #[test]
+    fn stall_can_be_robbed_and_restocks_after_its_delay() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "robber");
+        {
+            let pl = world.players.get_mut("robber").unwrap();
+            pl.position = p(3080, 3251);
+            pl.inventory.clear();
+            pl.skills.add_xp(skill_id::THIEVING, 5_000.0, 1.0);
+        }
+        let _ = light_frames(&mut rx);
+        let before_xp = world.players["robber"].skills.xp[skill_id::THIEVING];
+        // vegetable stall at (3081, 3251)
+        assert!(world.object_action("robber", 3081, 3251));
+        let pl = world.players.get("robber").unwrap();
+        assert_eq!(pl.inventory.len(), 1, "one stolen item");
+        let stolen = pl.inventory[0].id;
+        assert!(
+            [1957, 1965, 1942, 1982, 1550].contains(&stolen),
+            "unexpected vegetable stall loot {stolen}"
+        );
+        assert_eq!(pl.skills.xp[skill_id::THIEVING], before_xp + 10);
+        {
+            let obj = world
+                .objects
+                .iter()
+                .find(|o| o.position == p(3081, 3251))
+                .unwrap();
+            assert_eq!(obj.obj_id, 634, "stall shows its empty form");
+            assert!(!obj.ready(), "stall is depleted");
+        }
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.starts_with("You steal ") && t.contains("vegetable stall")),
+            "got {texts:?}"
+        );
+        // clicking the empty stall gives the empty message
+        assert!(world.object_action("robber", 3081, 3251));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "The stall is empty."),
+            "got {texts:?}"
+        );
+        // 4 ticks later it refills
+        for _ in 0..4 {
+            world.step_tick();
+        }
+        let obj = world
+            .objects
+            .iter()
+            .find(|o| o.position == p(3081, 3251))
+            .unwrap();
+        assert_eq!(obj.obj_id, 4706, "stall restored");
+        assert!(obj.ready());
+    }
+
+    #[test]
+    fn stall_level_gate_refuses_low_level_thieves() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "newbie");
+        {
+            let pl = world.players.get_mut("newbie").unwrap();
+            pl.position = p(3080, 3251);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        assert!(world.object_action("newbie", 3081, 3251));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You need to be level 2 to steal from the vegetable stall."),
+            "got {texts:?}"
+        );
+        assert!(world.players["newbie"].inventory.is_empty());
+        assert_eq!(world.players["newbie"].skills.xp[skill_id::THIEVING], 0);
+        let obj = world
+            .objects
+            .iter()
+            .find(|o| o.position == p(3081, 3251))
+            .unwrap();
+        assert_eq!(obj.obj_id, 4706, "stall stays stocked");
+    }
+
+    #[test]
+    fn chest_search_takes_loot_and_respawns() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "searcher");
+        {
+            let pl = world.players.get_mut("searcher").unwrap();
+            pl.position = p(3101, 3249);
+            pl.inventory.clear();
+            pl.skills.add_xp(skill_id::THIEVING, 5_000.0, 1.0);
+        }
+        let _ = light_frames(&mut rx);
+        let before_xp = world.players["searcher"].skills.xp[skill_id::THIEVING];
+        // 10 coin chest at (3102, 3249)
+        assert!(world.object_action("searcher", 3102, 3249));
+        let pl = world.players.get("searcher").unwrap();
+        assert_eq!(pl.count_item(995), 10);
+        // 7.8 XP rounds to 8 in the integer XP store
+        assert_eq!(pl.skills.xp[skill_id::THIEVING], before_xp + 8);
+        {
+            let obj = world
+                .objects
+                .iter()
+                .find(|o| o.position == p(3102, 3249))
+                .unwrap();
+            assert_eq!(obj.obj_id, crate::thieving::OPEN_CHEST_ID);
+            assert!(!obj.ready());
+        }
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You find treasure inside!"),
+            "got {texts:?}"
+        );
+        // looted chest says so while it respawns
+        assert!(world.object_action("searcher", 3102, 3249));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "It looks like this chest has already been looted."),
+            "got {texts:?}"
+        );
+        for _ in 0..7 {
+            world.step_tick();
+        }
+        let obj = world
+            .objects
+            .iter()
+            .find(|o| o.position == p(3102, 3249))
+            .unwrap();
+        assert_eq!(obj.obj_id, 2566);
+        assert!(obj.ready());
+    }
+
+    #[test]
+    fn chest_level_gate_finds_nothing() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "novice");
+        {
+            let pl = world.players.get_mut("novice").unwrap();
+            pl.position = p(3101, 3251);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        // nature rune chest at (3102, 3251) needs Thieving 28
+        assert!(world.object_action("novice", 3102, 3251));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You search the chest for traps."),
+            "got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "You find nothing."),
+            "got {texts:?}"
+        );
+        assert!(world.players["novice"].inventory.is_empty());
+        assert_eq!(world.players["novice"].skills.xp[skill_id::THIEVING], 0);
+    }
+
+    fn p3(x: u16, y: u16, plane: u8) -> Position {
+        Position { x, y, plane }
+    }
+
+    #[test]
+    fn gnome_course_obstacles_grant_xp_and_lap_bonus() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "runner");
+        {
+            let pl = world.players.get_mut("runner").unwrap();
+            pl.position = p3(2474, 3436, 0);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        let xp_before = world.players["runner"].skills.xp[skill_id::AGILITY];
+        assert_eq!(xp_before, 0);
+        // 1. slippery log (7.5 XP, rounds to 8)
+        assert!(world.object_action("runner", 2474, 3432));
+        assert_eq!(world.players["runner"].position, p3(2474, 3429, 0));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 8);
+        // 2. first obstacle net -> plane 1 (7.5 XP)
+        assert!(world.object_action("runner", 2474, 3425));
+        assert_eq!(world.players["runner"].position, p3(2474, 3424, 1));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 16);
+        // 3. tree branch up -> plane 2 (5 XP)
+        assert!(world.object_action("runner", 2473, 3421));
+        assert_eq!(world.players["runner"].position, p3(2473, 3420, 2));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 21);
+        // 4. balancing rope (7.5 XP)
+        assert!(world.object_action("runner", 2480, 3420));
+        assert_eq!(world.players["runner"].position, p3(2483, 3420, 2));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 29);
+        // 5. tree branch down -> plane 0 (5 XP)
+        assert!(world.object_action("runner", 2485, 3420));
+        assert_eq!(world.players["runner"].position, p3(2487, 3420, 0));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 34);
+        // 6. second obstacle net (7.5 XP)
+        assert!(world.object_action("runner", 2485, 3426));
+        assert_eq!(world.players["runner"].position, p3(2487, 3427, 0));
+        assert_eq!(world.players["runner"].skills.xp[skill_id::AGILITY], 42);
+        assert_eq!(
+            world.players["runner"].agility_laps, 0,
+            "lap not complete yet"
+        );
+        // 7. obstacle pipe (7.5 XP + 39 XP lap bonus)
+        assert!(world.object_action("runner", 2487, 3432));
+        assert_eq!(world.players["runner"].position, p3(2487, 3437, 0));
+        assert_eq!(
+            world.players["runner"].skills.xp[skill_id::AGILITY],
+            42 + 8 + 39
+        );
+        assert_eq!(world.players["runner"].agility_laps, 1);
+        assert_eq!(world.players["runner"].course_flags, 0);
+        // course messages are the upstream lines
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "You walk carefully across the slippery log..."),
+            "got {texts:?}"
+        );
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "...You make it safely to the other side."),
+            "got {texts:?}"
+        );
+        // lap count persists across logout/login
+        assert!(world.logout_player("runner").unwrap());
+        world.login_player("runner", "pw").unwrap();
+        assert_eq!(world.players["runner"].agility_laps, 1);
+    }
+
+    #[test]
+    fn agility_shortcut_level_gate_refuses_and_high_level_crosses() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "jumper");
+        {
+            let pl = world.players.get_mut("jumper").unwrap();
+            pl.position = p3(2598, 3477, 0);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        // log balance 2296 needs Agility 20
+        assert!(world.object_action("jumper", 2601, 3477));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| {
+                t == "You need an Agility level of at least 20 to negotiate this obstacle."
+            }),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["jumper"].position, p3(2598, 3477, 0));
+        assert_eq!(world.players["jumper"].skills.xp[skill_id::AGILITY], 0);
+        // train to level 20+, then cross west -> east and get 5 XP
+        world
+            .players
+            .get_mut("jumper")
+            .unwrap()
+            .skills
+            .add_xp(skill_id::AGILITY, 10_000.0, 1.0);
+        let before = world.players["jumper"].skills.xp[skill_id::AGILITY];
+        assert!(world.object_action("jumper", 2601, 3477));
+        assert_eq!(world.players["jumper"].position, p3(2603, 3477, 0));
+        assert_eq!(
+            world.players["jumper"].skills.xp[skill_id::AGILITY],
+            before + 5
+        );
+        // crossing back returns to the west end
+        assert!(world.object_action("jumper", 2601, 3477));
+        assert_eq!(world.players["jumper"].position, p3(2598, 3477, 0));
+    }
+
+    #[test]
+    fn agility_wall_fence_and_stile_shortcuts_cross() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "climber");
+        {
+            let pl = world.players.get_mut("climber").unwrap();
+            pl.position = p3(2936, 3355, 0);
+            pl.inventory.clear();
+        }
+        let _ = light_frames(&mut rx);
+        // Draynor crumbling wall 11844 needs 5; level 1 refused
+        assert!(world.object_action("climber", 2935, 3355));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| {
+                t == "You need an Agility level of at least 5 to negotiate this obstacle."
+            }),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["climber"].position, p3(2936, 3355, 0));
+        // level up to 15 to use the wall and the level-13 fence
+        world
+            .players
+            .get_mut("climber")
+            .unwrap()
+            .skills
+            .add_xp(skill_id::AGILITY, 10_000.0, 1.0);
+        assert!(world.object_action("climber", 2935, 3355));
+        assert_eq!(world.players["climber"].position, p3(2934, 3355, 0));
+        // Varrock fence 9300 from south to north
+        world.players.get_mut("climber").unwrap().position = p3(3240, 3331, 0);
+        assert!(world.object_action("climber", 3240, 3334));
+        assert_eq!(world.players["climber"].position, p3(3240, 3338, 0));
+        // a stile (id 993) added to the world: two tiles past the stile tile
+        world.objects.push(LiveObject {
+            obj_id: 993,
+            position: p3(3225, 3221, 0),
+            respawn_at: None,
+            restore_id: None,
+        });
+        world.players.get_mut("climber").unwrap().position = p3(3224, 3221, 0);
+        assert!(world.object_action("climber", 3225, 3221));
+        assert_eq!(world.players["climber"].position, p3(3226, 3221, 0));
+    }
+
+    // ---- combat conditions (#75) tests ------------------------------------
+
+    #[test]
+    fn poison_ticks_damage_and_antipoison_cures_it() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "victim");
+        {
+            let pl = world.players.get_mut("victim").unwrap();
+            pl.current_hp = 10;
+            pl.inventory.clear();
+            let _ = pl.add_item(175, 1); // Antipoison(3)
+        }
+        let _ = light_frames(&mut rx);
+        assert!(world.apply_poison("victim", 20));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You have been poisoned."),
+            "got {texts:?}"
+        );
+        assert_eq!(world.players["victim"].poison_severity, 20);
+        // 29 ticks: no hit yet (timer fires every 30 ticks)
+        for _ in 0..29 {
+            world.step_tick();
+        }
+        assert_eq!(world.players["victim"].current_hp, 10);
+        // 30th tick: floor((20 + 4) / 5) = 4 damage, severity drops to 19
+        world.step_tick();
+        assert_eq!(world.players["victim"].current_hp, 6);
+        assert_eq!(world.players["victim"].poison_severity, 19);
+        assert_eq!(world.players["victim"].poison_ticks, 30);
+        // drink the antipoison: poison cleared, 90 s immunity
+        assert!(world.item_action("victim", 0, packets::item_action::EAT));
+        let pl = world.players.get("victim").unwrap();
+        assert_eq!(pl.poison_severity, 0);
+        assert_eq!(pl.poison_ticks, 0);
+        assert_eq!(pl.poison_immunity_ticks, 150);
+        assert_eq!(pl.count_item(175), 0);
+        // immunity blocks new poison
+        assert!(!world.apply_poison("victim", 40));
+        // immunity expires after 150 ticks with the upstream message
+        let _ = light_frames(&mut rx);
+        for _ in 0..150 {
+            world.step_tick();
+        }
+        assert_eq!(world.players["victim"].poison_immunity_ticks, 0);
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "Your poison immunity has expired."),
+            "got {texts:?}"
+        );
+        // poison wears off after its severity reaches 0
+        assert!(world.apply_poison("victim", 1));
+        {
+            let pl = world.players.get_mut("victim").unwrap();
+            pl.current_hp = 10;
+        }
+        for _ in 0..30 {
+            world.step_tick();
+        }
+        let pl = world.players.get("victim").unwrap();
+        assert_eq!(pl.poison_severity, 0);
+        assert_eq!(pl.current_hp, 9);
+    }
+
+    #[test]
+    fn poison_death_drops_to_a_gravestone_and_keeps_three_items() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "doomed");
+        // give four items explicit values so the 3-item keep rule is clear
+        for (id, price) in [(1205u16, 10u32), (1277, 20), (1351, 30), (1265, 40)] {
+            world.item_defs.insert(crate::items::ItemDef {
+                id,
+                name: format!("Item {id}"),
+                examine: String::new(),
+                equipable: false,
+                equipment_slot: crate::items::SLOT_NONE,
+                melee_strength: 0,
+                shop_price: price,
+                two_handed: false,
+                requirements: Vec::new(),
+            });
+        }
+        {
+            let pl = world.players.get_mut("doomed").unwrap();
+            pl.position = p3(3222, 3218, 0);
+            pl.inventory.clear();
+            for id in [1205u16, 1277, 1351, 1265] {
+                let _ = pl.add_item(id, 1);
+            }
+            pl.current_hp = 1;
+        }
+        let _ = light_frames(&mut rx);
+        assert!(world.apply_poison("doomed", 20));
+        for _ in 0..30 {
+            world.step_tick();
+        }
+        let pl = world.players.get("doomed").unwrap();
+        assert_eq!(pl.position, SPAWN, "respawned at Lumbridge");
+        assert_eq!(pl.current_hp, pl.max_hp());
+        assert_eq!(pl.poison_severity, 0);
+        // the cheapest item (bronze dagger 1205, value 10) dropped; the
+        // other three stayed in the pack
+        assert_eq!(pl.count_item(1205), 0);
+        assert_eq!(pl.count_item(1277), 1);
+        assert_eq!(pl.count_item(1351), 1);
+        assert_eq!(pl.count_item(1265), 1);
+        let grave: Vec<&GroundItem> = world
+            .ground_items
+            .iter()
+            .filter(|g| g.item_id == 1205 && g.position == p3(3222, 3218, 0))
+            .collect();
+        assert_eq!(grave.len(), 1, "dropped item lies at the death tile");
+        assert_eq!(
+            grave[0].despawn_at,
+            world.tick_count + crate::conditions::GRAVESTONE_TICKS
+        );
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "Oh dear, you are dead!"),
+            "got {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| {
+                t == "Because of your current gravestone, you have 2 minutes to get your items back."
+            }),
+            "got {texts:?}"
+        );
+        // the gravestone item decays after its 200-tick lifetime
+        for _ in 0..199 {
+            world.step_tick();
+        }
+        assert!(world
+            .ground_items
+            .iter()
+            .any(|g| g.item_id == 1205 && g.position == p3(3222, 3218, 0)));
+        world.step_tick();
+        assert!(!world
+            .ground_items
+            .iter()
+            .any(|g| g.item_id == 1205 && g.position == p3(3222, 3218, 0)));
+    }
+
+    #[test]
+    fn disease_ticks_drain_skills_and_relicym_cures_it() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "sick");
+        {
+            let pl = world.players.get_mut("sick").unwrap();
+            pl.current_hp = 10;
+            // give every skill a level above 1 so the drain is observable
+            for skill in 0..24usize {
+                pl.skills.add_xp(skill, 500.0, 1.0);
+            }
+            pl.inventory.clear();
+            let _ = pl.add_item(4842, 1); // Relicym's balm(4)
+        }
+        let total_before: u32 = world.players["sick"].skills.total_level();
+        let _ = light_frames(&mut rx);
+        assert!(world.apply_disease("sick"));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You have become diseased."),
+            "got {texts:?}"
+        );
+        for _ in 0..30 {
+            world.step_tick();
+        }
+        let pl = world.players.get("sick").unwrap();
+        assert_eq!(pl.disease_hits, 24);
+        assert!(pl.current_hp < 10, "disease deals 1..=4 damage");
+        assert!(
+            pl.skills.total_level() < total_before,
+            "disease drains a random skill"
+        );
+        // Relicym's balm eases 9 hits; at 9 remaining it cures completely
+        world.players.get_mut("sick").unwrap().disease_hits = 9;
+        let _ = light_frames(&mut rx);
+        assert!(world.item_action("sick", 0, packets::item_action::EAT));
+        let pl = world.players.get("sick").unwrap();
+        assert_eq!(pl.disease_hits, 0);
+        assert_eq!(pl.disease_ticks, 0);
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| {
+                t.starts_with("You drink the") && t.contains("The disease has been cured.")
+            }),
+            "got {texts:?}"
+        );
+    }
+
+    #[test]
+    fn teleblock_blocks_teleports_and_bind_locks_movement() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "bound");
+        {
+            let pl = world.players.get_mut("bound").unwrap();
+            pl.position = p3(3225, 3218, 0);
+        }
+        assert!(world.apply_teleblock("bound", 10));
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t == "You have been teleblocked."),
+            "got {texts:?}"
+        );
+        world.chat("bound", "::home");
+        assert_eq!(
+            world.players["bound"].position,
+            p3(3225, 3218, 0),
+            "teleblock stops ::home"
+        );
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t == "A magical force prevents you from teleporting."),
+            "got {texts:?}"
+        );
+        for _ in 0..10 {
+            world.step_tick();
+        }
+        assert_eq!(world.players["bound"].teleblock_ticks, 0);
+        world.chat("bound", "::home");
+        assert_eq!(world.players["bound"].position, SPAWN);
+
+        // bind: 9 ticks of no movement, matching BindSpell
+        {
+            let pl = world.players.get_mut("bound").unwrap();
+            pl.position = p3(3225, 3218, 0);
+        }
+        assert!(world.apply_bind("bound", 9));
+        assert!(world.set_walk_target("bound", 3230, 3218, false));
+        for _ in 0..9 {
+            world.step_tick();
+        }
+        assert_eq!(
+            world.players["bound"].position,
+            p3(3225, 3218, 0),
+            "bound player cannot move"
+        );
+        assert_eq!(world.players["bound"].freeze_ticks, 0);
+        assert!(world.set_walk_target("bound", 3230, 3218, false));
+        for _ in 0..3 {
+            world.step_tick();
+        }
+        assert_ne!(world.players["bound"].position, p3(3225, 3218, 0));
+    }
+
+    #[test]
+    fn single_way_combat_rejects_a_second_attacker() {
+        let mut world = test_world();
+        for name in ["first", "second"] {
+            world.login_player(name, "pw").unwrap();
+        }
+        let npc_idx = 61_500;
+        world.npcs.push(LiveNpc {
+            index: npc_idx,
+            npc_id: 2, // a man; high hp so the test fight lasts
+            spawn: p3(3222, 3219, 0),
+            position: p3(3222, 3219, 0),
+            wander_radius: 0,
+            hp: 500,
+            respawn_at: None,
+            wander_cooldown: 0,
+            target: None,
+            poison_severity: 0,
+            poison_ticks: 0,
+        });
+        for name in ["first", "second"] {
+            let pl = world.players.get_mut(name).unwrap();
+            pl.position = p3(3222, 3218, 0);
+            pl.current_hp = 10;
+            pl.combat_target = Some(npc_idx);
+            pl.combat_cooldown = 0;
+        }
+        world.step_tick();
+        let still_fighting = ["first", "second"]
+            .iter()
+            .filter(|n| world.players[**n].combat_target == Some(npc_idx))
+            .count();
+        assert_eq!(
+            still_fighting, 1,
+            "only one player may fight in single-way combat"
+        );
+        let rejected = ["first", "second"]
+            .iter()
+            .find(|n| world.players[**n].combat_target.is_none());
+        assert!(rejected.is_some());
+    }
+
+    #[test]
+    fn poison_spider_spawns_are_seeded_from_the_upstream_list() {
+        let spawns = world_npc_spawns();
+        assert!(spawns.iter().any(|s| {
+            s.npc_id == crate::conditions::POISON_SPIDER_ID && s.position == p3(2869, 9799, 0)
+        }));
+        assert!(world_npc_spawns().iter().any(|s| {
+            s.npc_id == crate::conditions::POISON_SPIDER_ID && s.position == p3(3088, 9945, 0)
+        }));
     }
 }

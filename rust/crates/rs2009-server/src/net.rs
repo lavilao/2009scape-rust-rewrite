@@ -303,7 +303,7 @@ pub async fn handle_game_connection(
         &packets::encode_run_energy(100),
     )
     .await?;
-    let (position, npc_list, ground_list, object_list, intro_frame) = {
+    let (position, npc_list, ground_list, object_list, intro_frame, overlay) = {
         let w = world.read().await;
         let player = w
             .players
@@ -315,12 +315,19 @@ pub async fn handle_game_connection(
             w.ground_item_list_frame(),
             w.object_list_frame(),
             crate::world::WorldState::intro_frame(player),
+            crate::lights::overlay(player.position, &player.inventory, &player.equipment),
         )
     };
     send_frame(
         &mut stream,
         &mut encode_cipher,
         &packets::encode_region(position.x, position.y, position.plane),
+    )
+    .await?;
+    send_frame(
+        &mut stream,
+        &mut encode_cipher,
+        &packets::encode_overlay(overlay),
     )
     .await?;
     send_frame(&mut stream, &mut encode_cipher, &intro_frame).await?;
@@ -498,6 +505,15 @@ async fn session_loop(
                     }
                 }
                 Err(err) => warn!(username, err, "bad npc talk payload"),
+            },
+            packets::OPCODE_PICKPOCKET => match packets::decode_pickpocket(&payload) {
+                Ok(index) => {
+                    let mut w = world.write().await;
+                    if !w.pickpocket(username, index) {
+                        tracing::debug!(username, index, "pickpocket missed");
+                    }
+                }
+                Err(err) => warn!(username, err, "bad pickpocket payload"),
             },
             packets::OPCODE_PICKUP => match packets::decode_pickup(&payload) {
                 Ok((x, y, item_id)) => {

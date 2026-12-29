@@ -191,6 +191,7 @@ async fn run_session(
                 Command::Chat(text) => packets::encode_chat(&text),
                 Command::AttackNpc(index) => packets::encode_attack_npc(index),
                 Command::NpcTalk(index) => packets::encode_npc_talk(index),
+                Command::Pickpocket(index) => packets::encode_pickpocket(index),
                 Command::Pickup { x, y, item_id } => packets::encode_pickup(x, y, item_id),
                 Command::ItemAction { slot, action } => packets::encode_item_action(slot, action),
                 Command::UseItem { used, target } => packets::encode_use_item_on_item(used, target),
@@ -319,6 +320,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             r.read_jagstr10().ok().map(SessionEvent::Message)
         }
         packets::OPCODE_RUN_ENERGY => payload.first().map(|&e| SessionEvent::RunEnergy(e)),
+        packets::OPCODE_OVERLAY => packets::decode_overlay(payload)
+            .ok()
+            .map(SessionEvent::Overlay),
         packets::OPCODE_SKILLS => {
             let mut r = PacketReader::new(payload);
             let skill = r.read_u8().ok()?;
@@ -413,6 +417,9 @@ mod tests {
 
         let energy = decode_event(packets::OPCODE_RUN_ENERGY, &[77]).unwrap();
         assert_eq!(energy, SessionEvent::RunEnergy(77));
+
+        let overlay = decode_event(packets::OPCODE_OVERLAY, &[96]).unwrap();
+        assert_eq!(overlay, SessionEvent::Overlay(96));
 
         let skill = decode_event(
             packets::OPCODE_SKILLS,
