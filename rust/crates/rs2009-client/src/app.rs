@@ -930,15 +930,8 @@ impl ApplicationHandler for App {
                 }
                 self.pan_camera();
                 if let Some(game) = self.game.as_mut().filter(|game| game.mode3d) {
-                    // Project HUD labels using the same camera as the world pass.
-                    let ground =
-                        game.map
-                            .corner_height(game.player.x, game.player.y, game.player.plane);
-                    game.cam3.target = [
-                        game.player.x as f32 + 0.5,
-                        ground,
-                        game.player.y as f32 + 0.5,
-                    ];
+                    // Advance the actors and camera once before projecting HUD labels.
+                    game.build_markers(&mut self.dynamic_mesh);
                 }
                 self.draw();
                 let mut lost_gpu = false;
@@ -961,7 +954,6 @@ impl ApplicationHandler for App {
                             gpu.upload_objects(&objects.verts, &objects.idx);
                         }
                         // entities: every frame
-                        game.build_markers(&mut self.dynamic_mesh);
                         gpu.upload_markers(&self.dynamic_mesh.verts, &self.dynamic_mesh.idx);
                         gpu.set_camera(&game.cam3.view_proj(aspect));
                     }

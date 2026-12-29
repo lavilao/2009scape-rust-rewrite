@@ -1,28 +1,29 @@
 # RT4 compatibility
 
-`rs2009-server` and `rs2009-client` are independently runnable. They currently
-speak the native protocol implemented by `rs2009-protocol`, not the complete
-revision-530 wire protocol. The original cache is shared game data, not a
-network compatibility layer.
+The native client and server use port 43594 by default. The RT4 listener runs
+alongside them on loopback. It shares the save database. For experiments use a
+separate game directory and a new account with `GameSettings.tutorial_island`
+set to `false`. The native character designer needs the native transport.
 
-| Client | Server | Status |
+| Client | Server | Verified scope |
 | --- | --- | --- |
-| Rust | Rust | Supported with standalone binaries or the launcher |
-| RT4 Java | Original 2009Scape Java | Upstream setup |
-| RT4 Java | Rust | Not supported yet |
-| Rust | Original 2009Scape Java | Not supported yet |
+| Rust | Rust | Native launcher and standalone sessions, plus a separate RT4 smoke test |
+| RT4 Java | Rust | Original LoginManager and initial region rebuild in a headless harness with a matching public key. Java test peer for basic gameplay packets |
+| Rust | Java | JVM test peer for login, initial scene, inventory, movement and logout. Full Java server still needs in-game testing |
 
-The original references are [rt4-client](https://gitlab.com/2009scape/rt4-client)
-and [2009scape](https://gitlab.com/2009scape/2009scape). In particular, use
-`LoginManager.java` and `Protocol.java` in RT4 and the original server's
-`core.net` producers and packet repositories. Copying an RT4 jar into the
-launcher directory changes which executable is opened, not the protocol.
+## Running a mixed session
 
-For interoperability, port and test these boundaries in order:
+- For a Rust server, set `useRsa` to true in `game/worldprops/default.json` and
+  place the matching PKCS#8 PEM private key in `game/data/rt4-private.pem`.
+  Alternatively, pass `--rt4-key PATH` to the standalone server. The game and JS5
+  listener uses the configured server port plus world ID (normally 43595).
+  Use `--rt4-port` to override it. Keep private keys out of source control.
+- For a Java client, configure its public key and point it at that listener.
+  The launcher can start Java 8 when `game/client.jar` is present and RSA is enabled.
+- For a Rust client, use `./rs2009-client --rt4 --host 127.0.0.1 --port 43595 --cache-dir game/data/cache`.
+  The default public key matches the reference RT4 client. Pass
+  `--rt4-public-key PATH` for an alternate SPKI public PEM.
 
-1. World-list/JS5 bootstrap and the original revision-530 login request, reply,
-   and ISAAC key setup. Keep native framing separate from RT4 framing.
-2. Revision-530 opcode sizes and byte transforms, region rebuilds, bit-packed
-   player/NPC updates, and the original widget, item, skill and chat packets.
-3. Test both mixed-language directions for login, map loading, movement,
-   inventory and logout, alongside the native client/server tests.
+The socket checks in `rust/tests/rt4.sh` use temporary keys and a disposable
+save. They cover a subset of game packets. Full player and NPC masks, interface
+coverage and extended gameplay with both original programs remain open in #105.

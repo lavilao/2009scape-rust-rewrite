@@ -969,6 +969,8 @@ pub struct LocDef {
     pub size_x: u8,
     pub size_y: u8,
     pub solid: bool,
+    /// RT4 blockwalk == 1 also clips ground decorations (shape 22).
+    pub blocks_floor: bool,
     pub walkable: bool,
     /// (find, replace) packed HSL recolour pairs.
     pub recolors: Vec<(u16, u16)>,
@@ -1011,6 +1013,7 @@ impl LocDef {
 /// Decodes a loc definition (config group 6).
 pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
     let mut d = Cursor::new(data, 0);
+    let mut break_route = false;
     let mut def = LocDef {
         size_x: 1,
         size_y: 1,
@@ -1056,13 +1059,21 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
             }
             14 => def.size_x = d.u8()? as u8,
             15 => def.size_y = d.u8()? as u8,
-            17 => def.solid = false,
+            17 => {
+                def.solid = false;
+                def.blocks_floor = false;
+            }
+            27 => {
+                def.solid = true;
+                def.blocks_floor = true;
+            }
+            74 => break_route = true,
             18 => def.walkable = false,
             19 => {
                 let _ = d.u8()?; // has actions
             }
             21 => def.adjust_to_terrain = true,
-            22 | 23 | 27 | 64 | 73 | 74 | 82 | 88..=91 | 94..=98 => {}
+            22 | 23 | 64 | 73 | 82 | 88..=91 | 94..=98 => {}
             24 => {
                 let id = d.u16()? as u16;
                 def.animation_id = (id != 0xFFFF).then_some(id);
@@ -1145,10 +1156,10 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
                 // CS2 script parameters
                 let len = d.u8()? as usize;
                 for _ in 0..len {
-                    let _ = d.u8()?; // string flag
-                    let _ = d.u8()?; // script id (medium int)
-                    let _ = d.u8()?;
-                    if d.u8()? == 0 {
+                    let string = d.u8()? != 0;
+                    d.u8()?;
+                    d.u16()?;
+                    if !string {
                         let _ = d.u32()?;
                     } else {
                         let _ = d.string()?;
@@ -1161,6 +1172,10 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
                 )))
             }
         }
+    }
+    if break_route {
+        def.solid = false;
+        def.blocks_floor = false;
     }
     Ok(def)
 }

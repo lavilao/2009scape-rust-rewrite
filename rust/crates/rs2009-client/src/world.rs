@@ -279,6 +279,20 @@ impl WorldMap {
             fallback_relief(x, y)
         }
     }
+
+    /// Height on the SW–NE diagonal used by mesh::terrain_tile.
+    pub fn surface_height(&mut self, x: f32, y: f32, plane: u8) -> f32 {
+        let (x, y) = (x.clamp(0.0, 30000.0), y.clamp(0.0, 30000.0));
+        let (u, v) = (x.fract(), y.fract());
+        let (x, y) = (x as u16, y as u16);
+        let sw = self.corner_height(x, y, plane);
+        let ne = self.corner_height(x + 1, y + 1, plane);
+        if u >= v {
+            sw * (1.0 - u) + ne * v + self.corner_height(x + 1, y, plane) * (u - v)
+        } else {
+            sw * (1.0 - v) + ne * u + self.corner_height(x, y + 1, plane) * (v - u)
+        }
+    }
 }
 
 #[cfg(test)]

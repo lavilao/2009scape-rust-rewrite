@@ -68,11 +68,20 @@ impl TileMap for OpenWorldMap {
 /// Collision from the real 530 cache: terrain chunks plus loc-derived walls.
 ///
 /// Chunks (64x64 map squares) load lazily; a chunk merges the `mX_Y`
-/// terrain blocking with the `lX_Y` loc wall bits. Absent chunks behave as
-/// open terrain.
+/// terrain blocking with the `lX_Y` loc wall bits. Unloaded squares cannot be used as shortcuts.
 pub struct TerrainMap {
     cache: rs2009_protocol::cache::DiskCache,
+    definitions: HashMap<u16, HashMap<u16, Footprint>>,
+    spill: std::collections::HashSet<(u16, u16, u8)>,
     chunks: std::collections::HashMap<(i32, i32), Option<ChunkCollisions>>,
+}
+
+#[derive(Clone, Copy)]
+struct Footprint {
+    width: u8,
+    length: u8,
+    solid: bool,
+    floor: bool,
 }
 
 /// Merged collision grid for one 64x64 map square.
@@ -84,16 +93,19 @@ struct ChunkCollisions {
 }
 
 impl ChunkCollisions {
-    fn build(terrain: Option<&rs2009_protocol::cache::TerrainChunk>, locs: &[LocEntry]) -> Self {
+    fn build(
+        terrain: Option<&rs2009_protocol::cache::TerrainChunk>,
+        locs: &[LocEntry],
+        mut definition: impl FnMut(u16) -> Option<Footprint>,
+        mut spill: impl FnMut(usize, usize, u8),
+    ) -> Self {
         let mut blocked = vec![vec![vec![false; 64]; 64]; 4];
         let mut walls = vec![vec![vec![0u8; 64]; 64]; 4];
         if let Some(terrain) = terrain {
             for plane in 0..4usize {
                 for x in 0..64usize {
                     for y in 0..64usize {
-                        blocked[plane][x][y] = terrain.tiles
-                            [terrain.collision_plane(x, y, plane as u8) as usize][x][y]
-                            .blocked();
+                        blocked[plane][x][y] = !terrain.is_walkable(x, y, plane as u8);
                     }
                 }
             }
@@ -103,6 +115,23 @@ impl ChunkCollisions {
             if plane > 3 || x >= 64 || y >= 64 {
                 continue;
             }
+            let def = definition(loc.obj_id).unwrap_or(Footprint {
+                width: 1,
+                length: 1,
+                solid: true,
+                floor: false,
+            });
+            if !def.solid {
+                continue;
+            }
+            let plane = if terrain.is_some_and(|t| t.tiles[1][x][y].bridge()) {
+                let Some(lower) = plane.checked_sub(1) else {
+                    continue;
+                };
+                lower
+            } else {
+                plane
+            };
             match loc.loc_type {
                 // walls and corners: set bits on both tiles sharing the edge
                 0..=3 => {
@@ -209,10 +238,24 @@ impl ChunkCollisions {
                         _ => unreachable!(),
                     }
                 }
-                // wall decorations and floor markings: no collision
-                9 | 11..=21 | 22 => {}
-                // interactive scenery (fences, crates, altars): solid
-                _ => blocked[plane][x][y] = true,
+                9..=21 => {
+                    let (w, h) = if loc.rotation & 1 == 0 {
+                        (def.width, def.length)
+                    } else {
+                        (def.length, def.width)
+                    };
+                    for tx in x..x + usize::from(w.max(1)) {
+                        for ty in y..y + usize::from(h.max(1)) {
+                            if tx < 64 && ty < 64 {
+                                blocked[plane][tx][ty] = true;
+                            } else {
+                                spill(tx, ty, plane as u8);
+                            }
+                        }
+                    }
+                }
+                22 if def.floor => blocked[plane][x][y] = true,
+                _ => {}
             }
         }
         Self { blocked, walls }
@@ -225,24 +268,82 @@ impl TerrainMap {
         tracing::info!(dir = %dir.display(), "terrain + loc collisions enabled from cache");
         Some(Self {
             cache,
+            definitions: HashMap::new(),
+            spill: Default::default(),
             chunks: std::collections::HashMap::new(),
         })
     }
 
-    /// Loads a 64x64 chunk on demand (missing chunks become open terrain).
+    /// Load the squares in reach of a local click, including space for a detour.
+    pub fn prepare_route(&mut self, from: Position, to: Position) {
+        for point in [from, to] {
+            let cx = i32::from(point.x / 64);
+            let cy = i32::from(point.y / 64);
+            for x in cx - 1..=cx + 1 {
+                for y in cy - 1..=cy + 1 {
+                    self.ensure_chunk(x, y);
+                }
+            }
+        }
+    }
+
+    /// Loads a 64x64 chunk on demand.
     pub fn ensure_chunk(&mut self, chunk_x: i32, chunk_y: i32) {
         if self.chunks.contains_key(&(chunk_x, chunk_y)) {
             return;
         }
         let chunk = match self.cache.terrain_chunk(chunk_x, chunk_y) {
-            Ok(terrain) => {
-                let locs = self
-                    .cache
-                    .locs_chunk(chunk_x, chunk_y)
-                    .map(|maybe| maybe.unwrap_or_default())
-                    .unwrap_or_default();
-                Some(ChunkCollisions::build(terrain.as_ref(), &locs))
+            Ok(Some(terrain)) => {
+                let locs = match self.cache.locs_chunk(chunk_x, chunk_y) {
+                    Ok(locs) => locs.unwrap_or_default(),
+                    Err(err) => {
+                        tracing::warn!(error=%err,chunk_x,chunk_y,"unreadable scenery, blocking map square");
+                        self.chunks.insert((chunk_x, chunk_y), None);
+                        return;
+                    }
+                };
+                let cache = &self.cache;
+                let defs = &mut self.definitions;
+                let spill = &mut self.spill;
+                Some(ChunkCollisions::build(
+                    Some(&terrain),
+                    &locs,
+                    |id| {
+                        // One archive contains up to 256 definitions. Decode it only once.
+                        defs.entry(id >> 8)
+                            .or_insert_with(|| {
+                                use rs2009_protocol::model::{decode_loc_def, LOC_DEF_INDEX};
+                                cache
+                                    .group_files(LOC_DEF_INDEX, id >> 8)
+                                    .unwrap_or_default()
+                                    .into_iter()
+                                    .filter_map(|(sub, bytes)| {
+                                        let d = decode_loc_def(&bytes).ok()?;
+                                        Some((
+                                            sub,
+                                            Footprint {
+                                                width: d.size_x,
+                                                length: d.size_y,
+                                                solid: d.solid,
+                                                floor: d.blocks_floor,
+                                            },
+                                        ))
+                                    })
+                                    .collect()
+                            })
+                            .get(&(id & 255))
+                            .copied()
+                    },
+                    |x, y, p| {
+                        spill.insert((
+                            (chunk_x * 64 + x as i32) as u16,
+                            (chunk_y * 64 + y as i32) as u16,
+                            p,
+                        ));
+                    },
+                ))
             }
+            Ok(None) => None,
             Err(err) => {
                 tracing::warn!(error = %err, chunk_x, chunk_y, "terrain chunk failed");
                 None
@@ -255,11 +356,14 @@ impl TerrainMap {
         let chunk_x = (x / 64) as i32;
         let chunk_y = (y / 64) as i32;
         let Some(Some(chunk)) = self.chunks.get(&(chunk_x, chunk_y)) else {
-            return TileFlags::default();
+            return TileFlags {
+                blocked: true,
+                walls: 0,
+            };
         };
         let (lx, ly) = ((x % 64) as usize, (y % 64) as usize);
         TileFlags {
-            blocked: chunk.blocked[plane as usize][lx][ly],
+            blocked: chunk.blocked[plane as usize][lx][ly] || self.spill.contains(&(x, y, plane)),
             walls: chunk.walls[plane as usize][lx][ly],
         }
     }
@@ -418,38 +522,38 @@ pub fn step_allowed(map: &dyn TileMap, from: Position, to: Position) -> bool {
         return false; // only single steps
     }
     let target = map.flags(to.x, to.y, to.plane);
-    if target.blocked {
+    !target.blocked && crossing_clear(map, from, to)
+}
+
+// Interaction can end next to solid scenery, but never through a wall.
+pub(crate) fn crossing_clear(map: &dyn TileMap, from: Position, to: Position) -> bool {
+    if from.plane != to.plane {
         return false;
     }
+    let dx = i32::from(to.x) - i32::from(from.x);
+    let dy = i32::from(to.y) - i32::from(from.y);
     let here = map.flags(from.x, from.y, from.plane);
-    if dx == 1 && here.walls & wall::EAST != 0 {
-        return false;
-    }
-    if dx == -1 && here.walls & wall::WEST != 0 {
-        return false;
-    }
-    if dy == 1 && here.walls & wall::NORTH != 0 {
-        return false;
-    }
-    if dy == -1 && here.walls & wall::SOUTH != 0 {
+    let target = map.flags(to.x, to.y, to.plane);
+    let (out, incoming) = match (dx, dy) {
+        (1, 0) => (wall::EAST, wall::WEST),
+        (-1, 0) => (wall::WEST, wall::EAST),
+        (0, 1) => (wall::NORTH, wall::SOUTH),
+        (0, -1) => (wall::SOUTH, wall::NORTH),
+        (1, 1) => (wall::NORTH_EAST, wall::SOUTH_WEST),
+        (-1, 1) => (wall::NORTH_WEST, wall::SOUTH_EAST),
+        (1, -1) => (wall::SOUTH_EAST, wall::NORTH_WEST),
+        (-1, -1) => (wall::SOUTH_WEST, wall::NORTH_EAST),
+        (0, 0) => return true,
+        _ => return false,
+    };
+    if here.walls & out != 0 || target.walls & incoming != 0 {
         return false;
     }
     if dx != 0 && dy != 0 {
-        // corner clipping: both orthogonal neighbours must be enterable
-        let ex = map.flags((from.x as i32 + dx) as u16, from.y, from.plane);
-        let ey = map.flags(from.x, (from.y as i32 + dy) as u16, from.plane);
-        if ex.blocked || ey.blocked {
-            return false;
-        }
-        // diagonal walls block the crossing
-        let (from_bit, to_bit) = match (dx > 0, dy > 0) {
-            (true, true) => (wall::NORTH_EAST, wall::SOUTH_EAST),
-            (false, true) => (wall::NORTH_WEST, wall::SOUTH_EAST),
-            (true, false) => (wall::SOUTH_EAST, wall::NORTH_EAST),
-            (false, false) => (wall::SOUTH_WEST, wall::NORTH_WEST),
-        };
-        if here.walls & from_bit != 0 || target.walls & to_bit != 0 {
-            return false;
+        for side in [Position { x: to.x, ..from }, Position { y: to.y, ..from }] {
+            if !step_allowed(map, from, side) || !crossing_clear(map, side, to) {
+                return false;
+            }
         }
     }
     true
@@ -466,7 +570,11 @@ struct Node {
 
 impl Ord for Node {
     fn cmp(&self, other: &Self) -> std::cmp::Ordering {
-        other.f.cmp(&self.f) // reversed: min-heap
+        other
+            .f
+            .cmp(&self.f)
+            .then_with(|| self.g.cmp(&other.g))
+            .then_with(|| (self.x, self.y).cmp(&(other.x, other.y)))
     }
 }
 
@@ -487,13 +595,50 @@ pub fn find_path(
     to: Position,
     limit: usize,
 ) -> Option<Vec<Position>> {
+    search(map, from, to, limit, Goal::Exact)
+}
+
+pub fn approach(map: &dyn TileMap, from: Position, to: Position) -> Option<Vec<Position>> {
+    search(map, from, to, 4000, Goal::Adjacent)
+}
+
+enum Goal {
+    Exact,
+    Adjacent,
+    Door(Position),
+}
+
+/// A closed door can be opened from either endpoint of its blocked edge.
+pub fn approach_door(
+    map: &dyn TileMap,
+    from: Position,
+    to: Position,
+    rotation: u8,
+) -> Option<Vec<Position>> {
+    let (dx, dy) = [(-1, 0), (0, 1), (1, 0), (0, -1)][usize::from(rotation & 3)];
+    let other = Position {
+        x: to.x.checked_add_signed(dx)?,
+        y: to.y.checked_add_signed(dy)?,
+        ..to
+    };
+    search(map, from, to, 4000, Goal::Door(other))
+}
+
+fn search(
+    map: &dyn TileMap,
+    from: Position,
+    to: Position,
+    limit: usize,
+    goal: Goal,
+) -> Option<Vec<Position>> {
+    let adjacent = !matches!(goal, Goal::Exact);
     if from == to {
         return Some(Vec::new());
     }
     if from.plane != to.plane {
         return None;
     }
-    if map.flags(to.x, to.y, to.plane).blocked {
+    if !adjacent && map.flags(to.x, to.y, to.plane).blocked {
         return None; // clicked a wall/water tile
     }
     let (sx, sy, gx, gy, plane) = (
@@ -503,7 +648,11 @@ pub fn find_path(
         to.y as i32,
         from.plane,
     );
-    let heuristic = |x: i32, y: i32| -> u32 { (x - gx).abs().max((y - gy).abs()) as u32 * 10 };
+    let heuristic = |x: i32, y: i32| -> u32 {
+        let dx = x.abs_diff(gx).saturating_sub(u32::from(adjacent));
+        let dy = y.abs_diff(gy).saturating_sub(u32::from(adjacent));
+        dx.max(dy) * 10 + dx.min(dy) * 4
+    };
     let mut open = BinaryHeap::new();
     let mut g_score: HashMap<(i32, i32), u32> = HashMap::new();
     let mut parent: HashMap<(i32, i32), (i32, i32)> = HashMap::new();
@@ -516,11 +665,28 @@ pub fn find_path(
     });
     let mut expanded = 0usize;
     while let Some(Node { g, x, y, .. }) = open.pop() {
+        // skip stale queue entries
+        if g > *g_score.get(&(x, y)).unwrap_or(&u32::MAX) {
+            continue;
+        }
         if expanded >= limit {
             return None;
         }
         expanded += 1;
-        if (x, y) == (gx, gy) {
+        if (x, y) == (gx, gy)
+            || matches!(goal, Goal::Door(other) if (x, y) == (i32::from(other.x), i32::from(other.y)))
+            || (matches!(goal, Goal::Adjacent)
+                && heuristic(x, y) == 0
+                && crossing_clear(
+                    map,
+                    Position {
+                        x: x as u16,
+                        y: y as u16,
+                        plane,
+                    },
+                    to,
+                ))
+        {
             // walk parents back to the start
             let mut path = Vec::new();
             let mut cur = (x, y);
@@ -534,10 +700,6 @@ pub fn find_path(
             }
             path.reverse();
             return Some(path);
-        }
-        // skip stale queue entries
-        if g > *g_score.get(&(x, y)).unwrap_or(&u32::MAX) {
-            continue;
         }
         for dx in -1..=1 {
             for dy in -1..=1 {
@@ -861,6 +1023,74 @@ mod tests {
     /// Wall bits on the tile's east edge block crossing; the neighbour's
     /// west bit blocks crossing back.
     #[test]
+    fn far_edge_of_a_corner_blocks_diagonal_and_chase() {
+        struct Wall;
+        impl TileMap for Wall {
+            fn flags(&self, x: u16, y: u16, _: u8) -> TileFlags {
+                TileFlags {
+                    blocked: (x, y) == (12, 11),
+                    walls: if (x, y) == (11, 11) { wall::SOUTH } else { 0 },
+                }
+            }
+        }
+        assert!(!step_allowed(&Wall, pos(10, 10), pos(11, 11)));
+        assert!(!step_allowed(&Wall, pos(11, 11), pos(10, 10)));
+        let route = approach(&Wall, pos(10, 10), pos(12, 11)).unwrap();
+        assert!(route.len() >= 2);
+        let mut prev = pos(10, 10);
+        for next in route {
+            assert!(step_allowed(&Wall, prev, next));
+            prev = next;
+        }
+        assert!(crossing_clear(&Wall, prev, pos(12, 11)));
+    }
+
+    #[test]
+    fn rotated_scenery_and_walkable_decorations() {
+        let loc = LocEntry {
+            obj_id: 1,
+            x: 12,
+            y: 3,
+            plane: 0,
+            loc_type: 11,
+            rotation: 1,
+        };
+        let locs = [
+            loc,
+            LocEntry {
+                x: 9,
+                loc_type: 4,
+                ..loc
+            },
+            LocEntry {
+                x: 8,
+                obj_id: 2,
+                ..loc
+            },
+            LocEntry { x: 63, ..loc },
+        ];
+        let mut outside = Vec::new();
+        let grid = ChunkCollisions::build(
+            None,
+            &locs,
+            |id| {
+                Some(Footprint {
+                    width: 3,
+                    length: 2,
+                    solid: id == 1,
+                    floor: false,
+                })
+            },
+            |x, y, z| outside.push((x, y, z)),
+        );
+        assert!(grid.blocked[0][13][5]);
+        assert!(!grid.blocked[0][14][3]);
+        assert!(!grid.blocked[0][9][3]);
+        assert!(!grid.blocked[0][8][3]);
+        assert_eq!(outside, [(64, 3, 0), (64, 4, 0), (64, 5, 0)]);
+    }
+
+    #[test]
     fn wall_bits_block_crossing() {
         struct EastWall;
         impl TileMap for EastWall {
@@ -878,8 +1108,8 @@ mod tests {
         let map = EastWall;
         // stepping east from x=10 is blocked
         assert!(!step_allowed(&map, pos(10, 10), pos(11, 10)));
-        // west from x=11 is fine (the west wall bit is on tile 10 only)
-        assert!(step_allowed(&map, pos(11, 10), pos(10, 10)));
+        // A chunk boundary may store the wall on only one side.
+        assert!(!step_allowed(&map, pos(11, 10), pos(10, 10)));
         // other directions from x=10 are fine
         assert!(step_allowed(&map, pos(10, 10), pos(10, 11)));
         assert!(step_allowed(&map, pos(10, 10), pos(10, 9)));
@@ -937,7 +1167,7 @@ mod tests {
                 if x == 11 && y == 11 {
                     TileFlags {
                         blocked: false,
-                        walls: wall::SOUTH_EAST,
+                        walls: wall::SOUTH_WEST,
                     }
                 } else {
                     TileFlags::default()

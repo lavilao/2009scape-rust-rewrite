@@ -567,8 +567,7 @@ impl WorldState {
             return;
         };
         p.position = tile;
-        p.walk_path.clear();
-        p.walk_target = None;
+        p.cancel_route();
         p.combat_target = None;
         p.skill_action = None;
         if let Some(map) = &mut self.terrain {
@@ -822,6 +821,38 @@ mod native_cache_tests {
         world.login_player("novice", "pass").unwrap();
         assert_eq!(world.players["novice"].position, START);
         assert_eq!(world.players["novice"].tutorial_step, Some(0));
+        let door = world
+            .objects
+            .iter()
+            .find(|o| o.obj_id == 3014 && o.position.plane == 0)
+            .unwrap()
+            .position;
+        let map = world.terrain.as_mut().unwrap();
+        let loc = map.loc_at(door.x, door.y, door.plane, 3014).unwrap();
+        let (dx, dy) = [(-1, 0), (0, 1), (1, 0), (0, -1)][usize::from(loc.rotation)];
+        let other = pos(
+            (i32::from(door.x) + dx) as u16,
+            (i32::from(door.y) + dy) as u16,
+        );
+        eprintln!("Tutorial door {loc:?} between {door:?} and {other:?}");
+        assert!(!crate::movement::step_allowed(map, door, other));
+        assert!(!crate::movement::step_allowed(map, other, door));
+        map.set_loc_wall(door.x, door.y, 0, loc.loc_type, loc.rotation, false);
+        assert!(crate::movement::step_allowed(map, door, other));
+        assert!(crate::movement::step_allowed(map, other, door));
+        assert!(crate::movement::find_path(map, START, door, 4000).is_some());
+        map.set_loc_wall(door.x, door.y, 0, loc.loc_type, loc.rotation, true);
+        assert!(!crate::movement::step_allowed(map, door, other));
+        world.players.get_mut("novice").unwrap().tutorial_step = Some(3);
+        assert!(world.object_action("novice", door.x, door.y));
+        for _ in 0..6 {
+            world.step_tick();
+        }
+        assert_eq!(world.players["novice"].position, other);
+        assert_eq!(world.players["novice"].tutorial_step, Some(4));
+        assert!(world.set_walk_target("novice", door.x, door.y, false));
+        world.step_tick();
+        assert_eq!(world.players["novice"].position, door);
         for id in [
             3014, 3015, 3017, 3019, 3024, 3029, 3030, 3039, 3042, 3043, 3044, 3045, 2783,
         ] {

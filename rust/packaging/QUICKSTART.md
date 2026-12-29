@@ -46,8 +46,12 @@ Run these in two terminals from the package directory:
 ```
 
 Stop the server with Ctrl+C. It listens on loopback and saves to the same
-`game/data/global.db` as the launcher. The two Rust programs can run separately;
-Java/Rust client-server mixing still requires the original RT4 wire protocol.
+`game/data/global.db` as the launcher. The experimental RT4 client mode uses
+the original server's game port (43595 by default).
+
+~~~bash
+./rs2009-client --rt4 --host 127.0.0.1 --port 43595 --cache-dir game/data/cache
+~~~
 
 ## Log in / Entrar al juego
 
@@ -85,10 +89,13 @@ Sin caché el juego funciona igualmente en el mundo procedural de respaldo.
 
 ## Original Java client (optional) / Cliente Java original (opcional)
 
-The native Rust client is the default. To use the original `client.jar`
-instead: install a **Java 8 JRE**, drop the original 2009Scape
-`client.jar` into `game/` (see `game/PLACE_CLIENT_JAR_HERE.txt`) and run
-the launcher again — it now starts server + Java client together.
+The native Rust client is the default. For experimental RT4 login, use Java 8,
+place your matching Java client in `game/client.jar` and set `"useRsa": true`
+in `game/worldprops/default.json`. Put the server's matching PKCS#8 private
+key in `game/data/rt4-private.pem`. Keep the key private. Point the Java client
+at the RT4 listener (normally `127.0.0.1` port `43595`). For a fresh test world,
+disable `GameSettings.tutorial_island` because character setup uses native packets.
+Full Java gameplay remains unverified.
 
 ## Useful commands / Comandos útiles
 

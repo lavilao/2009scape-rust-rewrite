@@ -51,14 +51,12 @@ impl Setup {
         self.colors = usize::from(page == 3);
     }
 
-    fn choices(page: usize) -> [(&'static str, &'static str, usize); 2] {
+    // Interface 771 stores each graphic in its own index-8 group, child 0.
+    fn choices(page: usize) -> [(&'static str, u16); 2] {
         if page == 0 {
-            [
-                ("2 Button", "tutorial_mouse", 1),
-                ("1 Button", "tutorial_mouse", 0),
-            ]
+            [("2 Button", 1414), ("1 Button", 1413)]
         } else {
-            [("Male", "graphic_1447", 0), ("Female", "graphic_1448", 0)]
+            [("Male", 1447), ("Female", 1448)]
         }
     }
 
@@ -192,26 +190,15 @@ impl Setup {
         draw_stone_panel(screen, [x + 13, y + 20, 487, 306]);
         sprites.tile_named(screen, "tradebacking", 0, rect([19, 27, 475, 293]));
         draw_centered(screen, font, x + 247, y + 24, 14, GOLD, PAGES[self.page]);
-        for (i, (name, sprite, child)) in [
-            ("Mouse", "side_icons", 10),
-            ("Gender", "graphic_1444", 0),
-            ("Head", "graphic_1445", 0),
-            ("Body", "graphic_1446", 0),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let r @ [tx, ty, _, _] = rect([20 + i as i32 * 48, 34, 48, 48]);
-            if !sprites.draw_named(
-                screen,
-                "bank_tabs",
-                if i == self.page { 2 } else { 3 },
-                tx,
-                ty,
-            ) {
-                button(screen, font, r, name, i == self.page);
+        for (i, icon) in [907, 1444, 1445, 1446].into_iter().enumerate() {
+            let [tx, ty, w, h] = rect([20 + i as i32 * 48, 34, 48, 48]);
+            let selected = i == self.page;
+            if !sprites.draw_pack(screen, if selected { 1420 } else { 1421 }, 0, tx, ty) {
+                screen.rect_outline(tx, ty, w, h, if selected { GOLD } else { GRAY });
             }
-            sprites.draw_named(screen, sprite, child, tx + 7, ty + 12);
+            if !sprites.draw_pack(screen, icon, 0, tx + if i == 0 { 7 } else { 6 }, ty + 13) {
+                draw_centered(screen, font, tx + w / 2, ty + 18, 11, GOLD, PAGES[i]);
+            }
         }
         draw_centered(
             screen,
@@ -243,14 +230,15 @@ impl Setup {
             } else {
                 usize::from(self.design.gender)
             };
-            for (i, ((label, sprite, child), bx)) in Self::choices(self.page)
+            for (i, ((label, sprite), bx)) in Self::choices(self.page)
                 .into_iter()
                 .zip([98, 331])
                 .enumerate()
             {
                 let [bx, by, bw, bh] = rect([bx, 116, 86, 70]);
                 screen.rect_outline(bx, by, bw, bh, if active == i { GOLD } else { GRAY });
-                sprites.draw_named(screen, sprite, child, bx + 25, by + 10);
+                let (dx, dy) = if self.page == 0 { (25, 12) } else { (20, 1) };
+                sprites.draw_pack(screen, sprite, 0, bx + dx, by + dy);
                 draw_centered(screen, font, bx + bw / 2, by + 51, 14, WHITE, label);
                 if self.page == 0 {
                     let desc = [
