@@ -141,6 +141,8 @@ pub struct ModelData {
     pub tri_color: Vec<u16>,
     /// Draw properties per triangle; empty for models without metadata.
     pub tri_material: Vec<FaceMaterial>,
+    /// RawModel.triangleInfo, 0 for smooth normals and 1 for flat shading.
+    pub tri_render_type: Vec<u8>,
     /// Per-triangle alpha (0 = opaque), when present.
     pub tri_alpha: Option<Vec<u8>>,
     /// Per-face texture coordinates in original model space (RT4
@@ -504,6 +506,7 @@ fn decode_model_old(data: &[u8]) -> Result<ModelData, CacheError> {
         tri: vec![[0u16; 3]; triangle_count],
         tri_color: Vec::with_capacity(triangle_count),
         tri_material: Vec::with_capacity(triangle_count),
+        tri_render_type: Vec::with_capacity(triangle_count),
         tri_alpha: has_face_alphas.then(|| Vec::with_capacity(triangle_count)),
         tri_uv: Vec::new(),
     };
@@ -558,6 +561,7 @@ fn decode_model_old(data: &[u8]) -> Result<ModelData, CacheError> {
     for _ in 0..triangle_count {
         let color = colors.u16()? as u16;
         let flags = draw_types.as_mut().map_or(Ok(0), Cursor::u8)?;
+        model.tri_render_type.push((flags & 1) as u8);
         let alpha = alphas.as_mut().map_or(Ok(0), Cursor::u8)? as u8;
         // In the old format, bit 1 means the color word holds a texture id.
         let textured = flags & 2 != 0 && color != u16::MAX;
@@ -772,6 +776,7 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
         tri: vec![[0u16; 3]; face_count],
         tri_color: Vec::with_capacity(face_count),
         tri_material: Vec::with_capacity(face_count),
+        tri_render_type: Vec::with_capacity(face_count),
         tri_alpha: has_transparency.then(|| Vec::with_capacity(face_count)),
         tri_uv: Vec::new(),
     };
@@ -827,6 +832,7 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
     for _ in 0..face_count {
         model.tri_color.push(colors.u16()? as u16);
         let render_type = render_types.as_mut().map_or(Ok(0), Cursor::u8)?;
+        model.tri_render_type.push(render_type as u8);
         if let Some(p) = priorities.as_mut() {
             let _ = p.u8()?;
         }
@@ -1638,6 +1644,29 @@ mod tests {
     }
 
     #[test]
+    fn both_model_formats_keep_the_authored_lighting_mode() {
+        for modern in [false, true] {
+            for mode in [0u8, 1] {
+                let mut bytes = vec![0, 0, 0]; // three vertices without deltas
+                // Old models pack face flags after index types, type 1 before.
+                bytes.extend(if modern { [mode, 1] } else { [1, mode] });
+                bytes.extend([64, 65, 65, 0, 42]); // indices 0,1,2 and color
+                bytes.extend([0, 3, 0, 1, 0, 1, 0, 0, 0, 0]);
+                if modern {
+                    bytes.push(0);
+                }
+                bytes.extend([0, 0, 0, 0, 0, 0, 0, 3]);
+                if modern {
+                    bytes.extend([0, 0, 255, 255]);
+                }
+                let model = decode_model(&bytes).unwrap();
+                assert_eq!(model.tri_render_type, [mode]);
+                assert_eq!(model.tri_color, [42]);
+            }
+        }
+    }
+
+    #[test]
     fn model_smart_is_signed() {
         // 1-byte: b - 64; 2-byte: 0x8085 = 32897 - 49152 = -16255
         let data = [5u8, 127, 0x80, 0x85];
@@ -1657,6 +1686,7 @@ mod tests {
             tri: vec![[0, 1, 1]],
             tri_color: vec![0],
             tri_material: vec![],
+            tri_render_type: vec![],
             tri_alpha: None,
             tri_uv: Vec::new(),
         };
@@ -1677,6 +1707,7 @@ mod tests {
             tri: vec![[0, 1, 2]],
             tri_color: vec![0],
             tri_material: vec![],
+            tri_render_type: vec![],
             tri_alpha: None,
             tri_uv: Vec::new(),
         };
@@ -1695,6 +1726,7 @@ mod tests {
             tri: vec![],
             tri_color: vec![],
             tri_material: vec![],
+            tri_render_type: vec![],
             tri_alpha: None,
             tri_uv: Vec::new(),
         };
@@ -1713,6 +1745,7 @@ mod tests {
             tri: vec![],
             tri_color: vec![],
             tri_material: vec![],
+            tri_render_type: vec![],
             tri_alpha: None,
             tri_uv: Vec::new(),
         };
@@ -1741,6 +1774,7 @@ mod tests {
             tri: vec![],
             tri_color: vec![],
             tri_material: vec![],
+            tri_render_type: vec![],
             tri_alpha: None,
             tri_uv: Vec::new(),
         };
@@ -1801,6 +1835,7 @@ mod tests {
                 tri: vec![],
                 tri_color: vec![],
                 tri_material: vec![],
+                tri_render_type: vec![],
                 tri_alpha: None,
                 tri_uv: Vec::new(),
             };

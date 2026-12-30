@@ -634,6 +634,7 @@ pub fn animate_mesh(mesh: &CompositeMesh, skeleton: &Skeleton, frame_idx: u16) -
         tri: vec![],
         tri_color: vec![],
         tri_material: vec![],
+        tri_render_type: vec![],
         tri_alpha: None,
         tri_uv: Vec::new(),
     };

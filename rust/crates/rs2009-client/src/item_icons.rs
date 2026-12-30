@@ -3,10 +3,12 @@
 //! addressing follows `ObjTypeList`, and projection follows
 //! `SoftwareModel.setCamera`. The mesh decoder is shared with the world.
 
-use crate::models::ModelMesh;
+use crate::models::rs_hsl_to_rgb;
 use crate::render::{pack, Font, Screen, GOLD, WHITE};
 use rs2009_protocol::buffer::PacketReader;
 use rs2009_protocol::cache::{DiskCache, TextureColors};
+use rs2009_protocol::model::{FaceMaterial, ModelData};
+use rs2009_protocol::texture::render_texture;
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
@@ -251,16 +253,10 @@ impl ItemIcons {
             .model(definition.model?)
             .ok()
             .flatten()?;
-        let mesh = ModelMesh::from_model(
-            &raw,
-            &definition.recolors,
-            &definition.retextures,
-            &self.colors,
-        );
         if certificate {
             definition.zoom = definition.zoom.saturating_add(definition.zoom / 2);
         }
-        let mut screen = project(&mesh, &definition);
+        let mut screen = project(&raw, &definition, self.cache.as_ref(), &self.colors);
         if !screen.buf.iter().any(|&px| px != 0) {
             self.icons.insert(key, None);
             return None;
@@ -353,23 +349,78 @@ fn blit(icon: &Screen, screen: &mut Screen, [x, y, w, h]: [i32; 4]) {
     }
 }
 
-fn project(mesh: &ModelMesh, definition: &ItemDef) -> Screen {
+/// RawModel.calculateNormals and SoftwareModel's inventory light. Project each
+/// unit normal onto the fixed (-50,-10,-50) light before summing at shared
+/// vertices. Lighting precedes the inventory resize and camera transforms.
+fn lighting(model: &ModelData, definition: &ItemDef) -> Vec<[i32; 3]> {
+    let ambient = 64 + i32::from(definition.ambient);
+    // The integer length of the light vector is 71.
+    let scale = (768 + 5 * i32::from(definition.contrast)) * 71 >> 8;
+    let mut sums = vec![(0i64, 0i64); model.vx.len()];
+    let mut lights = vec![[ambient; 3]; model.tri.len()];
+    for (i, &tri) in model.tri.iter().enumerate() {
+        let [a, b, c] = tri.map(usize::from);
+        if [a,b,c].into_iter().any(|v| v >= sums.len()) {
+            continue;
+        }
+        let edge = |v: usize| [&model.vx, &model.vy, &model.vz].map(|axis| axis[v].wrapping_sub(axis[a]));
+        let u = edge(b);
+        let v = edge(c);
+        let mut normal = [0usize, 1, 2].map(|axis| {
+            let j = (axis + 1) % 3;
+            let k = (axis + 2) % 3;
+            u[j].wrapping_mul(v[k]).wrapping_sub(u[k].wrapping_mul(v[j]))
+        });
+        while normal.iter().any(|n| !(-8192..=8192).contains(n)) {
+            normal = normal.map(|n| n >> 1);
+        }
+        let norm = (f64::from(normal.iter().map(|n| n * n).sum::<i32>()).sqrt() as i32).max(1);
+        let [nx, ny, nz] = normal.map(|n| n * 256 / norm);
+        let dot = -50 * nx - 10 * ny - 50 * nz;
+        match model.tri_render_type.get(i).copied().unwrap_or(0) {
+            0 => for vertex in [a, b, c] {
+                sums[vertex].0 += i64::from(dot);
+                sums[vertex].1 += 1;
+            },
+            1 => lights[i] = [ambient + dot / (scale + scale / 2); 3],
+            _ => (),
+        }
+    }
+    for (i, &tri) in model.tri.iter().enumerate() {
+        if model.tri_render_type.get(i).copied().unwrap_or(0) == 0 {
+            lights[i] = tri.map(|v| {
+                let (dot, count) = sums.get(usize::from(v)).copied().unwrap_or_default();
+                ambient + (dot / (i64::from(scale) * count.max(1))) as i32
+            });
+        }
+    }
+    lights
+}
+
+fn palette_color(base: u16, light: i32) -> u32 {
+    let lightness = (i32::from(base & 127) * light >> 7).clamp(2, 126) as u16;
+    let [r, g, b] = rs_hsl_to_rgb((base & 0xff80) | lightness).map(|v| (v * 255.0) as u8);
+    pack(r, g, b)
+}
+
+fn project(mesh: &ModelData, definition: &ItemDef, cache: Option<&DiskCache>, colors: &TextureColors) -> Screen {
     let mut screen = Screen::new(WIDTH, HEIGHT);
+    let lights = lighting(mesh, definition);
+    let mut textures = HashMap::new();
     let angle = |a: u16| (f32::from(a & 2047) * std::f32::consts::TAU / 2048.0).sin_cos();
     let (sp, cp) = angle(definition.angles[0]);
     let (sy, cy) = angle(definition.angles[1]);
     let (sz, cz) = angle(definition.angles[2]);
     let min_y = mesh
-        .verts
+        .vy
         .iter()
-        .map(|v| v[1] * f32::from(definition.resize[1]) / 128.0)
+        .map(|&y| y as f32 * f32::from(definition.resize[1]) / 128.0)
         .fold(0.0, f32::min);
     let height_offset = -min_y * 0.5;
     let zoom = f32::from(definition.zoom);
-    let verts: Vec<_> = mesh
-        .verts
-        .iter()
-        .map(|v| {
+    let verts: Vec<_> = (0..mesh.vx.len())
+        .map(|index| {
+            let v = [mesh.vx[index], mesh.vy[index], mesh.vz[index]].map(|x| x as f32);
             let [mut x, mut y, mut z] =
                 std::array::from_fn(|i| v[i] * f32::from(definition.resize[i]) / 128.0);
             (x, y) = (y * sz + x * cz, y * cz - x * sz);
@@ -390,7 +441,11 @@ fn project(mesh: &ModelMesh, definition: &ItemDef) -> Screen {
     let edge = |a: [f32; 3], b: [f32; 3], x: f32, y: f32| {
         (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
     };
-    for (&tri, color) in mesh.tri.iter().zip(&mesh.colors) {
+    for (index, (&tri, &hsl)) in mesh.tri.iter().zip(&mesh.tri_color).enumerate() {
+        let material = mesh.tri_material.get(index).copied().unwrap_or_default();
+        if material == FaceMaterial::Hidden {
+            continue;
+        }
         let Some((&a, &b, &c)) = verts
             .get(usize::from(tri[0]))
             .zip(verts.get(usize::from(tri[1])))
@@ -406,11 +461,23 @@ fn project(mesh: &ModelMesh, definition: &ItemDef) -> Screen {
             continue;
         }
         let area = edge(a, b, c[0], c[1]);
-        if area.abs() < 0.01 {
+        // RT4 SoftwareModel tests (A-B) x (C-B) > 0 in screen space.
+        if area > -0.01 {
             continue;
         }
-        let color = color.map(|channel| (channel * 255.0) as u8);
-        let shade = pack(color[0], color[1], color[2]);
+        let replace = |value, pairs: &[(u16, u16)]| {
+            pairs.iter().fold(value, |id, &(from, to)| if id == from { to } else { id })
+        };
+        let mut base = replace(hsl, &definition.recolors);
+        let texture = if let FaceMaterial::Texture(id) = material {
+            let id = replace(id, &definition.retextures);
+            base = colors.get(id).unwrap_or(base);
+            let pixels = textures.entry(id).or_insert_with(|| cache.and_then(|cache| render_texture(cache, id, 64)));
+            pixels.as_deref().zip(mesh.tri_uv.get(index).copied().flatten())
+        } else {
+            None
+        };
+        let light = lights[index].map(|v| v as f32);
         let x0 = a[0].min(b[0]).min(c[0]).floor().clamp(0.0, WIDTH as f32) as usize;
         let y0 = a[1].min(b[1]).min(c[1]).floor().clamp(0.0, HEIGHT as f32) as usize;
         let x1 = a[0].max(b[0]).max(c[0]).ceil().clamp(0.0, WIDTH as f32) as usize;
@@ -429,6 +496,23 @@ fn project(mesh: &ModelMesh, definition: &ItemDef) -> Screen {
                 let z = 1.0 / (weights[0] / a[2] + weights[1] / b[2] + weights[2] / c[2]);
                 let i = y * WIDTH + x;
                 if z < depth[i] {
+                    let intensity = (weights[0] * light[0] + weights[1] * light[1] + weights[2] * light[2]).round() as i32;
+                    let shade = if let Some((pixels, uv)) = texture {
+                        let [tx, ty] = [0usize, 1].map(|axis| {
+                            let value = z * (weights[0] * uv[0][axis] / a[2]
+                                + weights[1] * uv[1][axis] / b[2]
+                                + weights[2] * uv[2][axis] / c[2]);
+                            ((value * 64.0).floor() as i32).rem_euclid(64) as usize
+                        });
+                        let offset = (ty * 64 + tx) * 4;
+                        if pixels[offset + 3] == 0 { continue; }
+                        let rgb = [0usize, 1, 2].map(|channel| {
+                            (i32::from(pixels[offset + channel]) * intensity.clamp(2, 126) / 128) as u8
+                        });
+                        pack(rgb[0], rgb[1], rgb[2])
+                    } else {
+                        palette_color(base, intensity)
+                    };
                     depth[i] = z;
                     screen.buf[i] = shade;
                 }
@@ -483,6 +567,7 @@ mod tests {
         assert_eq!(d.recolors, [(10, 11)]);
         assert_eq!(d.retextures, [(12, 13)]);
         assert_eq!(d.resize, [64, 128, 128]);
+        assert_eq!((d.ambient, d.contrast), (-1, 2));
         assert_eq!(d.variant(1), None);
         assert_eq!(d.variant(4), None);
         assert_eq!(d.variant(5), Some(50));
@@ -493,18 +578,49 @@ mod tests {
         assert!(ItemDef::decode(&[250, 0]).is_none());
     }
 
+    fn triangle() -> ModelData {
+        ModelData {
+            vx: vec![-30, 30, 0],
+            vy: vec![-30, -30, 30],
+            vz: vec![0; 3],
+            tri: vec![[0, 2, 1]],
+            tri_color: vec![(7 << 7) | 64],
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn lighting_matches_inventory_model_normals_and_per_item_overrides() {
+        let mut mesh = triangle();
+        let mut def = ItemDef::default();
+        // Normal is (0, 0, -256). Smooth faces use 12800 / 213,
+        // whereas flat faces use 12800 / (213 + 106).
+        assert_eq!(lighting(&mesh, &def), [[124; 3]]);
+        mesh.tri_render_type = vec![1];
+        assert_eq!(lighting(&mesh, &def), [[104; 3]]);
+        mesh.tri_render_type = vec![0];
+        def.ambient = 5;
+        def.contrast = 20;
+        assert_eq!(lighting(&mesh, &def), [[122; 3]]);
+        mesh.tri.push([0, 1, 2]);
+        assert_eq!(lighting(&mesh, &def), [[69; 3]; 2]);
+        mesh.tri_render_type.push(1);
+        assert_eq!(lighting(&mesh, &def)[0], [122; 3]);
+        assert_eq!(palette_color(64, -100), palette_color(64, 4));
+        assert_eq!(palette_color(64, 300), palette_color(64, 252));
+    }
+
     #[test]
     fn projection_uses_item_zoom_angles_and_offsets() {
-        let mesh = ModelMesh {
-            verts: vec![[-30.0, -30.0, 0.0], [30.0, -30.0, 0.0], [0.0, 30.0, 0.0]],
-            tri: vec![[0, 1, 2]],
-            colors: vec![[1.0, 0.0, 0.0]],
-            ..Default::default()
-        };
+        let mesh = triangle();
+        let project = |mesh: &ModelData, d: &ItemDef| project(mesh, d, None, &TextureColors::default());
         let mut d = ItemDef::default();
         let near = project(&mesh, &d);
-        assert!(near.buf.contains(&pack(255, 0, 0)));
+        assert!(near.buf.contains(&palette_color(mesh.tri_color[0], 124)));
         assert!(near.buf.contains(&0));
+        let mut back = triangle();
+        back.tri[0].swap(0, 2);
+        assert!(project(&back, &d).buf.iter().all(|&pixel| pixel == 0));
         d.zoom = 4000;
         let far = project(&mesh, &d);
         assert!(
