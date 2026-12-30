@@ -497,9 +497,6 @@ impl App {
                     KeyCode::Enter | KeyCode::NumpadEnter => {
                         if game.chat_open {
                             if let Some(cmd) = game.submit_chat() {
-                                if let Command::Chat(text) = &cmd {
-                                    game.push_chat(&format!("You: {text}"));
-                                }
                                 self.session.as_ref().map(|s| s.send(cmd));
                             }
                         } else if game.notes_open {
@@ -715,7 +712,14 @@ impl ApplicationHandler for App {
                 if self.state == ClientState::Playing {
                     if let (Some(game), Some(window)) = (&mut self.game, &self.window) {
                         let (w, h) = (self.screen.width as f32, self.screen.height as f32);
-                        let icon = match game.hover_kind(w, h, self.mouse.0, self.mouse.1) {
+                        let hover = if game.menu.is_some()
+                            || chat_contains(w as i32, h as i32, self.mouse)
+                        {
+                            crate::game::HoverKind::Default
+                        } else {
+                            game.hover_kind(w, h, self.mouse.0, self.mouse.1)
+                        };
+                        let icon = match hover {
                             crate::game::HoverKind::Attack => CursorIcon::Crosshair,
                             crate::game::HoverKind::Talk => CursorIcon::Pointer,
                             crate::game::HoverKind::Pickup => CursorIcon::Grab,
@@ -728,6 +732,13 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(game) = &mut self.game {
+                    if chat_contains(
+                        self.screen.width as i32,
+                        self.screen.height as i32,
+                        self.mouse,
+                    ) {
+                        return;
+                    }
                     let factor = match delta {
                         MouseScrollDelta::LineDelta(_, lines) => {
                             if lines > 0.0 {
@@ -846,6 +857,12 @@ impl ApplicationHandler for App {
                             Some(c) => Some(c),
                             None => game.click_panel(w, h, self.mouse.0, self.mouse.1, right),
                         };
+                        // Panels drawn over the chat retain their actions.
+                        // Empty chat paper and footer clicks stop here before
+                        // either one-button menus or world interaction.
+                        if cmd.is_none() && chat_contains(w as i32, h as i32, self.mouse) {
+                            return;
+                        }
                         if cmd.is_none()
                             && game.using_item.is_none()
                             && !right
@@ -1004,6 +1021,13 @@ pub(crate) fn hit_rect([x, y, w, h]: [i32; 4], (sx, sy): (f32, f32)) -> bool {
     (x..x + w).contains(&sx) && (y..y + h).contains(&sy)
 }
 
+fn chat_contains(width: i32, height: i32, mouse: (f32, f32)) -> bool {
+    hit_rect(
+        crate::hud_icons::chatbox_rect(width, height, GameState::TAB_STRIP_H),
+        mouse,
+    )
+}
+
 pub(crate) fn draw_centered(
     screen: &mut Screen,
     font: &mut Font,
@@ -1027,6 +1051,29 @@ pub(crate) fn draw_stone_panel(screen: &mut Screen, [x, y, w, h]: [i32; 4]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chat_input_shield_covers_paper_and_footer_without_covering_world_or_tabs() {
+        for (width, height) in [(640, 480), (765, 503), (1024, 768)] {
+            let [x, y, w, h] =
+                crate::hud_icons::chatbox_rect(width, height, GameState::TAB_STRIP_H);
+            for mouse in [
+                (x as f32, y as f32),
+                ((x + w - 1) as f32, (y + 141) as f32),
+                ((x + 10) as f32, (y + h - 1) as f32),
+            ] {
+                assert!(chat_contains(width, height, mouse));
+            }
+            for mouse in [
+                (10.0, (y - 1) as f32),
+                ((x + w) as f32, (y + 10) as f32),
+                (10.0, (y + h) as f32),
+                (10.0, (height - 1) as f32),
+            ] {
+                assert!(!chat_contains(width, height, mouse));
+            }
+        }
+    }
 
     #[test]
     fn login_state_typing_and_masking() {

@@ -110,6 +110,8 @@ pub enum Command {
 /// Events produced by the network session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
+    Nearby(Vec<rs2009_protocol::packets::NearbyPlayer>),
+    Speech(String, String),
     PlayerSequence(u16),
     OpenBank,
     Intro {
@@ -1229,6 +1231,11 @@ pub fn strip_colour_tags(line: &str) -> String {
     out
 }
 
+struct OtherPlayer {
+    view: rs2009_protocol::packets::NearbyPlayer,
+    anim: EntityAnim,
+}
+
 /// Everything the playing screen needs.
 pub struct GameState {
     pub(crate) tutorial_step: Option<u8>,
@@ -1250,6 +1257,7 @@ pub struct GameState {
     /// The real 530 sprite packs — title art, bank/shop frames, tab icons
     /// (issue #57).
     pub sprites: crate::sprites::SpriteCache,
+    item_icons: crate::item_icons::ItemIcons,
     /// The right-click context menu (Java-client styling, issue #57).
     pub menu: Option<ContextMenu>,
     /// Client-frame delta (ms), fed to the animation players each redraw.
@@ -1306,6 +1314,8 @@ pub struct GameState {
     pub quest_open: bool,
     /// Whether the jukebox is visible (J toggles).
     pub music_open: bool,
+    others: std::collections::BTreeMap<String, OtherPlayer>,
+    speech: HashMap<String, (String, f32)>,
     pub chat: VecDeque<String>,
     pub chat_input: String,
     pub chat_open: bool,
@@ -1337,6 +1347,7 @@ impl GameState {
             models: ModelCache::new(cache_dir),
             ifaces: crate::ifaces::InterfaceStore::open(cache_dir),
             sprites: crate::sprites::SpriteCache::new(cache_dir),
+            item_icons: crate::item_icons::ItemIcons::new(cache_dir),
             menu: None,
             frame_delta_ms: 16.0,
             npc_anims: HashMap::new(),
@@ -1370,6 +1381,8 @@ impl GameState {
             bank_open: false,
             quest_open: false,
             music_open: false,
+            others: Default::default(),
+            speech: HashMap::new(),
             chat: VecDeque::new(),
             chat_input: String::new(),
             chat_open: false,
@@ -1386,6 +1399,24 @@ impl GameState {
     /// Applies a network event to the state.
     pub fn handle_event(&mut self, event: SessionEvent) {
         match event {
+            SessionEvent::Nearby(players) => {
+                let mut previous = std::mem::take(&mut self.others);
+                for view in players {
+                    let mut anim = previous
+                        .remove(&view.name)
+                        .map(|p| p.anim)
+                        .unwrap_or_else(EntityAnim::player);
+                    anim.record_position(view.x, view.y, view.plane, false);
+                    self.others
+                        .insert(view.name.clone(), OtherPlayer { view, anim });
+                }
+                for name in previous.keys() {
+                    self.speech.remove(name);
+                }
+            }
+            SessionEvent::Speech(name, text) => {
+                self.speech.insert(name, (strip_colour_tags(&text), 3000.0));
+            }
             SessionEvent::PlayerSequence(sequence) => self.player_anim.play_action(sequence),
             SessionEvent::Intro { step, design } => {
                 self.tutorial_step = step;
@@ -2623,9 +2654,15 @@ impl GameState {
             let cx = layout.cells_x() + col * cell_w;
             screen.rect_outline(cx, strip_y, cell_w, cell_h, GRAY);
             if let Some(item) = self.equipment.iter().find(|i| i.slot as i32 == col) {
-                let label = font.fit_prefix(9, false, first_word(&item.name), cell_w - 6);
-                font.draw(screen, cx + 3, strip_y + 2, 9, WHITE, false, label);
-                font.draw(screen, cx + 3, strip_y + 12, 9, GRAY, false, "worn");
+                self.item_icons.draw(
+                    screen,
+                    font,
+                    item.item_id,
+                    item.amount,
+                    &item.name,
+                    [cx + 2, strip_y + 2, cell_w - 4, cell_h - 4],
+                    false,
+                );
             }
         }
         let grid_y = layout.inventory_y();
@@ -2645,13 +2682,15 @@ impl GameState {
                 let cy = grid_y + row * cell_h;
                 screen.rect_outline(cx, cy, cell_w, cell_h, DARK);
                 if let Some(item) = self.inventory.iter().find(|i| i.slot == slot) {
-                    let label = font.fit_prefix(10, false, first_word(&item.name), cell_w - 6);
-                    font.draw(screen, cx + 3, cy + 2, 10, WHITE, false, label);
-                    if item.amount > 1 {
-                        let amount = item.amount.to_string();
-                        let label = font.fit_prefix(10, false, &amount, cell_w - 6);
-                        font.draw(screen, cx + 3, cy + 12, 10, CYAN, false, label);
-                    }
+                    self.item_icons.draw(
+                        screen,
+                        font,
+                        item.item_id,
+                        item.amount,
+                        &item.name,
+                        [cx + 2, cy + 2, cell_w - 4, cell_h - 4],
+                        true,
+                    );
                 }
             }
         }
@@ -3242,48 +3281,153 @@ impl GameState {
             }
         }
 
-        // the local player: the human composite with walk/idle + attack,
-        // facing the direction of the last move
-        {
-            let (px, py) = (self.player.x, self.player.y);
-            let moved = self.player_anim.observe_position(px, py, plane, delta);
-            let keyframe = self.player_anim.update(moved, delta, &mut self.models);
-            let (rx, ry) = self.player_anim.render_position();
-            let ground = self.map.surface_height(rx + 0.5, ry + 0.5, plane);
-            self.cam3.target = [rx + 0.5, ground, ry + 0.5];
-            let design = if self.tutorial_step == Some(0) {
-                Some(self.setup.design)
-            } else {
-                self.design
-            };
-            if let Some(composite) = self.models.player_mesh(design) {
-                let verts = keyframe.and_then(|(skel_id, frame_idx)| {
-                    let skel = self.models.skeleton(skel_id)?;
-                    Some(crate::models::animate_mesh(&composite, &skel, frame_idx))
-                });
-                let verts: &[[f32; 3]] = verts.as_deref().unwrap_or(&composite.mesh.verts);
-                push_model_yaw(
+        for other in self.others.values_mut() {
+            let view = &other.view;
+            if view.plane == plane {
+                Self::place_player(
                     b,
-                    verts,
-                    &composite.mesh,
-                    rx + 0.5,
-                    ry + 0.5,
-                    ground,
-                    self.player_anim.heading.yaw(),
-                    1.0,
-                    [0.0; 3],
-                    0.0,
+                    &mut self.models,
+                    &mut self.map,
+                    &mut other.anim,
+                    (view.x, view.y, plane),
+                    Some(view.design),
+                    delta,
+                    [0.8, 0.9, 1.0],
                 );
-                // gold diamond under the player (click target aid)
-                b.actor_marker(rx, ry, ground, [1.0, 0.84, 0.0], 0.55);
-            } else {
-                b.actor_marker(rx, ry, ground, [1.0, 0.84, 0.0], 0.8);
             }
+        }
+        let design = if self.tutorial_step == Some(0) {
+            Some(self.setup.design)
+        } else {
+            self.design
+        };
+        self.cam3.target = Self::place_player(
+            b,
+            &mut self.models,
+            &mut self.map,
+            &mut self.player_anim,
+            (px, py, plane),
+            design,
+            delta,
+            [1.0, 0.84, 0.0],
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn place_player(
+        b: &mut mesh::MeshBuilder,
+        models: &mut ModelCache,
+        map: &mut WorldMap,
+        anim: &mut EntityAnim,
+        (px, py, plane): (u16, u16, u8),
+        design: Option<CharacterDesign>,
+        delta: f32,
+        marker: [f32; 3],
+    ) -> [f32; 3] {
+        let moved = anim.observe_position(px, py, plane, delta);
+        let keyframe = anim.update(moved, delta, models);
+        let (rx, ry) = anim.render_position();
+        let ground = map.surface_height(rx + 0.5, ry + 0.5, plane);
+        if let Some(composite) = models.player_mesh(design) {
+            let verts = keyframe.and_then(|(skel_id, frame_idx)| {
+                let skel = models.skeleton(skel_id)?;
+                Some(crate::models::animate_mesh(&composite, &skel, frame_idx))
+            });
+            let verts = verts.as_deref().unwrap_or(&composite.mesh.verts);
+            push_model_yaw(
+                b,
+                verts,
+                &composite.mesh,
+                rx + 0.5,
+                ry + 0.5,
+                ground,
+                anim.heading.yaw(),
+                1.0,
+                [0.0; 3],
+                0.0,
+            );
+            b.actor_marker(rx, ry, ground, marker, 0.55);
+        } else {
+            b.actor_marker(rx, ry, ground, marker, 0.8);
+        }
+        [rx + 0.5, ground, ry + 0.5]
+    }
+
+    fn draw_player_labels(&mut self, screen: &mut Screen, font: &mut Font) {
+        let (w, h) = (screen.width as f32, screen.height as f32);
+        let mut lines = Vec::new();
+        let mut labels = Vec::new();
+        for (who, actor) in self
+            .others
+            .iter()
+            .map(|(name, p)| (name.as_str(), Some(p)))
+            .chain(std::iter::once(("", None)))
+        {
+            let (name, anim, x, y, color) = match actor {
+                Some(p) if p.view.plane != self.player.plane => continue,
+                Some(p) => (who, &p.anim, p.view.x, p.view.y, WHITE),
+                None => (
+                    self.username.as_str(),
+                    &self.player_anim,
+                    self.player.x,
+                    self.player.y,
+                    GOLD,
+                ),
+            };
+            let (sx, sy) = if self.mode3d {
+                let (x, y) = anim.render_position();
+                let ground = self.map.surface_height(x + 0.5, y + 0.5, self.player.plane);
+                let Some((sx, sy)) =
+                    self.cam3
+                        .world_to_screen(w, h, [x + 0.5, ground + 1.65, y + 0.5])
+                else {
+                    continue;
+                };
+                (sx as i32, sy as i32 - 16)
+            } else {
+                let (sx, sy) = self.camera.world_to_screen(w, h, x, y);
+                let rad = (self.camera.zoom * 0.32).max(4.0) as i32;
+                screen.fill_rect(sx as i32 - rad, sy as i32 - rad, rad * 2, rad * 2, color);
+                screen.rect_outline(
+                    sx as i32 - rad - 1,
+                    sy as i32 - rad - 1,
+                    rad * 2 + 2,
+                    rad * 2 + 2,
+                    WHITE,
+                );
+                (sx as i32, sy as i32 - rad - 20)
+            };
+            let tw = font.width(11, name);
+            labels.push((sx - tw / 2, sy, color, name));
+            if let Some((text, _)) = self.speech.get(who) {
+                lines.push((sx, sy - 18, text.as_str()));
+            }
+        }
+        for (x, y, color, name) in labels {
+            font.draw(screen, x, y, 11, color, true, name);
+        }
+        let mut occupied: Vec<(i32, i32, i32)> = Vec::new();
+        for (sx, mut y, text) in lines {
+            let text = font.fit_prefix(14, true, text, (w as i32 - 8).max(0));
+            let width = font.width(14, text);
+            let x = (sx - width / 2).clamp(2, (w as i32 - width - 2).max(2));
+            for &(left, right, top) in &occupied {
+                if x < right && x + width > left && (y - top).abs() < 18 {
+                    y = top - 18;
+                }
+            }
+            occupied.push((x, x + width, y));
+            font.draw(screen, x + 1, y + 1, 14, BLACK, true, text);
+            font.draw(screen, x, y, 14, pack(255, 255, 0), true, text);
         }
     }
 
     /// Draws the full playing screen.
     pub fn draw(&mut self, screen: &mut Screen, font: &mut Font) {
+        self.speech.retain(|_, (_, remaining)| {
+            *remaining -= self.frame_delta_ms.max(0.0);
+            *remaining > 0.0
+        });
         if self.level_up_ms > 0.0 {
             self.level_up_ms -= self.frame_delta_ms.max(0.0);
             if self.level_up_ms <= 0.0 {
@@ -3444,31 +3588,7 @@ impl GameState {
             }
         }
 
-        // local player: gold dot with outline + name
-        let (px, py) = self
-            .camera
-            .world_to_screen(w, h, self.player.x, self.player.y);
-        let rad = (zoom * 0.32).max(4.0) as i32;
-        screen.fill_rect(px as i32 - rad, py as i32 - rad, rad * 2, rad * 2, GOLD);
-        screen.rect_outline(
-            px as i32 - rad - 1,
-            py as i32 - rad - 1,
-            rad * 2 + 2,
-            rad * 2 + 2,
-            WHITE,
-        );
-        let uname = self.username.as_str();
-        let tw = font.width(11, uname);
-        font.draw(
-            screen,
-            px as i32 - tw / 2,
-            py as i32 - rad - 20,
-            11,
-            GOLD,
-            true,
-            uname,
-        );
-
+        self.draw_player_labels(screen, font);
         self.draw_darkness(screen);
         self.draw_interface(screen, font);
     }
@@ -3574,22 +3694,7 @@ impl GameState {
             );
         }
 
-        // local player name
-        let [x, y, z] = self.cam3.target;
-        if let Some((sx, sy)) = self.cam3.world_to_screen(w, h, [x, y + 1.0, z]) {
-            let uname = self.username.as_str();
-            let tw = font.width(11, uname);
-            font.draw(
-                screen,
-                sx as i32 - tw / 2,
-                sy as i32 - 20,
-                11,
-                GOLD,
-                true,
-                uname,
-            );
-        }
-
+        self.draw_player_labels(screen, font);
         self.draw_darkness(screen);
         self.draw_interface(screen, font);
     }
@@ -3622,7 +3727,7 @@ impl GameState {
             .tutorial_step
             .and_then(rs2009_protocol::tutorial::objective)
         {
-            if self.dialogue.is_none() {
+            if self.dialogue.is_none() && !self.chat_open && self.speech.is_empty() {
                 let [x, y, w, h] =
                     Self::tutorial_chat_rect(screen.width as i32, screen.height as i32);
                 crate::app::draw_stone_panel(screen, [x, y, w, h]);
@@ -3749,6 +3854,15 @@ impl GameState {
             );
             let mut ry = y + 26;
             for entry in entries.iter().take(12) {
+                self.item_icons.draw(
+                    screen,
+                    font,
+                    entry.item_id,
+                    entry.amount,
+                    &entry.name,
+                    [x + 8, ry - 3, 24, 22],
+                    false,
+                );
                 let label = format!(
                     "{} x{} — {}gp",
                     first_word(&entry.name),
@@ -3760,7 +3874,8 @@ impl GameState {
                 } else {
                     (WHITE, label)
                 };
-                font.draw(screen, x + 10, ry, 13, out.0, false, &out.1);
+                let label = font.fit_prefix(13, false, &out.1, bw - 44);
+                font.draw(screen, x + 36, ry, 13, out.0, false, label);
                 ry += 22;
             }
         }
@@ -3881,12 +3996,22 @@ impl GameState {
             );
             let mut ry = y + 26;
             for item in self.bank.iter().take(12) {
+                self.item_icons.draw(
+                    screen,
+                    font,
+                    item.item_id,
+                    item.amount,
+                    &item.name,
+                    [x + 8, ry - 3, 24, 22],
+                    false,
+                );
                 let label = if item.amount > 1 {
                     format!("{} x{}", first_word(&item.name), item.amount)
                 } else {
                     first_word(&item.name).to_string()
                 };
-                font.draw(screen, x + 10, ry, 13, WHITE, false, &label);
+                let label = font.fit_prefix(13, false, &label, bw - 44);
+                font.draw(screen, x + 36, ry, 13, WHITE, false, label);
                 ry += 22;
             }
         }
@@ -4069,7 +4194,7 @@ impl GameState {
     }
 
     pub(crate) fn tutorial_chat_rect(w: i32, h: i32) -> [i32; 4] {
-        [4, h - 167, (w - 212).min(519), 128]
+        hud_icons::chat_content_rect(hud_icons::chatbox_rect(w, h, Self::TAB_STRIP_H))
     }
 
     /// Maps a minimap click to a walk target (None when outside the map).
@@ -4102,22 +4227,14 @@ impl GameState {
             screen.blend_rect(4, 4, 260, 22, BLACK, 200);
             font.draw(screen, 10, 7, 13, WHITE, false, &status);
         }
-        let [chat_x, chat_y, chat_w, _] = Self::tutorial_chat_rect(w, h);
-        let input_y = h - 55;
-        let chat_h = 105;
-        crate::app::draw_stone_panel(screen, [chat_x, chat_y, chat_w, 131]);
-        self.sprites.tile_named(
-            screen,
-            "tradebacking",
-            0,
-            [chat_x + 4, chat_y + 4, chat_w - 8, 123],
-        );
-        screen.fill_rect(10, chat_y + 6, chat_w - 12, chat_h - 7, pack(216, 196, 155));
-        let mut y = chat_y + 8;
-        for line in self.chat.iter().rev().take(6).rev() {
-            let line = font.fit_prefix(14, false, line, chat_w - 12);
-            font.draw(screen, 14, y, 14, pack(39, 30, 20), false, line);
-            y += 16;
+        let chat_rect = hud_icons::chatbox_rect(w, h, Self::TAB_STRIP_H);
+        hud_icons::draw_chatbox(&mut self.sprites, screen, font, chat_rect);
+        let [chat_x, chat_y, chat_w, _] = hud_icons::chat_content_rect(chat_rect);
+        let mut y = chat_y + 112 - self.chat.len().min(8) as i32 * 14;
+        for line in self.chat.iter().rev().take(8).rev() {
+            let line = font.fit_prefix(13, false, line, (chat_w - 22).max(0));
+            font.draw(screen, chat_x + 3, y, 13, BLACK, false, line);
+            y += 14;
         }
 
         let prompt = if self.chat_open {
@@ -4125,13 +4242,13 @@ impl GameState {
         } else {
             "Press Enter to chat".to_string()
         };
-        let prompt = font.fit_prefix(14, false, &prompt, chat_w - 12);
-        screen.fill_rect(10, input_y, chat_w - 12, 19, pack(175, 153, 116));
+        // The input row has 16 pixels including descenders and the caret.
+        let prompt = font.fit_prefix(12, false, &prompt, (chat_w - 6).max(0));
         font.draw(
             screen,
-            10,
-            input_y + 3,
-            14,
+            chat_x + 3,
+            chat_y + 114,
+            12,
             if self.chat_open {
                 BLACK
             } else {
@@ -4242,6 +4359,38 @@ mod tests {
     }
 
     #[test]
+    fn public_speech_draws_once_and_expires_without_hiding_history() {
+        let mut s = state();
+        s.handle_event(SessionEvent::Region {
+            x: 3222,
+            y: 3218,
+            plane: 0,
+        });
+        s.handle_event(SessionEvent::Nearby(vec![
+            rs2009_protocol::packets::NearbyPlayer {
+                name: "bob".into(),
+                x: 3224,
+                y: 3218,
+                plane: 0,
+                design: CharacterDesign::default(),
+            },
+        ]));
+        s.handle_event(SessionEvent::Message("bob: hello".into()));
+        s.handle_event(SessionEvent::Speech("bob".into(), "hello".into()));
+        let mut screen = Screen::new(765, 503);
+        let mut font = Font::embedded();
+        s.draw_player_labels(&mut screen, &mut font);
+        assert!(screen.buf.iter().any(|&p| p == pack(255, 255, 0)));
+        s.frame_delta_ms = 3100.0;
+        s.draw(&mut screen, &mut font);
+        assert!(s.speech.is_empty());
+        assert_eq!(s.chat.len(), 1);
+        s.handle_event(SessionEvent::Speech("bob".into(), "bye".into()));
+        s.handle_event(SessionEvent::Nearby(Vec::new()));
+        assert!(s.others.is_empty() && s.speech.is_empty());
+    }
+
+    #[test]
     fn chat_input_flow() {
         let mut s = state();
         s.chat_open = true;
@@ -4255,6 +4404,33 @@ mod tests {
         assert!(s.chat_input.is_empty());
         assert!(!s.chat_open);
         assert!(s.submit_chat().is_none(), "empty input sends nothing");
+    }
+
+    #[test]
+    fn chat_input_paints_inside_the_frame_above_the_channel_footer() {
+        let mut s = state();
+        let mut font = Font::embedded();
+        s.chat_open = true;
+        for (width, height) in [(640, 480), (1024, 768)] {
+            let mut before = Screen::new(width as usize, height as usize);
+            s.chat_input.clear();
+            s.draw_hud(&mut before, &mut font);
+            let mut after = Screen::new(width as usize, height as usize);
+            s.chat_input = "Typing gyp _ chat text".repeat(4);
+            s.draw_hud(&mut after, &mut font);
+            let [x, y, w, h] = GameState::tutorial_chat_rect(width, height);
+            let mut changed = 0;
+            for (index, (a, b)) in before.buf.iter().zip(&after.buf).enumerate() {
+                if a != b {
+                    changed += 1;
+                    let (px, py) = ((index % before.width) as i32, (index / before.width) as i32);
+                    assert!((x..x + w).contains(&px));
+                    assert!((y + 114..y + h).contains(&py));
+                }
+            }
+            assert!(changed > 20, "typed input remains visible");
+            assert!(y + h < height - GameState::TAB_STRIP_H - 23);
+        }
     }
 
     #[test]
@@ -4584,6 +4760,106 @@ mod tests {
         let mut font = Font::embedded();
         s.draw(&mut screen, &mut font);
         assert!(screen.differs_from(screen.buf[0], 0.02));
+    }
+
+    #[test]
+    #[ignore = "needs the original 530 cache packaged by the release workflow"]
+    fn real_cache_item_art_reaches_inventory_bank_and_shop_cells() {
+        let cache = std::env::var_os("RS2009_CACHE").expect("RS2009_CACHE");
+        let cache = std::path::Path::new(&cache);
+        let mut game = GameState::new(Some(cache), "Test".into(), "tester".into());
+        let items = vec![
+            InvItemView {
+                slot: 0,
+                item_id: 1277,
+                amount: 1,
+                name: "Bronze sword".into(),
+            },
+            InvItemView {
+                slot: 1,
+                item_id: 995,
+                amount: 10000,
+                name: "Coins".into(),
+            },
+            InvItemView {
+                slot: 2,
+                item_id: 1512,
+                amount: 20,
+                name: "Logs".into(),
+            },
+        ];
+        game.inventory = items.clone();
+        game.bank = items.clone();
+        game.inv_open = true;
+        let shop = Some((
+            1,
+            items
+                .iter()
+                .map(|item| ShopEntryView {
+                    item_id: item.item_id,
+                    amount: item.amount,
+                    price: 10,
+                    name: item.name.clone(),
+                })
+                .collect(),
+        ));
+        for (width, height) in [(640, 480), (1024, 768)] {
+            for panel in ["inventory", "bank", "shop"] {
+                game.bank_open = panel == "bank";
+                game.shop = if panel == "shop" { shop.clone() } else { None };
+                let mut art = Screen::new(width, height);
+                let mut fallback = Screen::new(width, height);
+                let mut font = Font::embedded();
+                game.item_icons = crate::item_icons::ItemIcons::new(Some(cache));
+                if panel == "inventory" {
+                    game.draw_item_panel(&mut art, &mut font);
+                } else {
+                    game.draw_overlays(&mut art, &mut font);
+                }
+                game.item_icons = crate::item_icons::ItemIcons::new(None);
+                if panel == "inventory" {
+                    game.draw_item_panel(&mut fallback, &mut font);
+                } else {
+                    game.draw_overlays(&mut fallback, &mut font);
+                }
+                let changed = art
+                    .buf
+                    .iter()
+                    .zip(&fallback.buf)
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(
+                    changed > 50,
+                    "{panel} {width}x{height} should paint real item art"
+                );
+                if let Some(dir) = std::env::var_os("RS2009_SCREENSHOTS") {
+                    let dir = std::path::Path::new(&dir);
+                    std::fs::create_dir_all(dir).unwrap();
+                    for (label, screen) in [("art", &art), ("fallback", &fallback)] {
+                        let pixels: Vec<u8> = screen
+                            .buf
+                            .iter()
+                            .flat_map(|&pixel| {
+                                [
+                                    (pixel >> 16) as u8,
+                                    (pixel >> 8) as u8,
+                                    pixel as u8,
+                                    (pixel >> 24) as u8,
+                                ]
+                            })
+                            .collect();
+                        image::save_buffer(
+                            dir.join(format!("item-{panel}-{width}x{height}-{label}.png")),
+                            &pixels,
+                            width as u32,
+                            height as u32,
+                            image::ColorType::Rgba8,
+                        )
+                        .unwrap();
+                    }
+                }
+            }
+        }
     }
 
     #[test]

@@ -206,6 +206,81 @@ mod pickpocket_tests {
 pub const OPCODE_CHARACTER_DESIGN: u8 = 102;
 pub const OPCODE_INTRO: u8 = 103;
 
+/// Native snapshots replace the previous set, including on last departure.
+pub const OPCODE_NEARBY: u8 = 110;
+pub const OPCODE_SPEECH: u8 = 111;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NearbyPlayer {
+    pub name: String,
+    pub x: u16,
+    pub y: u16,
+    pub plane: u8,
+    pub design: CharacterDesign,
+}
+
+pub fn encode_nearby(players: &[NearbyPlayer]) -> Vec<u8> {
+    let mut w = crate::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_NEARBY);
+    let n = players.len().min(255);
+    w.write_u8(n as u8);
+    for player in &players[..n] {
+        w.write_jagstr10(&player.name);
+        w.write_u16(player.x);
+        w.write_u16(player.y);
+        w.write_u8(player.plane);
+        w.write_u8(player.design.gender);
+        w.write_bytes(&player.design.styles);
+        w.write_bytes(&player.design.colors);
+    }
+    w.into_bytes()
+}
+
+pub fn decode_nearby(data: &[u8]) -> Option<Vec<NearbyPlayer>> {
+    let mut r = crate::buffer::PacketReader::new(data);
+    let count = r.read_u8().ok()?;
+    let mut players = Vec::with_capacity(usize::from(count));
+    for _ in 0..count {
+        let name = r.read_jagstr10().ok()?;
+        let x = r.read_u16().ok()?;
+        let y = r.read_u16().ok()?;
+        let plane = r.read_u8().ok()?;
+        let design = CharacterDesign {
+            one_button: false,
+            gender: r.read_u8().ok()?,
+            styles: r.read_bytes(7).ok()?.try_into().ok()?,
+            colors: r.read_bytes(5).ok()?.try_into().ok()?,
+        };
+        if name.is_empty() || plane > 3 || !design.valid() {
+            return None;
+        }
+        players.push(NearbyPlayer {
+            name,
+            x,
+            y,
+            plane,
+            design,
+        });
+    }
+    (r.remaining() == 0).then_some(players)
+}
+
+/// Empty speaker means the local actor, regardless of login capitalization.
+pub fn encode_speech(speaker: &str, text: &str) -> Vec<u8> {
+    let mut w = crate::buffer::PacketWriter::new();
+    w.write_u8(OPCODE_SPEECH);
+    w.write_jagstr10(speaker);
+    w.write_jagstr10(text);
+    w.into_bytes()
+}
+
+pub fn decode_speech(data: &[u8]) -> Option<(String, String)> {
+    let mut r = crate::buffer::PacketReader::new(data);
+    let name = r.read_jagstr10().ok()?;
+    let text = r.read_jagstr10().ok()?;
+    (r.remaining() == 0 && !text.is_empty() && text.chars().count() <= 80).then_some((name, text))
+}
+
 pub use crate::appearance::CharacterDesign;
 
 fn append_design(frame: &mut Vec<u8>, design: CharacterDesign) {
@@ -1257,6 +1332,28 @@ mod tests {
         let (x, y, run) = decode_walk(&frame[1..]).unwrap();
         assert_eq!((x, y, run), (3222, 3218, true));
         assert!(decode_walk(&[1, 2, 3]).is_err());
+    }
+
+    #[test]
+    fn nearby_excludes_controls_and_rejects_bad_frames() {
+        let mut player = NearbyPlayer {
+            name: "guide".into(),
+            x: 123,
+            y: 456,
+            plane: 2,
+            design: CharacterDesign {
+                one_button: true,
+                gender: 1,
+                ..Default::default()
+            },
+        };
+        let mut frame = encode_nearby(std::slice::from_ref(&player));
+        player.design.one_button = false;
+        assert_eq!(decode_nearby(&frame[1..]), Some(vec![player]));
+        assert!(decode_nearby(&frame[1..frame.len() - 1]).is_none());
+        *frame.last_mut().unwrap() = 255;
+        assert!(decode_nearby(&frame[1..]).is_none());
+        assert!(decode_speech(b"a\nhello\nextra").is_none());
     }
 
     #[test]

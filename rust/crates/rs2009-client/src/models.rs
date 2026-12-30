@@ -222,7 +222,7 @@ pub struct ModelCache {
     cache: Option<DiskCache>,
     texture_colors: TextureColors,
     kits: HashMap<u16, IdentityKit>,
-    player_design: Option<(CharacterDesign, Arc<CompositeMesh>)>,
+    player_designs: HashMap<CharacterDesign, Arc<CompositeMesh>>,
     models: HashMap<u16, Option<Arc<ModelMesh>>>,
     loc_defs: HashMap<u16, Option<Arc<LocDef>>>,
     loc_models: HashMap<(u16, u8, u8), Option<Arc<ModelMesh>>>,
@@ -254,7 +254,7 @@ impl ModelCache {
             cache,
             texture_colors,
             kits,
-            player_design: None,
+            player_designs: HashMap::new(),
             models: HashMap::new(),
             loc_defs: HashMap::new(),
             loc_models: HashMap::new(),
@@ -268,11 +268,7 @@ impl ModelCache {
     pub fn player_mesh(&mut self, design: Option<CharacterDesign>) -> Option<Arc<CompositeMesh>> {
         let mut design = design.filter(|d| d.valid()).unwrap_or_default();
         design.one_button = false; // the mouse preference does not affect geometry
-        if let Some((_, mesh)) = self
-            .player_design
-            .as_ref()
-            .filter(|(previous, _)| *previous == design)
-        {
+        if let Some(mesh) = self.player_designs.get(&design) {
             return Some(Arc::clone(mesh));
         }
         let mut parts = Vec::new();
@@ -299,7 +295,11 @@ impl ModelCache {
             return self.npc_mesh(if design.gender == 1 { 4 } else { 1 });
         }
         let mesh = Arc::new(CompositeMesh::from_parts(&parts, None));
-        self.player_design = Some((design, Arc::clone(&mesh)));
+        if self.player_designs.len() >= 64 {
+            self.player_designs
+                .retain(|_, mesh| Arc::strong_count(mesh) > 1);
+        }
+        self.player_designs.insert(design, Arc::clone(&mesh));
         Some(mesh)
     }
 
@@ -895,7 +895,11 @@ mod native_cache_tests {
             }))
             .expect("female appearance");
         assert_ne!(male.mesh.verts, female.mesh.verts);
-        assert!(design_preview(&male.mesh).buf.iter().any(|&px| px != 0));
+        let male_preview = design_preview(&male.mesh);
+        let female_preview = design_preview(&female.mesh);
+        assert!(male_preview.buf.iter().any(|&px| px != 0));
+        assert!(female_preview.buf.iter().any(|&px| px != 0));
+        assert_ne!(male_preview.buf, female_preview.buf);
         let seq = cache.seq(819).expect("original walk sequence");
         let from_pose = |cache: &mut ModelCache, frame: u32| {
             let skeleton = cache.skeleton((frame >> 16) as u16).expect("walk skeleton");

@@ -38,7 +38,22 @@ jobs:
           restore-keys: ${{ runner.os }}-24.04-cargo-
 
       - name: cargo fmt --check
-        run: cargo fmt --all -- --check
+        id: formatting
+        continue-on-error: true
+        run: |
+          if ! cargo fmt --all -- --check; then
+            cargo fmt --all
+            git diff --binary > "$RUNNER_TEMP/rustfmt.patch"
+            exit 1
+          fi
+
+      - name: Upload formatting corrections
+        if: steps.formatting.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rustfmt-patch
+          retention-days: 2
+          path: ${{ runner.temp }}/rustfmt.patch
 
       - name: cargo clippy (soft warnings)
         run: cargo clippy --workspace --all-targets
@@ -66,7 +81,7 @@ jobs:
       - name: Package cache-dependent test binaries for offline checks
         run: |
           mkdir -p target/cache-checks
-          cargo test --locked --no-run --lib -p rs2009-server -p rs2009-client --message-format=json |
+          cargo test --locked --no-run --lib -p rs2009-server -p rs2009-client -p rs2009-protocol --message-format=json |
             jq -r 'select(.executable != null) | [.target.name,.executable] | @tsv' |
             while read -r name binary; do strip -o "target/cache-checks/$name" "$binary"; done
       - uses: actions/upload-artifact@v4
@@ -92,3 +107,7 @@ jobs:
             rust/target/release/rs2009-server
             rust/target/release/rs2009-client
             rust/target/release/rs2009-launcher
+
+      - name: Require clean formatting
+        if: always() && steps.formatting.outcome == 'failure'
+        run: exit 1

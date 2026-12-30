@@ -19,6 +19,7 @@ pub mod camera3;
 pub mod game;
 mod hud_icons;
 pub mod ifaces;
+mod item_icons;
 pub mod itemdata;
 pub mod mesh;
 pub mod models;

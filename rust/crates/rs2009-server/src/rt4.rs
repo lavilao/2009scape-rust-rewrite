@@ -162,6 +162,9 @@ pub async fn serve(
         }
     };
     let name = account.username;
+    let chat_codec = cache
+        .as_deref()
+        .and_then(|cache| rt4::chat::Huffman::from_cache(cache).ok());
     let mut initial = vec![2, account.rights as u8, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1];
     let mut state = View::default();
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -185,7 +188,7 @@ pub async fn serve(
                 tokio::select! {
                     frame = &mut receive => {
                         let (op, data) = frame?;
-                        let logout = command(&mut *world.write().await, &name, op, &data)?;
+                        let logout = command(&mut *world.write().await, &name, op, &data, chat_codec.as_ref())?;
                         if logout {
                             write.write_all(&[86]).await?;
                             return Ok::<(), NetError>(());
@@ -340,7 +343,13 @@ impl View {
         Ok(())
     }
 }
-fn command(w: &mut WorldState, name: &str, op: u8, data: &[u8]) -> Result<bool, NetError> {
+fn command(
+    w: &mut WorldState,
+    name: &str,
+    op: u8,
+    data: &[u8],
+    chat_codec: Option<&rt4::chat::Huffman>,
+) -> Result<bool, NetError> {
     let mut r = PacketReader::new(data);
     match op {
         215 | 39 | 77 => {
@@ -350,6 +359,19 @@ fn command(w: &mut WorldState, name: &str, op: u8, data: &[u8]) -> Result<bool, 
         44 => {
             let cmd = r.read_jagstr()?;
             w.chat(name, &format!("::{cmd}"));
+        }
+        rt4::chat::PUBLIC_CHAT_OPCODE => {
+            if let Some(codec) = chat_codec {
+                let message = codec.decode_public_chat(data)?;
+                // Commands have their own opcode. Public text must stay on
+                // the ordinary chat path in WorldState::chat.
+                if message.text.trim_start().starts_with("::") {
+                    return Err(rt4::invalid("command in public chat packet").into());
+                }
+                w.chat(name, &message.text);
+            } else {
+                w.message(name, "Public chat requires the original cache dictionary.");
+            }
         }
         78 => {
             w.talk_to(name, r.read_u16_le()?);
@@ -390,4 +412,38 @@ fn command(w: &mut WorldState, name: &str, op: u8, data: &[u8]) -> Result<bool, 
         _ => (),
     }
     Ok(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn java_public_chat_reaches_native_sessions_without_running_commands() {
+        let mut world = WorldState::new(
+            rs2009_config::WorldProps::default(),
+            rs2009_db::Db::open_in_memory().unwrap(),
+        );
+        world.login_player("alice", "pw").unwrap();
+        world.login_player("bob", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        assert!(world.attach_session("bob", tx));
+        let codec = rt4::chat::Huffman::new(&[8; 256]).unwrap();
+        let packet = codec.encode_public_chat("hello", 0, 0).unwrap();
+        assert!(!command(&mut world, "alice", 237, &packet, Some(&codec)).unwrap());
+        let frame = rx.try_recv().unwrap();
+        assert_eq!(frame[0], packets::OPCODE_MESSAGE);
+        assert_eq!(packets::decode_chat(&frame[1..]).unwrap(), "alice: hello");
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            packets::encode_speech("alice", "hello")
+        );
+        assert!(rx.try_recv().is_err());
+        for text in ["::bank", "  ::bank"] {
+            let packet = codec.encode_public_chat(text, 0, 0).unwrap();
+            assert!(command(&mut world, "alice", 237, &packet, Some(&codec)).is_err());
+        }
+        assert!(command(&mut world, "alice", 237, &[0, 0, 81], Some(&codec)).is_err());
+        assert!(rx.try_recv().is_err());
+    }
 }

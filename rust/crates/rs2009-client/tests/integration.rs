@@ -43,6 +43,66 @@ async fn boot_server() -> ServerGuard {
     }
 }
 
+#[test]
+fn nearby_players_chat_movement_and_logout_over_tcp() {
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let server = runtime.block_on(boot_server());
+    let mut alice = Peer::login(server.ports.0, "alice");
+    let mut bob = Peer::login(server.ports.0, "bob");
+    alice
+        .wait(
+            |event| matches!(event, SessionEvent::Nearby(players) if players.iter().any(|player| player.name == "bob")),
+            10,
+        )
+        .expect("second player enters the scene");
+    bob.send(Command::Chat("hello alice".into()));
+    alice
+        .wait(
+            |event| matches!(event, SessionEvent::Speech(name, text) if name == "bob" && text == "hello alice"),
+            10,
+        )
+        .expect("remote overhead speech");
+    bob.wait(
+        |event| matches!(event, SessionEvent::Speech(name, text) if name.is_empty() && text == "hello alice"),
+        10,
+    )
+    .expect("local overhead speech");
+    assert_eq!(
+        alice
+            .messages
+            .iter()
+            .filter(|text| *text == "bob: hello alice")
+            .count(),
+        1
+    );
+    assert_eq!(
+        bob.messages
+            .iter()
+            .filter(|text| *text == "bob: hello alice")
+            .count(),
+        1
+    );
+    bob.send(Command::Walk {
+        x: 3224,
+        y: 3218,
+        run: true,
+    });
+    alice
+        .wait(
+            |event| matches!(event, SessionEvent::Nearby(players) if players.iter().any(|player| player.name == "bob" && player.x == 3224 && player.y == 3218)),
+            10,
+        )
+        .expect("observer receives the moving player's position");
+    bob.send(Command::Logout);
+    alice
+        .wait(
+            |event| matches!(event, SessionEvent::Nearby(players) if players.is_empty()),
+            10,
+        )
+        .expect("last departure clears the scene");
+    alice.send(Command::Logout);
+}
+
 // ---- player trade over two real connections (#101) -------------------------
 
 use rs2009_protocol::packets::{trade_action, InvItemView, TradeView};
