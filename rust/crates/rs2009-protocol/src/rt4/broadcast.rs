@@ -240,7 +240,10 @@ mod tests {
             let bytes = out.encode(&s, moved, body, &[], None, None).unwrap();
             assert_eq!(bytes, s.player(body));
         }
-        assert_eq!(out.encode(&s, false, None, &[], None, None).unwrap(), [0, 0]);
+        assert_eq!(
+            out.encode(&s, false, None, &[], None, None).unwrap(),
+            [0, 0]
+        );
         let frame = out
             .encode(&s, false, None, &[], Some(("", "café")), None)
             .unwrap();
@@ -342,7 +345,9 @@ mod tests {
         assert!(!keys.contains(&name37("far").unwrap()));
         assert!(!keys.contains(&name37("different").unwrap()));
         let invalid = Some(("", "bad\0text"));
-        assert!(out.encode(&scene(), false, None, &[], invalid, None).is_err());
+        assert!(out
+            .encode(&scene(), false, None, &[], invalid, None)
+            .is_err());
         assert_eq!(out.previous.len(), 255);
     }
 }

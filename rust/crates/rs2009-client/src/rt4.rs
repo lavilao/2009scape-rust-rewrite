@@ -100,17 +100,33 @@ impl State {
             _ => SessionEvent::Bank(items.clone()),
         }))
     }
-    fn player_events(&mut self, data: &[u8], username: &str) -> Result<Vec<SessionEvent>, ProtocolError> {
-        let update = self.players.update(&mut self.scene, data, self.chat_codec.as_ref())?;
+    fn player_events(
+        &mut self,
+        data: &[u8],
+        username: &str,
+    ) -> Result<Vec<SessionEvent>, ProtocolError> {
+        let update = self
+            .players
+            .update(&mut self.scene, data, self.chat_codec.as_ref())?;
         let t = self.scene.tile;
-        let mut events = vec![SessionEvent::PlayerPos { x:t.x, y:t.y, plane:t.plane }, SessionEvent::Nearby(update.nearby)];
+        let mut events = vec![
+            SessionEvent::PlayerPos {
+                x: t.x,
+                y: t.y,
+                plane: t.plane,
+            },
+            SessionEvent::Nearby(update.nearby),
+        ];
         if let Some(design) = update.local {
-            events.push(SessionEvent::Intro{step:None,design:Some(design)});
+            events.push(SessionEvent::Intro {
+                step: None,
+                design: Some(design),
+            });
         }
-        for (name,text) in update.speech {
+        for (name, text) in update.speech {
             let label = if name.is_empty() { username } else { &name };
             events.push(SessionEvent::Message(format!("{label}: {text}")));
-            events.push(SessionEvent::Speech(name,text));
+            events.push(SessionEvent::Speech(name, text));
         }
         Ok(events)
     }
@@ -302,7 +318,9 @@ pub(crate) async fn run(
         };
         if op == 225 {
             for event in state.player_events(&data, username)? {
-                if events.send(event).is_err() { return Ok(()); }
+                if events.send(event).is_err() {
+                    return Ok(());
+                }
             }
         } else if let Some(event) = state.receive(op, &data)? {
             if events.send(event).is_err() || op == 86 {

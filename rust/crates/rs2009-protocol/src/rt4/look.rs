@@ -100,8 +100,8 @@ mod tests {
     fn equipment_and_sound_fields_keep_the_other_kits_aligned() {
         let data = [
             5, 255, 255, // female, skill total follows combat level
-            0, 0, 0, 0, 128, 10, 0, 1, 64, 1, 75, 1, 46, 1, 160, 1, 80, 0,
-            255, 24, 26, 6, 7, // two out-of-range colours default to zero
+            0, 0, 0, 0, 128, 10, 0, 1, 64, 1, 75, 1, 46, 1, 160, 1, 80, 0, 255, 24, 26, 6,
+            7, // two out-of-range colours default to zero
             0, 1, // animation set
             0, 0, 0, 0, 0, 0, 0, 2, // b
             50, 3, 0, 4, 0, 1, 0, 2, 0, 3, 0, 4,

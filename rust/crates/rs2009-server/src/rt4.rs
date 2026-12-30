@@ -310,16 +310,32 @@ impl View {
         } else {
             None
         };
-        let mut nearby: Vec<_> = w.players.values().filter(|other| {
-            other.username != name && other.position.plane == tile.plane
-                && other.position.x.abs_diff(tile.x) <= 15 && other.position.y.abs_diff(tile.y) <= 15
-        }).map(|other| packets::NearbyPlayer {
-            name: other.username.clone(), x: other.position.x, y: other.position.y,
-            plane: tile.plane, design: WorldState::visible_design(other).unwrap_or_default(),
-        }).collect();
-        nearby.sort_unstable_by(|a,b| a.name.cmp(&b.name));
-        let update = self.players.encode(&self.scene, moved, look.as_deref(), &nearby,
-            speech.map(|(who,text,_)| (who,text)), speech.and_then(|(_,_,codec)| codec))?;
+        let mut nearby: Vec<_> = w
+            .players
+            .values()
+            .filter(|other| {
+                other.username != name
+                    && other.position.plane == tile.plane
+                    && other.position.x.abs_diff(tile.x) <= 15
+                    && other.position.y.abs_diff(tile.y) <= 15
+            })
+            .map(|other| packets::NearbyPlayer {
+                name: other.username.clone(),
+                x: other.position.x,
+                y: other.position.y,
+                plane: tile.plane,
+                design: WorldState::visible_design(other).unwrap_or_default(),
+            })
+            .collect();
+        nearby.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        let update = self.players.encode(
+            &self.scene,
+            moved,
+            look.as_deref(),
+            &nearby,
+            speech.map(|(who, text, _)| (who, text)),
+            speech.and_then(|(_, _, codec)| codec),
+        )?;
         send(out, 225, &update)?;
         let npcs = packets::decode_npc_list(&w.npc_list_frame_for(p.position)[1..])
             .map_err(rt4::invalid)?;
