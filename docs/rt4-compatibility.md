@@ -31,5 +31,15 @@ clients, checks its exact RT4 bytes with a Java peer, and returns to the native
 client before checking the persisted position and design. This fixture tests
 save compatibility separately from the character designer. The Java peer also
 checks duplicate logins, incorrect passwords, revision and seed mismatches,
-and a truncated walk packet. Full player and NPC masks, interface
-coverage and extended gameplay with both original programs remain open in #105.
+and a truncated walk packet. A second Java connection observes player arrival,
+the saved appearance, steps in both directions and departure through opcode 225.
+
+Run `bash tests/rt4-mixed.sh` from `rust/` with the release binaries in `BIN_DIR`
+and the packaged test executables in `CHECK_DIR`. This starts a disposable
+Rust world and connects two Rust sessions, one native and one RT4. It checks
+visibility, walking, running, departure, overhead speech and chat history in
+both directions. CI uses a minimal JS5 dictionary. Set `RS2009_CACHE` to the
+directory containing `main_file_cache.dat2` to exercise a real dictionary.
+
+Extended player and NPC masks, equipment rendering, interface coverage and
+extended gameplay with both original programs remain open in #105.

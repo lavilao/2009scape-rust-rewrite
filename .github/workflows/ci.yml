@@ -97,6 +97,9 @@ jobs:
       - name: Native and RT4 sessions on a shared save
         run: bash tests/rt4.sh
 
+      - name: Native and RT4 players in the same world
+        run: bash tests/rt4-mixed.sh
+
       - name: Upload Linux binaries for smoke testing
         uses: actions/upload-artifact@v4
         with:
