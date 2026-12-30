@@ -4768,16 +4768,40 @@ mod tests {
         let cache = std::path::Path::new(&cache);
         let mut game = GameState::new(Some(cache), "Test".into(), "tester".into());
         let items = vec![
-            InvItemView { slot: 0, item_id: 1277, amount: 1, name: "Bronze sword".into() },
-            InvItemView { slot: 1, item_id: 995, amount: 10000, name: "Coins".into() },
-            InvItemView { slot: 2, item_id: 1512, amount: 20, name: "Logs".into() },
+            InvItemView {
+                slot: 0,
+                item_id: 1277,
+                amount: 1,
+                name: "Bronze sword".into(),
+            },
+            InvItemView {
+                slot: 1,
+                item_id: 995,
+                amount: 10000,
+                name: "Coins".into(),
+            },
+            InvItemView {
+                slot: 2,
+                item_id: 1512,
+                amount: 20,
+                name: "Logs".into(),
+            },
         ];
         game.inventory = items.clone();
         game.bank = items.clone();
         game.inv_open = true;
-        let shop = Some((1, items.iter().map(|item| ShopEntryView {
-            item_id: item.item_id, amount: item.amount, price: 10, name: item.name.clone(),
-        }).collect()));
+        let shop = Some((
+            1,
+            items
+                .iter()
+                .map(|item| ShopEntryView {
+                    item_id: item.item_id,
+                    amount: item.amount,
+                    price: 10,
+                    name: item.name.clone(),
+                })
+                .collect(),
+        ));
         for (width, height) in [(640, 480), (1024, 768)] {
             for panel in ["inventory", "bank", "shop"] {
                 game.bank_open = panel == "bank";
@@ -4797,19 +4821,40 @@ mod tests {
                 } else {
                     game.draw_overlays(&mut fallback, &mut font);
                 }
-                let changed = art.buf.iter().zip(&fallback.buf).filter(|(a, b)| a != b).count();
-                assert!(changed > 50, "{panel} {width}x{height} should paint real item art");
+                let changed = art
+                    .buf
+                    .iter()
+                    .zip(&fallback.buf)
+                    .filter(|(a, b)| a != b)
+                    .count();
+                assert!(
+                    changed > 50,
+                    "{panel} {width}x{height} should paint real item art"
+                );
                 if let Some(dir) = std::env::var_os("RS2009_SCREENSHOTS") {
                     let dir = std::path::Path::new(&dir);
                     std::fs::create_dir_all(dir).unwrap();
                     for (label, screen) in [("art", &art), ("fallback", &fallback)] {
-                        let pixels: Vec<u8> = screen.buf.iter().flat_map(|&pixel| [
-                            (pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8, (pixel >> 24) as u8,
-                        ]).collect();
+                        let pixels: Vec<u8> = screen
+                            .buf
+                            .iter()
+                            .flat_map(|&pixel| {
+                                [
+                                    (pixel >> 16) as u8,
+                                    (pixel >> 8) as u8,
+                                    pixel as u8,
+                                    (pixel >> 24) as u8,
+                                ]
+                            })
+                            .collect();
                         image::save_buffer(
                             dir.join(format!("item-{panel}-{width}x{height}-{label}.png")),
-                            &pixels, width as u32, height as u32, image::ColorType::Rgba8,
-                        ).unwrap();
+                            &pixels,
+                            width as u32,
+                            height as u32,
+                            image::ColorType::Rgba8,
+                        )
+                        .unwrap();
                     }
                 }
             }

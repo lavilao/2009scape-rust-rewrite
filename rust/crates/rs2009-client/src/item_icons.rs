@@ -85,7 +85,11 @@ impl ItemDef {
                 }
                 op @ (40 | 41) => {
                     let count = r.read_u8().ok()?;
-                    let pairs = if op == 40 { &mut d.recolors } else { &mut d.retextures };
+                    let pairs = if op == 40 {
+                        &mut d.recolors
+                    } else {
+                        &mut d.retextures
+                    };
                     for _ in 0..count {
                         pairs.push((r.read_u16().ok()?, r.read_u16().ok()?));
                     }
@@ -129,11 +133,13 @@ impl ItemDef {
     }
 
     fn variant(&self, amount: u32) -> Option<u16> {
-        (amount > 1).then(|| {
-            self.variants.iter().rev().find_map(|&(id, threshold)| {
-                (threshold != 0 && amount >= u32::from(threshold)).then_some(id)
+        (amount > 1)
+            .then(|| {
+                self.variants.iter().rev().find_map(|&(id, threshold)| {
+                    (threshold != 0 && amount >= u32::from(threshold)).then_some(id)
+                })
             })
-        }).flatten()
+            .flatten()
     }
 
     fn copy_projection(&mut self, template: &Self) {
@@ -157,14 +163,21 @@ impl ItemIcons {
     pub(crate) fn new(dir: Option<&Path>) -> Self {
         let cache = dir.and_then(DiskCache::open_optional);
         let colors = cache.as_ref().map(TextureColors::load).unwrap_or_default();
-        Self { cache, colors, definitions: HashMap::new(), icons: HashMap::new() }
+        Self {
+            cache,
+            colors,
+            definitions: HashMap::new(),
+            icons: HashMap::new(),
+        }
     }
 
     fn definition(&mut self, id: u16) -> Option<ItemDef> {
         if let Some(definition) = self.definitions.get(&id) {
             return definition.clone();
         }
-        let definition = self.cache.as_ref()
+        let definition = self
+            .cache
+            .as_ref()
             .and_then(|cache| cache.group_file(19, id >> 8, id & 255).ok().flatten())
             .and_then(|bytes| ItemDef::decode(&bytes));
         self.definitions.insert(id, definition.clone());
@@ -175,7 +188,13 @@ impl ItemIcons {
         self.icon_for(id, amount, chain, false)
     }
 
-    fn icon_for(&mut self, id: u16, amount: u32, chain: &mut Vec<u16>, certificate: bool) -> Option<Arc<Screen>> {
+    fn icon_for(
+        &mut self,
+        id: u16,
+        amount: u32,
+        chain: &mut Vec<u16>,
+        certificate: bool,
+    ) -> Option<Arc<Screen>> {
         // A corrupt cache may contain cyclic certificate or stack links.
         if chain.contains(&id) || chain.len() >= 16 {
             return None;
@@ -186,7 +205,13 @@ impl ItemIcons {
         result
     }
 
-    fn build_icon(&mut self, id: u16, amount: u32, chain: &mut Vec<u16>, certificate: bool) -> Option<Arc<Screen>> {
+    fn build_icon(
+        &mut self,
+        id: u16,
+        amount: u32,
+        chain: &mut Vec<u16>,
+        certificate: bool,
+    ) -> Option<Arc<Screen>> {
         let mut definition = self.definition(id)?;
         if let Some(variant) = definition.variant(amount) {
             return self.icon_for(variant, 1, chain, certificate);
@@ -220,8 +245,18 @@ impl ItemIcons {
                 pair.1 = 0;
             }
         }
-        let raw = self.cache.as_ref()?.model(definition.model?).ok().flatten()?;
-        let mesh = ModelMesh::from_model(&raw, &definition.recolors, &definition.retextures, &self.colors);
+        let raw = self
+            .cache
+            .as_ref()?
+            .model(definition.model?)
+            .ok()
+            .flatten()?;
+        let mesh = ModelMesh::from_model(
+            &raw,
+            &definition.recolors,
+            &definition.retextures,
+            &self.colors,
+        );
         if certificate {
             definition.zoom = definition.zoom.saturating_add(definition.zoom / 2);
         }
@@ -249,7 +284,16 @@ impl ItemIcons {
 
     /// Paint art into the existing hit target. A missing cache retains the
     /// readable item name, and an existing cache never substitutes another id.
-    pub(crate) fn draw(&mut self, screen: &mut Screen, font: &mut Font, id: u16, amount: u32, name: &str, rect: [i32; 4], quantity: bool) {
+    pub(crate) fn draw(
+        &mut self,
+        screen: &mut Screen,
+        font: &mut Font,
+        id: u16,
+        amount: u32,
+        name: &str,
+        rect: [i32; 4],
+        quantity: bool,
+    ) {
         let [x, y, w, h] = rect;
         if let Some(icon) = self.icon(id, amount, &mut Vec::new()) {
             blit(&icon, screen, rect);
@@ -257,10 +301,20 @@ impl ItemIcons {
             let label = font.fit_prefix(10, false, name, (w - 4).max(0));
             font.draw(screen, x + 2, y + 2, 10, WHITE, false, label);
         }
-        let stackable = self.definition(id).is_some_and(|d| d.stackable || d.certificate_template.is_some());
+        let stackable = self
+            .definition(id)
+            .is_some_and(|d| d.stackable || d.certificate_template.is_some());
         if quantity && (amount != 1 || stackable) {
             let (label, color) = quantity_label(amount);
-            font.draw(screen, x + 2, y + h - 12, 10, crate::render::BLACK, true, &label);
+            font.draw(
+                screen,
+                x + 2,
+                y + h - 12,
+                10,
+                crate::render::BLACK,
+                true,
+                &label,
+            );
             font.draw(screen, x + 1, y + h - 13, 10, color, true, &label);
         }
     }
@@ -280,7 +334,9 @@ fn blit(icon: &Screen, screen: &mut Screen, [x, y, w, h]: [i32; 4]) {
     if w <= 0 || h <= 0 {
         return;
     }
-    let scale = (w as f32 / WIDTH as f32).min(h as f32 / HEIGHT as f32).min(1.0);
+    let scale = (w as f32 / WIDTH as f32)
+        .min(h as f32 / HEIGHT as f32)
+        .min(1.0);
     let dw = (WIDTH as f32 * scale) as i32;
     let dh = (HEIGHT as f32 * scale) as i32;
     let ox = x + (w - dw) / 2;
@@ -303,27 +359,56 @@ fn project(mesh: &ModelMesh, definition: &ItemDef) -> Screen {
     let (sp, cp) = angle(definition.angles[0]);
     let (sy, cy) = angle(definition.angles[1]);
     let (sz, cz) = angle(definition.angles[2]);
-    let min_y = mesh.verts.iter().map(|v| v[1] * f32::from(definition.resize[1]) / 128.0).fold(0.0, f32::min);
+    let min_y = mesh
+        .verts
+        .iter()
+        .map(|v| v[1] * f32::from(definition.resize[1]) / 128.0)
+        .fold(0.0, f32::min);
     let height_offset = -min_y * 0.5;
     let zoom = f32::from(definition.zoom);
-    let verts: Vec<_> = mesh.verts.iter().map(|v| {
-        let [mut x, mut y, mut z] = std::array::from_fn(|i| v[i] * f32::from(definition.resize[i]) / 128.0);
-        (x, y) = (y * sz + x * cz, y * cz - x * sz);
-        (x, z) = (z * sy + x * cy, z * cy - x * sy);
-        x += f32::from(definition.offset[0]);
-        y += sp * zoom + height_offset + f32::from(definition.offset[1]);
-        z += cp * zoom + f32::from(definition.offset[1]);
-        let camera_y = y * cp - z * sp;
-        let depth = y * sp + z * cp;
-        [16.0 + x * 512.0 / depth, 16.0 + camera_y * 512.0 / depth, depth]
-    }).collect();
+    let verts: Vec<_> = mesh
+        .verts
+        .iter()
+        .map(|v| {
+            let [mut x, mut y, mut z] =
+                std::array::from_fn(|i| v[i] * f32::from(definition.resize[i]) / 128.0);
+            (x, y) = (y * sz + x * cz, y * cz - x * sz);
+            (x, z) = (z * sy + x * cy, z * cy - x * sy);
+            x += f32::from(definition.offset[0]);
+            y += sp * zoom + height_offset + f32::from(definition.offset[1]);
+            z += cp * zoom + f32::from(definition.offset[1]);
+            let camera_y = y * cp - z * sp;
+            let depth = y * sp + z * cp;
+            [
+                16.0 + x * 512.0 / depth,
+                16.0 + camera_y * 512.0 / depth,
+                depth,
+            ]
+        })
+        .collect();
     let mut depth = vec![f32::INFINITY; WIDTH * HEIGHT];
-    let edge = |a: [f32; 3], b: [f32; 3], x: f32, y: f32| (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0]);
+    let edge = |a: [f32; 3], b: [f32; 3], x: f32, y: f32| {
+        (b[0] - a[0]) * (y - a[1]) - (b[1] - a[1]) * (x - a[0])
+    };
     for (&tri, color) in mesh.tri.iter().zip(&mesh.colors) {
-        let Some((&a, &b, &c)) = verts.get(usize::from(tri[0])).zip(verts.get(usize::from(tri[1]))).zip(verts.get(usize::from(tri[2]))).map(|((a, b), c)| (a, b, c)) else { continue; };
-        if [a, b, c].iter().any(|v| v[2] < 50.0 || !v.iter().all(|n| n.is_finite())) { continue; }
+        let Some((&a, &b, &c)) = verts
+            .get(usize::from(tri[0]))
+            .zip(verts.get(usize::from(tri[1])))
+            .zip(verts.get(usize::from(tri[2])))
+            .map(|((a, b), c)| (a, b, c))
+        else {
+            continue;
+        };
+        if [a, b, c]
+            .iter()
+            .any(|v| v[2] < 50.0 || !v.iter().all(|n| n.is_finite()))
+        {
+            continue;
+        }
         let area = edge(a, b, c[0], c[1]);
-        if area.abs() < 0.01 { continue; }
+        if area.abs() < 0.01 {
+            continue;
+        }
         let color = color.map(|channel| (channel * 255.0) as u8);
         let shade = pack(color[0], color[1], color[2]);
         let x0 = a[0].min(b[0]).min(c[0]).floor().clamp(0.0, WIDTH as f32) as usize;
@@ -333,11 +418,20 @@ fn project(mesh: &ModelMesh, definition: &ItemDef) -> Screen {
         for y in y0..y1 {
             for x in x0..x1 {
                 let (sx, sy) = (x as f32 + 0.5, y as f32 + 0.5);
-                let weights = [edge(b, c, sx, sy) / area, edge(c, a, sx, sy) / area, edge(a, b, sx, sy) / area];
-                if weights.iter().any(|&w| w < 0.0) { continue; }
+                let weights = [
+                    edge(b, c, sx, sy) / area,
+                    edge(c, a, sx, sy) / area,
+                    edge(a, b, sx, sy) / area,
+                ];
+                if weights.iter().any(|&w| w < 0.0) {
+                    continue;
+                }
                 let z = 1.0 / (weights[0] / a[2] + weights[1] / b[2] + weights[2] / c[2]);
                 let i = y * WIDTH + x;
-                if z < depth[i] { depth[i] = z; screen.buf[i] = shade; }
+                if z < depth[i] {
+                    depth[i] = z;
+                    screen.buf[i] = shade;
+                }
             }
         }
     }
@@ -349,7 +443,12 @@ fn outline_and_shadow(screen: &mut Screen) {
     for y in 0..HEIGHT {
         for x in 0..WIDTH {
             let i = y * WIDTH + x;
-            if original[i] == 0 && ((x > 0 && original[i - 1] != 0) || (x + 1 < WIDTH && original[i + 1] != 0) || (y > 0 && original[i - WIDTH] != 0) || (y + 1 < HEIGHT && original[i + WIDTH] != 0)) {
+            if original[i] == 0
+                && ((x > 0 && original[i - 1] != 0)
+                    || (x + 1 < WIDTH && original[i + 1] != 0)
+                    || (y > 0 && original[i - WIDTH] != 0)
+                    || (y + 1 < HEIGHT && original[i + WIDTH] != 0))
+            {
                 screen.buf[i] = pack(0, 0, 1);
             }
         }
@@ -357,7 +456,9 @@ fn outline_and_shadow(screen: &mut Screen) {
     for y in (1..HEIGHT).rev() {
         for x in (1..WIDTH).rev() {
             let i = y * WIDTH + x;
-            if screen.buf[i] == 0 && screen.buf[i - WIDTH - 1] != 0 { screen.buf[i] = pack(48, 32, 32); }
+            if screen.buf[i] == 0 && screen.buf[i - WIDTH - 1] != 0 {
+                screen.buf[i] = pack(48, 32, 32);
+            }
         }
     }
 }
@@ -369,12 +470,10 @@ mod tests {
     #[test]
     fn item_opcodes_preserve_projection_and_skip_unrelated_fields() {
         let data = [
-            1, 0, 42, 2, b'A', 0, 4, 3, 232, 5, 1, 0, 6, 2, 0,
-            7, 255, 246, 8, 0, 12, 11, 23, 0, 19, 24, 0, 20,
-            40, 1, 0, 10, 0, 11, 41, 1, 0, 12, 0, 13,
-            95, 3, 0, 100, 0, 50, 0, 5, 101, 0, 51, 0, 10,
-            110, 0, 64, 113, 255, 114, 2, 125, 1, 2, 3,
-            249, 2, 0, 0, 0, 1, 0, 0, 0, 42, 1, 0, 0, 2, b'B', 0, 0,
+            1, 0, 42, 2, b'A', 0, 4, 3, 232, 5, 1, 0, 6, 2, 0, 7, 255, 246, 8, 0, 12, 11, 23, 0,
+            19, 24, 0, 20, 40, 1, 0, 10, 0, 11, 41, 1, 0, 12, 0, 13, 95, 3, 0, 100, 0, 50, 0, 5,
+            101, 0, 51, 0, 10, 110, 0, 64, 113, 255, 114, 2, 125, 1, 2, 3, 249, 2, 0, 0, 0, 1, 0,
+            0, 0, 42, 1, 0, 0, 2, b'B', 0, 0,
         ];
         let d = ItemDef::decode(&data).unwrap();
         assert_eq!(d.model, Some(42));
@@ -408,7 +507,10 @@ mod tests {
         assert!(near.buf.contains(&0));
         d.zoom = 4000;
         let far = project(&mesh, &d);
-        assert!(far.buf.iter().filter(|&&p| p != 0).count() < near.buf.iter().filter(|&&p| p != 0).count());
+        assert!(
+            far.buf.iter().filter(|&&p| p != 0).count()
+                < near.buf.iter().filter(|&&p| p != 0).count()
+        );
         d.offset[0] = 30;
         assert_ne!(far.buf, project(&mesh, &d).buf);
         d.angles[2] = 512;
@@ -434,11 +536,22 @@ mod tests {
     fn missing_cache_keeps_readable_fallback_and_quantities() {
         let mut icons = ItemIcons::new(None);
         let mut screen = Screen::new(100, 50);
-        icons.draw(&mut screen, &mut Font::embedded(), 995, 42, "Coins", [0, 0, 90, 40], true);
+        icons.draw(
+            &mut screen,
+            &mut Font::embedded(),
+            995,
+            42,
+            "Coins",
+            [0, 0, 90, 40],
+            true,
+        );
         assert!(screen.buf.iter().any(|&p| p != 0));
         assert_eq!(quantity_label(99_999), ("99999".into(), GOLD));
         assert_eq!(quantity_label(100_000), ("100K".into(), WHITE));
-        assert_eq!(quantity_label(10_000_000), ("10M".into(), crate::render::GREEN));
+        assert_eq!(
+            quantity_label(10_000_000),
+            ("10M".into(), crate::render::GREEN)
+        );
     }
 
     #[test]
@@ -447,7 +560,9 @@ mod tests {
         let dir = std::env::var_os("RS2009_CACHE").expect("RS2009_CACHE");
         let mut icons = ItemIcons::new(Some(Path::new(&dir)));
         for id in [995, 1277, 1511, 1512, 385] {
-            let icon = icons.icon(id, 1, &mut Vec::new()).expect("original inventory model");
+            let icon = icons
+                .icon(id, 1, &mut Vec::new())
+                .expect("original inventory model");
             assert!(icon.buf.iter().any(|&p| p != 0), "item {id}");
             assert!(icon.buf.iter().any(|&p| p == 0), "transparent item {id}");
         }
