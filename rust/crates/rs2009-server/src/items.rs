@@ -32,6 +32,8 @@ pub mod slot {
     pub const FEET: u8 = 8;
     pub const RING: u8 = 9;
     pub const AMMO: u8 = 10;
+    /// Upstream quiver slot in item_configs (arrows/bolts).
+    pub const ARROWS: u8 = 13;
 }
 
 /// One item definition.
@@ -43,6 +45,12 @@ pub struct ItemDef {
     pub equipable: bool,
     pub equipment_slot: u8,
     pub melee_strength: i32,
+    /// Ranged attack bonus (bonus index 4, #73).
+    pub ranged_attack: i32,
+    /// Ranged strength bonus (bonus index 14, #73).
+    pub ranged_strength: i32,
+    /// Weapon attack speed in ticks (`attack_speed`, default 4, #73).
+    pub attack_speed: u8,
     /// Base shop value in coins (0 when the config has no price).
     pub shop_price: u32,
     pub two_handed: bool,
@@ -60,6 +68,9 @@ impl ItemDef {
             equipable: false,
             equipment_slot: SLOT_NONE,
             melee_strength: 0,
+            ranged_attack: 0,
+            ranged_strength: 0,
+            attack_speed: 4,
             shop_price: 0,
             two_handed: false,
             requirements: Vec::new(),
@@ -108,7 +119,89 @@ impl ItemDefs {
             ItemDef::weapon(1205, "Bronze dagger", 4, false),
             ItemDef::weapon(1351, "Bronze axe", 5, false),
             ItemDef::weapon(1265, "Bronze pickaxe", 5, false),
-            ItemDef::weapon(841, "Shortbow", 0, true),
+            ItemDef {
+                ranged_attack: 8,
+                ..ItemDef::weapon(841, "Shortbow", 0, true)
+            },
+            ItemDef {
+                ranged_attack: 8,
+                attack_speed: 6,
+                ..ItemDef::weapon(839, "Longbow", 0, true)
+            },
+            ItemDef {
+                ranged_attack: 69,
+                attack_speed: 4,
+                requirements: vec![(4, 50)],
+                ..ItemDef::weapon(861, "Magic shortbow", 0, true)
+            },
+            ItemDef {
+                ranged_attack: 90,
+                attack_speed: 6,
+                requirements: vec![(4, 61)],
+                ..ItemDef::weapon(9185, "Rune crossbow", 0, true)
+            },
+            ItemDef {
+                id: 4153,
+                name: "Granite maul".into(),
+                equipable: true,
+                equipment_slot: slot::WEAPON,
+                melee_strength: 79,
+                attack_speed: 7,
+                two_handed: true,
+                requirements: vec![(0, 50), (2, 50)],
+                ..ItemDef::plain(4153, "Granite maul")
+            },
+            ItemDef {
+                id: 1215,
+                name: "Dragon dagger".into(),
+                equipable: true,
+                equipment_slot: slot::WEAPON,
+                melee_strength: 40,
+                attack_speed: 4,
+                requirements: vec![(0, 60)],
+                ..ItemDef::plain(1215, "Dragon dagger")
+            },
+            ItemDef {
+                id: 5698,
+                name: "Dragon dagger(p++)".into(),
+                equipable: true,
+                equipment_slot: slot::WEAPON,
+                melee_strength: 40,
+                attack_speed: 4,
+                requirements: vec![(0, 60)],
+                ..ItemDef::plain(5698, "Dragon dagger(p++)")
+            },
+            ItemDef {
+                id: 10499,
+                name: "Ava's accumulator".into(),
+                equipable: true,
+                equipment_slot: slot::CAPE,
+                ..ItemDef::plain(10499, "Ava's accumulator")
+            },
+            ItemDef {
+                id: 9144,
+                name: "Rune bolts".into(),
+                equipable: true,
+                equipment_slot: slot::ARROWS,
+                ranged_strength: 115,
+                ..ItemDef::plain(9144, "Rune bolts")
+            },
+            ItemDef {
+                id: 892,
+                name: "Rune arrow".into(),
+                equipable: true,
+                equipment_slot: slot::ARROWS,
+                ranged_strength: 49,
+                ..ItemDef::plain(892, "Rune arrow")
+            },
+            ItemDef {
+                id: 882,
+                name: "Bronze arrow".into(),
+                equipable: true,
+                equipment_slot: slot::ARROWS,
+                ranged_strength: 7,
+                ..ItemDef::plain(882, "Bronze arrow")
+            },
             ItemDef::shield(1171, "Wooden shield", 0),
             // quest gear (#58): the anti-dragon shield (Dragon Slayer) and
             // Silverlight (Demon Slayer) are equippable even without the
@@ -118,7 +211,6 @@ impl ItemDefs {
             // the rune scimitar (melee strength 44 from the upstream
             // bonuses table) — the strongest F2P weapon
             ItemDef::weapon(1333, "Rune scimitar", 44, false),
-            ItemDef::plain(882, "Bronze arrows"),
             ItemDef::plain(590, "Tinderbox"),
             ItemDef::plain(303, "Small fishing net"),
             ItemDef::plain(526, "Bones"),
@@ -182,6 +274,22 @@ impl ItemDefs {
             .map(|s| self.defs.get(&s.id).map(|d| d.melee_strength).unwrap_or(0))
             .sum()
     }
+
+    /// Ranged strength bonus summed over the worn equipment (#73).
+    pub fn ranged_strength_bonus(&self, equipment: &[ItemStack]) -> i32 {
+        equipment
+            .iter()
+            .map(|s| self.defs.get(&s.id).map(|d| d.ranged_strength).unwrap_or(0))
+            .sum()
+    }
+
+    /// Ranged attack bonus summed over the worn equipment (#73).
+    pub fn ranged_attack_bonus(&self, equipment: &[ItemStack]) -> i32 {
+        equipment
+            .iter()
+            .map(|s| self.defs.get(&s.id).map(|d| d.ranged_attack).unwrap_or(0))
+            .sum()
+    }
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -202,10 +310,19 @@ fn parse_entry(entry: &Value) -> Option<ItemDef> {
         None => SLOT_NONE,
     };
     let equipable = equipment_slot != SLOT_NONE;
-    // bonus index 11 = melee strength (validated against known items)
+    // bonus index 11 = melee strength, 4 = ranged attack, 14 = ranged strength
     let melee_strength = str_field(entry, "bonuses")
         .and_then(|b| parse_bonus(b, 11))
         .unwrap_or(0);
+    let ranged_attack = str_field(entry, "bonuses")
+        .and_then(|b| parse_bonus(b, 4))
+        .unwrap_or(0);
+    let ranged_strength = str_field(entry, "bonuses")
+        .and_then(|b| parse_bonus(b, 14))
+        .unwrap_or(0);
+    let attack_speed = str_field(entry, "attack_speed")
+        .and_then(|v| v.parse::<u8>().ok())
+        .unwrap_or(4);
     let two_handed = str_field(entry, "two_handed")
         .map(|v| v == "true")
         .unwrap_or(false);
@@ -222,6 +339,9 @@ fn parse_entry(entry: &Value) -> Option<ItemDef> {
         equipable,
         equipment_slot,
         melee_strength,
+        ranged_attack,
+        ranged_strength,
+        attack_speed,
         shop_price,
         two_handed,
         requirements,
@@ -272,7 +392,7 @@ mod tests {
         assert_eq!(defs.get(1540).unwrap().equipment_slot, slot::SHIELD);
         assert!(defs.get(2402).unwrap().equipable, "Silverlight equips");
         assert_eq!(defs.name(60_000), "Item", "unknown ids stay generic");
-        assert_eq!(defs.len(), 21);
+        assert_eq!(defs.len(), 30);
     }
 
     #[test]

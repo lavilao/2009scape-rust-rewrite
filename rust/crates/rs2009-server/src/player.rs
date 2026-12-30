@@ -61,6 +61,8 @@ pub struct Player {
     pub npc_hit_cooldown: u8,
     /// Last energy value pushed to the client (255 = never sent).
     pub last_sent_energy: u8,
+    /// Last special energy pushed to the client (255 = never sent, #73).
+    pub last_sent_special: u8,
     /// Open dialogue: (npc index, quest id, node id).
     pub dialogue: Option<(u16, u8, u8)>,
     /// Open shop (index into `crate::shops::SHOPS`).
@@ -119,6 +121,12 @@ pub struct Player {
     pub freeze_ticks: u16,
     /// Remaining teleblock ticks (#75).
     pub teleblock_ticks: u16,
+    /// Special attack energy 0..100 (#73).
+    pub special_energy: u8,
+    /// Special attack bar toggled (#73).
+    pub special_toggled: bool,
+    /// Ticks counted toward the next +10 special energy restore (#73).
+    pub special_restore_ticks: u64,
 }
 
 impl Player {
@@ -194,6 +202,10 @@ impl Player {
             poison_immunity_ticks: save.poison_immunity_ticks,
             freeze_ticks: save.freeze_ticks,
             teleblock_ticks: save.teleblock_ticks,
+            special_energy: save.special_energy.min(100),
+            special_toggled: save.special_toggled,
+            special_restore_ticks: 0,
+            last_sent_special: 255,
         };
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
@@ -232,6 +244,8 @@ impl Player {
             poison_immunity_ticks: self.poison_immunity_ticks,
             freeze_ticks: self.freeze_ticks,
             teleblock_ticks: self.teleblock_ticks,
+            special_energy: self.special_energy,
+            special_toggled: self.special_toggled,
         }
     }
 
@@ -342,12 +356,18 @@ mod tests {
             plane: 2,
         };
         s.run_energy = 55;
+        s.special_energy = 30;
+        s.special_toggled = true;
         let p = Player::from_save(1, "tester", Rights::Player, IronManMode::None, &s, 0);
         assert_eq!(p.position.plane, 2);
         assert_eq!(p.run_energy, 55);
+        assert_eq!(p.special_energy, 30);
+        assert!(p.special_toggled);
         let back = p.to_save();
         assert_eq!(back.position, s.position);
         assert_eq!(back.run_energy, 55);
+        assert_eq!(back.special_energy, 30);
+        assert!(back.special_toggled);
         assert_eq!(back.levels[3], 10);
     }
 

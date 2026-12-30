@@ -23,6 +23,13 @@ pub fn max_hit(base_strength: u8, strength_bonus: i32) -> u32 {
     (0.5 + quotient as f64).floor() as u32
 }
 
+/// Max hit with an upstream special modifier, e.g. dragon dagger 1.15:
+/// `floor((0.5 + eff * (bonus + 64) / 640.0) * modifier)`.
+pub fn max_hit_modifier(base_strength: u8, strength_bonus: i32, modifier: f64) -> u32 {
+    let eff = (base_strength as f64) + 9.0;
+    ((0.5 + eff * ((strength_bonus as f64) + 64.0) / 640.0) * modifier).floor() as u32
+}
+
 /// Verifies an attack roll vs a defence roll with a simple d20-ish roll —
 /// deterministic for tests: hit lands iff `attack_roll > defence_roll`.
 pub fn attack_lands(attack_roll: u32, defence_roll: u32) -> bool {

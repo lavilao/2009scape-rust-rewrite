@@ -13,6 +13,8 @@ pub const OPCODE_LOGOUT: u8 = 104;
 pub const OPCODE_SKILLS: u8 = 217;
 /// Server → client: run energy percentage.
 pub const OPCODE_RUN_ENERGY: u8 = 99;
+/// Server → client: special attack energy percentage (#73).
+pub const OPCODE_SPECIAL_ENERGY: u8 = 112;
 /// Server → client: system update countdown.
 pub const OPCODE_SYSTEM_UPDATE: u8 = 8;
 
@@ -446,6 +448,11 @@ pub fn encode_run_energy(energy: u8) -> Vec<u8> {
     w.write_u8(OPCODE_RUN_ENERGY);
     w.write_u8(energy);
     w.into_bytes()
+}
+
+/// Builds the special-energy frame: `[opcode][energy u8]` (0..100, #73).
+pub fn encode_special_energy(energy: u8) -> Vec<u8> {
+    vec![OPCODE_SPECIAL_ENERGY, energy]
 }
 
 /// Builds the darkness-input frame: `[opcode][overlay u8]` (#110).
@@ -1314,6 +1321,7 @@ mod tests {
         assert_eq!(encode_logout(), vec![OPCODE_LOGOUT]);
         let energy = encode_run_energy(100);
         assert_eq!(energy, vec![OPCODE_RUN_ENERGY, 100]);
+        assert_eq!(encode_special_energy(45), vec![OPCODE_SPECIAL_ENERGY, 45]);
         let sysupd = encode_system_update(600);
         assert_eq!(sysupd, vec![OPCODE_SYSTEM_UPDATE, 0x02, 0x58]);
     }

@@ -326,6 +326,7 @@ impl View {
             )?;
         }
         send(&mut panels, 234, &[p.run_energy])?;
+        send(&mut panels, 111, &[p.special_energy])?;
         send(
             &mut panels,
             105,

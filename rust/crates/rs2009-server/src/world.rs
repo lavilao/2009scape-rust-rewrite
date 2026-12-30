@@ -859,6 +859,15 @@ impl WorldState {
                         despawn_at: u64::MAX,
                     });
                 }
+                // ranged slice (#73): crossbow/bolts/spec gear at Lowe's
+                for &(item_id, amount, x, y) in crate::ranged::RANGED_GROUND_ITEMS {
+                    items.push(GroundItem {
+                        item_id,
+                        amount,
+                        position: Position { x, y, plane: 0 },
+                        despawn_at: u64::MAX,
+                    });
+                }
                 items
             },
             objects: {
@@ -2281,6 +2290,7 @@ impl WorldState {
         let mut arrivals = Vec::new();
         let mut moved: Vec<(String, Position)> = Vec::new();
         let mut energy_frames: Vec<(String, u8)> = Vec::new();
+        let mut special_frames: Vec<(String, u8)> = Vec::new();
         let mut condition_msgs: Vec<(String, String)> = Vec::new();
         let mut condition_deaths: Vec<String> = Vec::new();
         for (name, player) in self.players.iter_mut() {
@@ -2289,6 +2299,20 @@ impl WorldState {
             player.energy_tick(tick);
             if player.run_energy != before {
                 energy_frames.push((name.clone(), player.run_energy));
+            }
+            // upstream SkillRestore: +10 special energy every 50 ticks (#73)
+            if player.special_energy < crate::ranged::SPECIAL_ENERGY_MAX {
+                player.special_restore_ticks += 1;
+                if player.special_restore_ticks >= crate::ranged::SPECIAL_ENERGY_RESTORE_TICKS {
+                    player.special_restore_ticks = 0;
+                    player.special_energy = (player.special_energy
+                        + crate::ranged::SPECIAL_ENERGY_RESTORE_AMOUNT)
+                        .min(crate::ranged::SPECIAL_ENERGY_MAX);
+                }
+            }
+            if player.special_energy != player.last_sent_special {
+                player.last_sent_special = player.special_energy;
+                special_frames.push((name.clone(), player.special_energy));
             }
             if tick % 30 == 0 && player.current_hp < player.max_hp() {
                 player.current_hp += 1;
@@ -2435,6 +2459,9 @@ impl WorldState {
         for (name, energy) in energy_frames {
             self.send_to(&name, &packets::encode_run_energy(energy));
         }
+        for (name, energy) in special_frames {
+            self.send_to(&name, &packets::encode_special_energy(energy));
+        }
         for (name, text) in condition_msgs {
             self.message(&name, &text);
         }
@@ -2558,6 +2585,7 @@ impl WorldState {
         // (player, destination) teleports fired after the tick's borrows end
         let mut quest_updates: Vec<(String, u8, u8)> = Vec::new();
         let mut quest_teleports: Vec<(String, Position)> = Vec::new();
+        let mut ammo_drops: Vec<(u16, u32, Position)> = Vec::new();
 
         let usernames: Vec<String> = self.players.keys().cloned().collect();
         let mut first_attacker: HashMap<u16, String> = HashMap::new();
@@ -2634,100 +2662,187 @@ impl WorldState {
                 }
                 continue;
             }
+            // weapon special attack toggle (#73): consumes the bar on this swing
+            let equipped_weapon = crate::ranged::equipped_weapon(player, &self.item_defs);
+            let mut special_kind = None;
+            if player.special_toggled {
+                if let Some(sp) = equipped_weapon.and_then(|(id, _)| crate::ranged::special_for(id))
+                {
+                    let valid = match sp.kind {
+                        crate::ranged::SpecialKind::Puncture => style == CombatStyle::Melee,
+                        crate::ranged::SpecialKind::Snapshot => style == CombatStyle::Ranged,
+                        crate::ranged::SpecialKind::QuickSmash => style == CombatStyle::Melee,
+                    };
+                    if valid {
+                        let mut toggled = true;
+                        let mut energy = player.special_energy;
+                        let drained =
+                            crate::ranged::drain_special(&mut toggled, &mut energy, sp.energy);
+                        player.special_toggled = toggled;
+                        player.special_energy = energy;
+                        if !drained {
+                            chat.push((
+                                name.clone(),
+                                "You do not have enough special attack energy left.".to_string(),
+                            ));
+                            continue;
+                        }
+                        special_kind = Some(sp.kind);
+                    }
+                }
+            }
             if player.combat_cooldown > 0 {
                 continue;
             }
-            player.combat_cooldown = 4;
-            let (max, skill, mut consumed) = match style {
+            let attack_speed = if style == CombatStyle::Ranged {
+                equipped_weapon
+                    .map(|(id, _)| crate::ranged::attack_speed(&self.item_defs, id))
+                    .unwrap_or(4)
+            } else {
+                4
+            };
+            player.combat_cooldown = attack_speed;
+            let str_level = player.skills.levels()[rs2009_protocol::packets::skill_id::STRENGTH];
+            // strength prayer: +15% effective strength (#49)
+            let boosted = if player.active_prayers & 0b010 != 0 {
+                (str_level as f64 * 1.15).round() as u8
+            } else {
+                str_level
+            };
+            let mut consumed_ammo: Option<(usize, u16, u32)> = None;
+            let mut ammo_drop: Option<(u16, u32, Position)> = None;
+            let mut hits: u32 = 1;
+            let (max, skill, animation) = match style {
                 CombatStyle::Melee => {
-                    let str_level =
-                        player.skills.levels()[rs2009_protocol::packets::skill_id::STRENGTH];
-                    // strength prayer: +15% effective strength (#49)
-                    let boosted = if player.active_prayers & 0b010 != 0 {
-                        (str_level as f64 * 1.15).round() as u8
-                    } else {
-                        str_level
-                    };
-                    (
-                        crate::combat::max_hit(
-                            boosted,
-                            self.item_defs.strength_bonus(&player.equipment),
+                    let bonus = self.item_defs.strength_bonus(&player.equipment);
+                    match special_kind {
+                        Some(crate::ranged::SpecialKind::Puncture) => {
+                            hits = 2;
+                            (
+                                crate::combat::max_hit_modifier(boosted, bonus, 1.15),
+                                rs2009_protocol::packets::skill_id::ATTACK,
+                                1062u16,
+                            )
+                        }
+                        Some(crate::ranged::SpecialKind::QuickSmash) => (
+                            crate::combat::max_hit(boosted, bonus),
+                            rs2009_protocol::packets::skill_id::ATTACK,
+                            1667u16,
                         ),
-                        rs2009_protocol::packets::skill_id::ATTACK,
-                        None,
-                    )
+                        _ => (
+                            crate::combat::max_hit(boosted, bonus),
+                            rs2009_protocol::packets::skill_id::ATTACK,
+                            422u16,
+                        ),
+                    }
                 }
                 CombatStyle::Ranged => {
+                    let Some((weapon_id, w_idx)) = equipped_weapon else {
+                        chat.push((
+                            name.clone(),
+                            "You do not have enough ammo left.".to_string(),
+                        ));
+                        player.combat_target = None;
+                        continue;
+                    };
+                    let Some(weapon_def) = crate::ranged::weapon(weapon_id) else {
+                        chat.push((
+                            name.clone(),
+                            "You do not have enough ammo left.".to_string(),
+                        ));
+                        player.combat_target = None;
+                        continue;
+                    };
+                    let Some(ammo_idx) = crate::ranged::ammo_index(player, weapon_id, w_idx) else {
+                        chat.push((
+                            name.clone(),
+                            "You do not have enough ammo left.".to_string(),
+                        ));
+                        player.combat_target = None;
+                        continue;
+                    };
+                    let ammo_id = player.equipment[ammo_idx].id;
+                    let double_shot = weapon_def.weapon_type
+                        == crate::ranged::WeaponType::DoubleShot
+                        && player.equipment[ammo_idx].amount >= 2
+                        && special_kind.is_none();
+                    if double_shot {
+                        hits = 2;
+                    }
                     let level = player.skills.levels()[rs2009_protocol::packets::skill_id::RANGED];
-                    (
-                        crate::combat::max_hit(level, 1), // bronze arrows
-                        rs2009_protocol::packets::skill_id::RANGED,
-                        Some((ITEM_BRONZE_ARROW, 1)),
-                    )
+                    let max = crate::ranged::max_hit(
+                        level,
+                        self.item_defs.ranged_strength_bonus(&player.equipment),
+                        1.0,
+                    );
+                    let mut animation = crate::ranged::animation(weapon_id);
+                    let mut count = if double_shot { 2 } else { 1 };
+                    if let Some(crate::ranged::SpecialKind::Snapshot) = special_kind {
+                        hits = 2;
+                        animation = 1074;
+                        count = 1;
+                    }
+                    // Ava's device saves 80% of shots; otherwise the ammo is
+                    // consumed and may drop on the tile (upstream getDropRate).
+                    let roll = rand::thread_rng().gen_range(0..100u8);
+                    let saved = crate::ranged::avas_saves(&player.equipment, roll);
+                    if !saved && weapon_def.weapon_type != crate::ranged::WeaponType::Degrading {
+                        consumed_ammo = Some((ammo_idx, ammo_id, count));
+                        if weapon_def.drop_ammo {
+                            let has_avas = roll < 100
+                                && player
+                                    .equipment
+                                    .iter()
+                                    .any(|s| matches!(s.id, 10498 | 10499));
+                            let drop_rate = if has_avas { 0.33 } else { 1.0 };
+                            let rate = (5.0 * (1.0 + level as f64 * 0.01) * drop_rate) as u32;
+                            if rate > 0 && rand::thread_rng().gen_range(0..rate) != 0 {
+                                ammo_drop = Some((ammo_id, count, npc_pos));
+                            }
+                        }
+                    }
+                    (max, rs2009_protocol::packets::skill_id::RANGED, animation)
                 }
                 CombatStyle::Magic(sp) => {
+                    let can_cast = spell_runes(sp)
+                        .iter()
+                        .all(|(rune, count)| player.count_item(*rune) >= *count);
+                    if !can_cast {
+                        chat.push((
+                            name.clone(),
+                            "You have no runes left for that spell.".to_string(),
+                        ));
+                        player.combat_target = None;
+                        continue;
+                    }
+                    for (rune, count) in spell_runes(sp) {
+                        remove_items(player, *rune, *count);
+                    }
                     let level = player.skills.levels()[rs2009_protocol::packets::skill_id::MAGIC];
-                    let max = (sp as u32 + 1) * 2 + (level as u32 / 20); // 2/4/6/8 + a bit
-                    (
-                        max,
-                        rs2009_protocol::packets::skill_id::MAGIC,
-                        None, // runes consumed below
-                    )
+                    let max = (sp as u32 + 1) * 2 + (level as u32 / 20);
+                    (max, rs2009_protocol::packets::skill_id::MAGIC, 711u16)
                 }
             };
-            // magic consumes its runes
-            if let CombatStyle::Magic(sp) = style {
-                let can_cast = spell_runes(sp)
-                    .iter()
-                    .all(|(rune, count)| player.count_item(*rune) >= *count);
-                if !can_cast {
-                    chat.push((
-                        name.clone(),
-                        "You have no runes left for that spell.".to_string(),
-                    ));
-                    if let Some(player) = self.players.get_mut(&name) {
-                        player.combat_target = None;
+            if let Some((idx, id, count)) = consumed_ammo {
+                if let Some(stack) = player.equipment.get_mut(idx) {
+                    if stack.id == id {
+                        stack.amount = stack.amount.saturating_sub(count);
+                        if stack.amount == 0 {
+                            player.equipment.remove(idx);
+                        }
                     }
-                    continue;
-                }
-                for (rune, count) in spell_runes(sp) {
-                    remove_items(player, *rune, *count);
-                }
-                consumed = None;
-            }
-            if let Some((arrow, count)) = consumed {
-                if let Some(slot) = player
-                    .equipment
-                    .iter()
-                    .position(|s| s.id == arrow && s.amount >= count)
-                {
-                    player.equipment[slot].amount -= count;
-                    if player.equipment[slot].amount == 0 {
-                        player.equipment.remove(slot);
-                    }
-                } else if player.count_item(arrow) >= count {
-                    remove_items(player, arrow, count);
-                } else {
-                    chat.push((name.clone(), "You have run out of arrows.".to_string()));
-                    if let Some(player) = self.players.get_mut(&name) {
-                        player.combat_target = None;
-                    }
-                    continue;
                 }
             }
-            animations.push((
-                name.clone(),
-                match style {
-                    CombatStyle::Melee => 422,
-                    CombatStyle::Ranged => 426,
-                    CombatStyle::Magic(_) => 711,
-                },
-            ));
-            let dmg = if max == 0 {
-                0
-            } else {
-                rand::thread_rng().gen_range(0..=max)
-            };
+            if let Some((item, amount, pos)) = ammo_drop {
+                ammo_drops.push((item, amount, pos));
+            }
+            animations.push((name.clone(), animation));
+            let mut dmg: u32 = 0;
+            for _ in 0..hits {
+                if max > 0 {
+                    dmg += rand::thread_rng().gen_range(0..=max);
+                }
+            }
             let def = npc_def(npc_id);
             // land the hit on the NPC
             let (npc_died, hp_after) = {
@@ -2858,6 +2973,9 @@ impl WorldState {
                     player.combat_target = None;
                 }
             }
+        }
+        for (item, amount, pos) in ammo_drops {
+            self.spawn_ground_item(item, amount, pos);
         }
 
         // npc -> player retaliation
@@ -6507,6 +6625,123 @@ impl WorldState {
         }
     }
 
+    /// Toggles the special attack bar (#73). With a granite maul equipped, an
+    /// in-range target is hit immediately (upstream QuickSmash instant spec).
+    fn toggle_special(&mut self, username: &str) {
+        let Some(player) = self.players.get(username) else {
+            return;
+        };
+        let was_on = player.special_toggled;
+        let energy_before = player.special_energy;
+        let weapon = crate::ranged::equipped_weapon(player, &self.item_defs).map(|(id, _)| id);
+        let target = player.combat_target;
+        let maul = weapon
+            .and_then(crate::ranged::special_for)
+            .is_some_and(|s| s.kind == crate::ranged::SpecialKind::QuickSmash);
+        if was_on {
+            if let Some(player) = self.players.get_mut(username) {
+                player.special_toggled = false;
+            }
+            self.message(
+                username,
+                &format!("Special attack is now OFF. Energy: {energy_before}%."),
+            );
+            return;
+        }
+        if !maul {
+            if let Some(player) = self.players.get_mut(username) {
+                player.special_toggled = true;
+            }
+            self.message(
+                username,
+                &format!("Special attack is now ON. Energy: {energy_before}%."),
+            );
+            return;
+        }
+        // granite maul: only fires immediately against a target in melee range
+        let valid_target = target.and_then(|idx| {
+            self.npcs
+                .iter()
+                .find(|n| n.index == idx && n.alive())
+                .filter(|n| {
+                    self.players
+                        .get(username)
+                        .is_some_and(|p| chebyshev(&p.position, &n.position) <= 1)
+                })
+        });
+        let Some(npc) = valid_target else {
+            if let Some(player) = self.players.get_mut(username) {
+                player.special_toggled = true;
+            }
+            self.message(
+                username,
+                "Warning: Since the maul's special is an instant attack, it will be wasted when used ",
+            );
+            self.message(username, "on a first strike.");
+            return;
+        };
+        if energy_before < 50 {
+            if let Some(player) = self.players.get_mut(username) {
+                player.special_toggled = false;
+            }
+            self.message(
+                username,
+                "You do not have enough special attack energy left.",
+            );
+            return;
+        }
+        let target_idx = npc.index;
+        let npc_id = npc.npc_id;
+        let npc_pos = npc.position;
+        let (max, dmg, npc_name) = {
+            let Some(player) = self.players.get_mut(username) else {
+                return;
+            };
+            player.special_toggled = false;
+            player.special_energy -= 50;
+            player.last_sent_special = 255;
+            let str_level = player.skills.levels()[rs2009_protocol::packets::skill_id::STRENGTH];
+            let boosted = if player.active_prayers & 0b010 != 0 {
+                (str_level as f64 * 1.15).round() as u8
+            } else {
+                str_level
+            };
+            let max =
+                crate::combat::max_hit(boosted, self.item_defs.strength_bonus(&player.equipment));
+            let dmg = if max == 0 {
+                0
+            } else {
+                rand::thread_rng().gen_range(0..=max)
+            };
+            (max, dmg, npc_def(npc_id).name)
+        };
+        let mut died = false;
+        if let Some(npc) = self.npcs.iter_mut().find(|n| n.index == target_idx) {
+            npc.hp -= dmg as i16;
+            if npc.hp <= 0 {
+                npc.hp = 0;
+                npc.respawn_at = Some(self.tick_count + 16);
+                npc.target = None;
+                died = true;
+            }
+            let _ = max;
+        }
+        if died {
+            self.broadcast(&packets::encode_npc_remove(target_idx));
+            for (item, amount) in roll_npc_drops(npc_id) {
+                self.spawn_ground_item(item, amount, npc_pos);
+            }
+        }
+        if dmg > 0 {
+            self.message(
+                username,
+                &format!("You hit the {npc_name} for {dmg} damage."),
+            );
+        } else {
+            self.message(username, &format!("You miss the {npc_name}."));
+        }
+    }
+
     /// Handles a chat line (public chat or a `::` command).
     pub fn chat(&mut self, username: &str, text: &str) {
         let text = text.trim();
@@ -6616,6 +6851,9 @@ impl WorldState {
                             ),
                         );
                     }
+                }
+                ("special", _) => {
+                    self.toggle_special(username);
                 }
                 ("spell", Some(arg)) => {
                     let spell = match arg {
@@ -7154,26 +7392,18 @@ pub const ITEM_BRONZE_ARROW: u16 = 882;
 /// A bow in the weapon slot switches to ranged; a selected spell (via
 /// `::spell`, 0..=3; 255 = none) with its runes in the pack switches to
 /// magic; otherwise melee.
-pub fn combat_style(player: &Player, _defs: &ItemDefs) -> CombatStyle {
-    let bow = player.equipment.iter().any(|s| {
-        matches!(
-            s.id,
-            841 | 839 | 843 | 845 | 847 | 849 | 851 | 853 | 855 | 857 | 859 | 861
-        )
-    });
-    if bow
-        && (player.count_item(ITEM_BRONZE_ARROW) > 0
-            || player.equipment.iter().any(|s| s.id == ITEM_BRONZE_ARROW))
-        && player.spell > 3
-    {
-        return CombatStyle::Ranged;
-    }
+pub fn combat_style(player: &Player, defs: &ItemDefs) -> CombatStyle {
     if player.spell <= 3 {
         let runes_ok = spell_runes(player.spell)
             .iter()
             .all(|(rune, count)| player.count_item(*rune) >= *count);
         if runes_ok {
             return CombatStyle::Magic(player.spell);
+        }
+    }
+    if let Some((id, _)) = crate::ranged::equipped_weapon(player, defs) {
+        if crate::ranged::weapon(id).is_some() {
+            return CombatStyle::Ranged;
         }
     }
     CombatStyle::Melee
@@ -7987,6 +8217,9 @@ mod tests {
             equipable: true,
             equipment_slot: crate::items::slot::WEAPON,
             melee_strength: 29,
+            ranged_attack: 0,
+            ranged_strength: 0,
+            attack_speed: 4,
             shop_price: 0,
             two_handed: false,
             requirements: vec![(rs2009_protocol::packets::skill_id::MINING as u8, 41)],
@@ -10559,6 +10792,9 @@ mod tests {
                 equipable: false,
                 equipment_slot: crate::items::SLOT_NONE,
                 melee_strength: 0,
+                ranged_attack: 0,
+                ranged_strength: 0,
+                attack_speed: 4,
                 shop_price: price,
                 two_handed: false,
                 requirements: Vec::new(),
@@ -10785,5 +11021,164 @@ mod tests {
         assert!(world_npc_spawns().iter().any(|s| {
             s.npc_id == crate::conditions::POISON_SPIDER_ID && s.position == p3(3088, 9945, 0)
         }));
+    }
+
+    // ---- ranged parity (#73) tests ----------------------------------------
+
+    fn equip_ranged(world: &mut WorldState, name: &str, weapon: u16, ammo: Option<(u16, u32)>) {
+        let pl = world.players.get_mut(name).unwrap();
+        pl.inventory.clear();
+        pl.equipment.clear();
+        pl.equipment.push(rs2009_db::saves::ItemStack {
+            id: weapon,
+            amount: 1,
+        });
+        if let Some((id, amount)) = ammo {
+            pl.equipment
+                .push(rs2009_db::saves::ItemStack { id, amount });
+        }
+        pl.skills.add_xp(skill_id::RANGED, 737_627.0, 1.0); // level 70
+    }
+
+    #[test]
+    fn rune_crossbow_fires_bolts_and_consumes_ammo() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "xbow");
+        spawn_man(&mut world, 61_300, 2, p3(3222, 3219, 0));
+        {
+            let pl = world.players.get_mut("xbow").unwrap();
+            pl.position = p3(3222, 3218, 0);
+        }
+        equip_ranged(&mut world, "xbow", 9185, Some((9144, 50)));
+        world.players.get_mut("xbow").unwrap().combat_target = Some(61_300);
+        world.players.get_mut("xbow").unwrap().combat_cooldown = 0;
+        world.players.get_mut("xbow").unwrap().combat_cooldown = 0;
+        world.step_tick();
+        let pl = world.players.get("xbow").unwrap();
+        // Rune crossbow fires bolts and uses one ammo (unless Ava saved it;
+        // no Ava's cape is worn here). The ammo stack is in equipment.
+        let left = pl
+            .equipment
+            .iter()
+            .find(|s| s.id == 9144)
+            .map(|s| s.amount)
+            .unwrap_or(0);
+        assert!(left <= 49, "one rune bolt consumed, {left} left");
+        // max hit with Ranged 70 and bonus 90 + 115 = 33; damage never above it
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("shoot the") || t.contains("miss the")),
+            "got {texts:?}"
+        );
+        // attack cooldown follows the item config (rune crossbow = 6 ticks)
+        assert_eq!(pl.combat_cooldown, 6);
+    }
+
+    #[test]
+    fn magic_shortbow_snapshot_drains_55_energy_and_fires() {
+        let mut world = test_world();
+        let _rx = attach_thief(&mut world, "snap");
+        spawn_man(&mut world, 61_301, 2, p3(3222, 3219, 0));
+        {
+            let pl = world.players.get_mut("snap").unwrap();
+            pl.position = p3(3222, 3218, 0);
+        }
+        equip_ranged(&mut world, "snap", 861, Some((892, 50)));
+        {
+            let pl = world.players.get_mut("snap").unwrap();
+            pl.skills.add_xp(skill_id::RANGED, 1_000_000.0, 1.0);
+            pl.combat_target = Some(61_301);
+            pl.special_toggled = true;
+            pl.special_energy = 100;
+            pl.combat_cooldown = 0;
+        }
+        world.step_tick();
+        let pl = world.players.get("snap").unwrap();
+        assert_eq!(pl.special_energy, 45, "snapshot costs 55 energy");
+        assert!(!pl.special_toggled);
+        let left = pl
+            .equipment
+            .iter()
+            .find(|s| s.id == 892)
+            .map(|s| s.amount)
+            .unwrap_or(0);
+        assert!(left <= 49);
+    }
+
+    #[test]
+    fn dragon_dagger_puncture_drains_25_energy() {
+        let mut world = test_world();
+        let _rx = attach_thief(&mut world, "punct");
+        spawn_man(&mut world, 61_302, 2, p3(3222, 3219, 0));
+        {
+            let pl = world.players.get_mut("punct").unwrap();
+            pl.position = p3(3222, 3218, 0);
+        }
+        equip_ranged(&mut world, "punct", 5698, None);
+        {
+            let pl = world.players.get_mut("punct").unwrap();
+            pl.combat_target = Some(61_302);
+            pl.special_toggled = true;
+            pl.special_energy = 100;
+            pl.combat_cooldown = 0;
+        }
+        world.step_tick();
+        let pl = world.players.get("punct").unwrap();
+        assert_eq!(pl.special_energy, 75);
+        assert!(!pl.special_toggled);
+    }
+
+    #[test]
+    fn granite_maul_special_hits_instantly_and_drains_50() {
+        let mut world = test_world();
+        let mut rx = attach_thief(&mut world, "mauler");
+        spawn_man(&mut world, 61_303, 2, p3(3222, 3219, 0));
+        {
+            let pl = world.players.get_mut("mauler").unwrap();
+            pl.position = p3(3222, 3218, 0);
+            pl.combat_target = Some(61_303);
+            pl.special_energy = 100;
+        }
+        equip_ranged(&mut world, "mauler", 4153, None);
+        world.players.get_mut("mauler").unwrap().combat_target = Some(61_303);
+        let _ = light_frames(&mut rx);
+        world.chat("mauler", "::special");
+        let pl = world.players.get("mauler").unwrap();
+        assert_eq!(pl.special_energy, 50, "granite maul costs 50 energy");
+        assert!(!pl.special_toggled);
+        let (texts, _) = light_frames(&mut rx);
+        assert!(
+            texts.iter().any(|t| t.starts_with("You hit the ")
+                || t.starts_with("You miss the ")
+                || t.contains("You hit the ")
+                || t.contains("You miss the ")),
+            "got {texts:?}"
+        );
+    }
+
+    #[test]
+    fn special_energy_restores_10_every_50_ticks() {
+        let mut world = test_world();
+        world.login_player("regen", "pw").unwrap();
+        world.players.get_mut("regen").unwrap().special_energy = 45;
+        for _ in 0..49 {
+            world.step_tick();
+        }
+        assert_eq!(world.players["regen"].special_energy, 45);
+        world.step_tick();
+        assert_eq!(world.players["regen"].special_energy, 55);
+    }
+
+    #[test]
+    fn ranged_ground_spawns_are_seeded() {
+        let world = test_world();
+        assert!(world.ground_items.iter().any(|g| g.item_id == 9185));
+        assert!(world
+            .ground_items
+            .iter()
+            .any(|g| g.item_id == 9144 && g.amount == 100));
+        assert!(world.ground_items.iter().any(|g| g.item_id == 10499));
     }
 }

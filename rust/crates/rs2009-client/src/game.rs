@@ -126,6 +126,7 @@ pub enum SessionEvent {
     LoginFailed(u8),
     Message(String),
     RunEnergy(u8),
+    SpecialEnergy(u8),
     Overlay(u8),
     Skill {
         skill: u8,
@@ -1320,6 +1321,8 @@ pub struct GameState {
     pub chat_input: String,
     pub chat_open: bool,
     pub run_energy: u8,
+    /// Special attack energy 0..100 (#73).
+    pub special_energy: u8,
     /// Darkness overlay in a dark zone (#110): 0 clear, 96 darkness,
     /// 97 dim, 98 medium.
     pub overlay: u8,
@@ -1387,6 +1390,7 @@ impl GameState {
             chat_input: String::new(),
             chat_open: false,
             run_energy: 100,
+            special_energy: 100,
             overlay: 0,
             click_marker: None,
             fps: 0,
@@ -1427,6 +1431,7 @@ impl GameState {
             }
             SessionEvent::Message(text) => self.push_chat(&text),
             SessionEvent::RunEnergy(e) => self.run_energy = e,
+            SessionEvent::SpecialEnergy(e) => self.special_energy = e,
             SessionEvent::Overlay(id) => self.overlay = id,
             SessionEvent::Skill { skill, level, xp } => {
                 if let Some(state) = self.skills.get_mut(skill as usize) {
@@ -2244,6 +2249,7 @@ impl GameState {
                     .map(|_| Command::TutorialInput(TutorialInput::Emote))
             }
             tab::MAGIC if choice(0) => Some(Command::Chat("::spell wind".to_string())),
+            tab::COMBAT if choice(0) => Some(Command::Chat("::special".to_string())),
             tab::OPTIONS if choice(0) => {
                 self.run_enabled = !self.run_enabled;
                 self.tutorial_step
@@ -2279,7 +2285,7 @@ impl GameState {
             ),
             tab::EMOTES => ("Emotes", &["Wave", "Dance", "Bow"]),
             tab::MAGIC => ("Magic Spellbook", &["Wind Strike"]),
-            tab::COMBAT => ("Combat Styles", &[]),
+            tab::COMBAT => ("Combat Styles", &["Special Attack"]),
             tab::FRIENDS => ("Friends List", &[]),
             tab::IGNORE => ("Ignore List", &[]),
             tab::PRAYER => ("Prayer List", &[]),
@@ -2291,6 +2297,17 @@ impl GameState {
             let by = y + 33 + i as i32 * 26;
             screen.rect_outline(x + 8, by, w - 16, 22, GRAY);
             crate::app::draw_centered(screen, font, x + w / 2, by + 2, 13, WHITE, text);
+        }
+        if id == tab::COMBAT {
+            // special attack energy bar (#73)
+            let label = format!("Energy: {}%", self.special_energy);
+            crate::app::draw_centered(screen, font, x + w / 2, y + 63, 12, GOLD, &label);
+            let bar = [x + 14, y + 84, w - 28, 14];
+            screen.rect_outline(bar[0], bar[1], bar[2], bar[3], GRAY);
+            let fill = ((bar[2] - 4) as f32 * self.special_energy.min(100) as f32 / 100.0) as i32;
+            if fill > 0 {
+                screen.fill_rect(bar[0] + 2, bar[1] + 2, fill, bar[3] - 4, 0x2E_8B_3A);
+            }
         }
     }
 
@@ -4309,6 +4326,20 @@ mod tests {
     }
 
     #[test]
+    fn combat_tab_button_toggles_special_attack() {
+        let mut s = state();
+        s.extra_tab = Some(rs2009_protocol::tutorial::tab::COMBAT);
+        let (w, h) = (1024, 768);
+        let rect = GameState::extra_tab_rect(w, h);
+        let mouse = ((rect[0] + 40) as f32, (rect[1] + 40) as f32);
+        let (inside, cmd) = s.click_extra_tab(w, h, mouse);
+        assert!(inside);
+        assert_eq!(cmd, Some(Command::Chat("::special".to_string())));
+        s.handle_event(SessionEvent::SpecialEnergy(45));
+        assert_eq!(s.special_energy, 45);
+    }
+
+    #[test]
     fn events_update_state() {
         let mut s = state();
         s.handle_event(SessionEvent::Region {
@@ -4332,6 +4363,8 @@ mod tests {
         assert_eq!(s.player.attack_level, 5);
         s.handle_event(SessionEvent::RunEnergy(42));
         assert_eq!(s.run_energy, 42);
+        s.handle_event(SessionEvent::SpecialEnergy(45));
+        assert_eq!(s.special_energy, 45);
         s.handle_event(SessionEvent::Message("hello".into()));
         assert_eq!(s.chat.back().unwrap(), "hello");
     }

@@ -132,6 +132,7 @@ impl State {
             }
             70 => SessionEvent::Message(r.read_jagstr()?),
             234 => SessionEvent::RunEnergy(r.read_u8()?),
+            111 => SessionEvent::SpecialEnergy(r.read_u8()?),
             105 | 22 => return self.items(op == 105, r),
             86 => SessionEvent::Disconnected("Logged out".into()),
             _ => return Ok(None),

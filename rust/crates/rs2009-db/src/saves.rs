@@ -109,6 +109,17 @@ pub struct PlayerSave {
     /// Remaining teleblock ticks (#75).
     #[serde(default)]
     pub teleblock_ticks: u16,
+    /// Special attack energy 0..100 (#73). Older saves default to 100.
+    #[serde(default = "full_special_energy")]
+    pub special_energy: u8,
+    /// Special attack bar toggled (#73).
+    #[serde(default)]
+    pub special_toggled: bool,
+}
+
+/// Serde default for [`PlayerSave::special_energy`] (full bar).
+pub fn full_special_energy() -> u8 {
+    100
 }
 
 /// Serde default for [`PlayerSave::god_book`] (no book in progress).
@@ -193,6 +204,8 @@ impl Default for PlayerSave {
             poison_immunity_ticks: 0,
             freeze_ticks: 0,
             teleblock_ticks: 0,
+            special_energy: full_special_energy(),
+            special_toggled: false,
         }
     }
 }
@@ -445,10 +458,14 @@ mod tests {
             "poison_immunity_ticks",
             "freeze_ticks",
             "teleblock_ticks",
+            "special_energy",
+            "special_toggled",
         ] {
             obj.remove(field);
         }
         let parsed: PlayerSave = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.special_energy, 100);
+        assert!(!parsed.special_toggled);
         assert_eq!(parsed.poison_severity, 0);
         assert_eq!(parsed.poison_ticks, 0);
         assert_eq!(parsed.disease_hits, 0);
