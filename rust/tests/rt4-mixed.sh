@@ -20,26 +20,35 @@ if [[ -n "${RS2009_CACHE:-}" ]]; then
   ln -s "$(realpath "$RS2009_CACHE")" "$cache"
   cp game/data/xteas.json "$scratch/game/data/"
 else
-  # JS5 v5 table with one named group in index 10. An eight-bit code per
-  # symbol exercises the cache lookup and both wire directions without assets.
+  # JS5 v5 tables with an eight-bit code per symbol and one walkable map
+  # square. The server correctly blocks movement on missing terrain.
   python3 - "$cache" <<'PY'
-import pathlib, struct, sys, zlib
+import gzip, pathlib, struct, sys, zlib
 cache = pathlib.Path(sys.argv[1])
 cache.mkdir()
 dat = bytearray(520)
-def group(index, file, data):
+def group(index, file, data, compress=False):
     sector = len(dat) // 520
-    body = struct.pack('>BI', 0, len(data)) + data
+    if compress:
+        packed = gzip.compress(data, mtime=0)
+        body = struct.pack('>BII', 2, len(packed), len(data)) + packed
+    else:
+        body = struct.pack('>BI', 0, len(data)) + data
+    assert len(body) <= 512
     header = struct.pack('>HH3xB', file, 0, index)
     dat.extend((header + body).ljust(520, b'\0'))
     record = len(body).to_bytes(3, 'big') + sector.to_bytes(3, 'big')
-    (cache / f'main_file_cache.idx{index}').write_bytes(bytes(6 * file) + record)
+    with (cache / f'main_file_cache.idx{index}').open('ab') as idx:
+        assert idx.tell() <= 6 * file
+        idx.write(bytes(6 * file - idx.tell()) + record)
     return zlib.crc32(body)
-crc = group(10, 0, bytes([8]) * 256)
-name = 0
-for char in b'huffman':
-    name = (name * 31 + char) & 0xffffffff
-group(255, 10, struct.pack('>BBHHIIIHHI', 5, 1, 1, 0, name, crc, 0, 1, 0, 0))
+def table(index, label, crc):
+    name = 0
+    for char in label:
+        name = (name * 31 + char) & 0xffffffff
+    group(255, index, struct.pack('>BBHHIIIHHI', 5, 1, 1, 0, name, crc, 0, 1, 0, 0))
+table(5, b'm50_50', group(5, 0, bytes(4 * 64 * 64), compress=True))
+table(10, b'huffman', group(10, 0, bytes([8]) * 256))
 (cache / 'main_file_cache.dat2').write_bytes(dat)
 PY
 fi

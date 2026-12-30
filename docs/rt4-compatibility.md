@@ -38,7 +38,7 @@ Run `bash tests/rt4-mixed.sh` from `rust/` with the release binaries in `BIN_DIR
 and the packaged test executables in `CHECK_DIR`. This starts a disposable
 Rust world and connects two Rust sessions, one native and one RT4. It checks
 visibility, walking, running, departure, overhead speech and chat history in
-both directions. CI uses a minimal JS5 dictionary. Set `RS2009_CACHE` to the
+both directions. CI uses a test dictionary and one walkable map square. Set `RS2009_CACHE` to the
 directory containing `main_file_cache.dat2` to exercise a real dictionary.
 
 Extended player and NPC masks, equipment rendering, interface coverage and

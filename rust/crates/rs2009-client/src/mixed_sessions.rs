@@ -52,9 +52,10 @@ impl Peer {
     }
 
     fn speech(&mut self, name: &str, line: &str) {
-        self.expect("speech", |event| {
-            matches!(event, SessionEvent::Speech(who, text) if who == name && text == line)
-        });
+        self.expect(
+            "speech",
+            |event| matches!(event, SessionEvent::Speech(who, text) if who == name && text == line),
+        );
     }
 }
 
@@ -93,8 +94,9 @@ fn native_and_rt4_share_one_scene() {
         }
     }
     native.session.send(Command::Logout);
-    rt4.expect("departure", |event| {
-        matches!(event, SessionEvent::Nearby(players) if players.is_empty())
-    });
+    rt4.expect(
+        "departure",
+        |event| matches!(event, SessionEvent::Nearby(players) if players.is_empty()),
+    );
     rt4.session.send(Command::Logout);
 }
