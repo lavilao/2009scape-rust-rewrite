@@ -24,7 +24,45 @@ done
 smoke() {
   "$bin/rs2009-client" --smoke --cache-dir "$scratch/empty" --username bridge --password temporary "$@"
 }
-# Reuse a save between native and RT4 and check that it moves twice.
+# All mutations below concern this disposable game directory. Prepare a
+# non-default appearance so a codec silently substituting the default fails.
 smoke --port 47110 | grep -F '3223, 3218, 0'
-smoke --port 47111 --rt4-public-key "$scratch/public.pem" | grep -F '3224, 3218, 0'
+python3 - "$scratch/game/data/global.db" <<'PY'
+import json
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as db:
+    row = db.execute("SELECT bank FROM members WHERE username = ?", ("bridge",)).fetchone()
+    assert row is not None, "native save was not stored"
+    save = json.loads(row[0])
+    assert save["position"] == {"x": 3223, "y": 3218, "plane": 0}
+    save["appearance"] = {
+        "hair": 46, "torso": 58, "arms": 64, "legs": 75, "boots": 80,
+        "gender": 1, "kit_indices": [1, 0, 2, 3, 4, 5, 1],
+        "body_colors": [20, 24, 26, 3, 7], "one_button_mouse": True,
+    }
+    db.execute("UPDATE members SET bank = ? WHERE username = ?",
+               (json.dumps(save), "bridge"))
+PY
+smoke --port 47110 | grep -F '3224, 3218, 0'
+smoke --port 47111 --rt4-public-key "$scratch/public.pem" | grep -F '3225, 3218, 0'
 java tests/Rt4Peer.java 47111 "$scratch/public.pem" "$scratch/private.pem" "$bin/rs2009-client"
+# Return to the native transport after Java has inspected the shared save.
+smoke --port 47110 | grep -F '3226, 3218, 0'
+python3 - "$scratch/game/data/global.db" <<'PY'
+import json
+import sqlite3
+import sys
+
+with sqlite3.connect(sys.argv[1]) as db:
+    save = json.loads(db.execute(
+        "SELECT bank FROM members WHERE username = ?", ("bridge",)).fetchone()[0])
+    assert save["position"] == {"x": 3226, "y": 3218, "plane": 0}
+    assert save["appearance"] == {
+        "hair": 46, "torso": 58, "arms": 64, "legs": 75, "boots": 80,
+        "gender": 1, "kit_indices": [1, 0, 2, 3, 4, 5, 1],
+        "body_colors": [20, 24, 26, 3, 7], "one_button_mouse": True,
+    }, "native/RT4 sessions changed the saved design"
+print("Native -> RT4 -> Java -> native movement and custom appearance save passed")
+PY

@@ -4242,12 +4242,13 @@ impl GameState {
         } else {
             "Press Enter to chat".to_string()
         };
-        let prompt = font.fit_prefix(13, false, &prompt, (chat_w - 6).max(0));
+        // The input row has 16 pixels including descenders and the caret.
+        let prompt = font.fit_prefix(12, false, &prompt, (chat_w - 6).max(0));
         font.draw(
             screen,
             chat_x + 3,
             chat_y + 114,
-            13,
+            12,
             if self.chat_open {
                 BLACK
             } else {

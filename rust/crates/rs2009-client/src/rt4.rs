@@ -6,7 +6,7 @@ use crate::{
 use rs2009_protocol::{
     packets::{item_action, InvItemView, NpcView},
     rt4::{
-        self, login,
+        self, chat::Huffman, login,
         scene::{self, Scene},
         sizes::{FROM_CLIENT, FROM_SERVER},
     },
@@ -21,6 +21,7 @@ use tokio::{
 
 #[derive(Default)]
 struct State {
+    chat_codec: Option<Huffman>,
     scene: Scene,
     npcs: Vec<NpcView>,
     inventory: Vec<InvItemView>,
@@ -141,13 +142,19 @@ impl State {
             Command::Pickpocket(_) => return None,
             Command::AttackNpc(id) => (3, (id ^ 128).to_le_bytes().to_vec()),
             Command::Chat(text) => {
-                let cmd = text.strip_prefix("::")?;
-                if cmd.len() > 254 || cmd.contains('\0') {
-                    return None;
+                if let Some(cmd) = text.strip_prefix("::") {
+                    if cmd.len() > 254 || cmd.contains('\0') {
+                        return None;
+                    }
+                    let mut w = PacketWriter::new();
+                    w.write_jagstr(cmd);
+                    (44, w.into_bytes())
+                } else {
+                    (
+                        rt4::chat::PUBLIC_CHAT_OPCODE,
+                        self.chat_codec.as_ref()?.encode_public_chat(&text, 0, 0).ok()?,
+                    )
                 }
-                let mut w = PacketWriter::new();
-                w.write_jagstr(cmd);
-                (44, w.into_bytes())
             }
             Command::ItemAction { slot, action } => {
                 let id = self.inventory.iter().find(|i| i.slot == slot)?.item_id;
@@ -191,10 +198,10 @@ async fn connect(
     config: Rt4Config,
 ) -> Result<(TcpStream, State), SessionError> {
     let key = login::public_key(config.public_key.as_deref())?;
-    let mut crcs = config
-        .cache_dir
-        .and_then(DiskCache::open_optional)
-        .map(|c| rt4::cache::references(&c).0)
+    let cache = config.cache_dir.as_ref().and_then(DiskCache::open_optional);
+    let chat_codec = cache.as_ref().and_then(|cache| Huffman::from_cache(cache).ok());
+    let mut crcs = cache.as_ref()
+        .map(|c| rt4::cache::references(c).0)
         .unwrap_or_default();
     crcs[28] = 0;
     let name = login::name37(username)?;
@@ -220,7 +227,7 @@ async fn connect(
     if op != 162 {
         return Err(rt4::invalid("expected normal scene rebuild").into());
     }
-    let mut state = State::default();
+    let mut state = State { chat_codec, ..State::default() };
     let region = state.receive(op, &data)?;
     let _ = events.send(SessionEvent::LoginOk {
         rights: header[0],
@@ -285,6 +292,23 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn public_chat_uses_the_original_opcode_and_cache_codec() {
+        let mut state = State::default();
+        assert_eq!(state.encode(Command::Chat("hello".into())), None);
+        state.chat_codec = Some(Huffman::new(&[8; 256]).unwrap());
+        assert_eq!(
+            state.encode(Command::Chat("hello".into())),
+            Some((237, vec![0, 0, 5, b'h', b'e', b'l', b'l', b'o']))
+        );
+        assert_eq!(
+            state.encode(Command::Chat("::help".into())),
+            Some((44, vec![b'h', b'e', b'l', b'p', 0]))
+        );
+        assert_eq!(state.encode(Command::Chat("x".repeat(81))), None);
+    }
+
     #[test]
     fn inventory_deltas_and_actions() {
         let mut state = State::default();

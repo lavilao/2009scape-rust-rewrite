@@ -81,7 +81,7 @@ jobs:
       - name: Package cache-dependent test binaries for offline checks
         run: |
           mkdir -p target/cache-checks
-          cargo test --locked --no-run --lib -p rs2009-server -p rs2009-client --message-format=json |
+          cargo test --locked --no-run --lib -p rs2009-server -p rs2009-client -p rs2009-protocol --message-format=json |
             jq -r 'select(.executable != null) | [.target.name,.executable] | @tsv' |
             while read -r name binary; do strip -o "target/cache-checks/$name" "$binary"; done
       - uses: actions/upload-artifact@v4

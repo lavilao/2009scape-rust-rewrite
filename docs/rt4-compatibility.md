@@ -25,5 +25,11 @@ set to `false`. The native character designer needs the native transport.
   `--rt4-public-key PATH` for an alternate SPKI public PEM.
 
 The socket checks in `rust/tests/rt4.sh` use temporary keys and a disposable
-save. They cover a subset of game packets. Full player and NPC masks, interface
+save. They cover a subset of game packets. The shared-save check installs a
+custom female appearance fixture, logs in through the native and RT4 Rust
+clients, checks its exact RT4 bytes with a Java peer, and returns to the native
+client before checking the persisted position and design. This fixture tests
+save compatibility separately from the character designer. The Java peer also
+checks duplicate logins, incorrect passwords, revision and seed mismatches,
+and a truncated walk packet. Full player and NPC masks, interface
 coverage and extended gameplay with both original programs remain open in #105.
