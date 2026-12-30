@@ -1,5 +1,6 @@
 //! Loopback RT4 transport. Authentication, gameplay, ticks and persistence
 //! belong to the same WorldState as the native sessions.
+mod zones;
 use crate::{net::NetError, WorldState, WorldStateHandle, GAME_TICK_MS};
 use rs2009_db::accounts::LoginResult;
 use rs2009_protocol::{
@@ -168,11 +169,11 @@ pub async fn serve(
     let mut initial = vec![2, account.rights as u8, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1];
     let mut state = View::default();
     let (tx, mut rx) = mpsc::unbounded_channel();
-    world.write().await.attach_session(&name, tx);
+    world.write().await.attach_rt4(&name, tx);
     let result = async {
         {
             let w = world.read().await;
-            state.snapshot(&w, &name, cache.as_deref(), &mut initial, Some(&login))?;
+            state.snapshot(&w, &name, cache.as_deref(), &mut initial, Some(&login), None)?;
         }
         chat(&mut initial, &message)?;
         stream.write_all(&initial).await?;
@@ -200,10 +201,14 @@ pub async fn serve(
                             if let Ok(text) = packets::decode_chat(&frame[1..]) {
                                 chat(&mut out, &text)?;
                             }
+                        } else if frame.first() == Some(&packets::OPCODE_SPEECH) {
+                            if let Some((speaker, text)) = packets::decode_speech(&frame[1..]) {
+                                state.snapshot(&*world.read().await, &name, cache.as_deref(), &mut out, None, Some((&speaker, &text, chat_codec.as_ref())))?;
+                            }
                         }
                     },
                     _ = interval.tick() => {
-                        state.snapshot(&*world.read().await, &name, cache.as_deref(), &mut out, None)?;
+                        state.snapshot(&*world.read().await, &name, cache.as_deref(), &mut out, None, None)?;
                     }
                 }
                 if !out.is_empty() {
@@ -266,6 +271,8 @@ fn interfaces(out: &mut Vec<u8>, login: &login::Login) -> io::Result<()> {
 }
 #[derive(Default)]
 struct View {
+    zones: zones::Zones,
+    players: rt4::broadcast::Broadcast,
     scene: Scene,
     npcs: Vec<u8>,
     panels: Vec<u8>,
@@ -278,6 +285,7 @@ impl View {
         cache: Option<&DiskCache>,
         out: &mut Vec<u8>,
         login: Option<&login::Login>,
+        speech: Option<(&str, &str, Option<&rt4::chat::Huffman>)>,
     ) -> Result<(), NetError> {
         let p = w
             .players
@@ -291,25 +299,47 @@ impl View {
         let moved = tile != self.scene.tile;
         if login.is_some() || self.scene.needs_rebuild(tile) {
             self.scene = Scene::new(tile);
+            self.zones.rebuild(self.scene, cache);
             let empty = Default::default();
             let keys = cache.map(DiskCache::region_keys).unwrap_or(&empty);
             send(out, 162, &self.scene.rebuild(keys))?;
             self.npcs.clear();
         }
         self.scene.tile = tile;
-        if let Some(login) = login {
+        let look = if let Some(login) = login {
             interfaces(out, login)?;
-            let design = packets::decode_intro(&WorldState::intro_frame(p)[1..])
-                .ok()
-                .and_then(|(_, d)| d)
-                .unwrap_or_default();
-            let look = scene::appearance(name, design, 3)?;
-            send(out, 225, &self.scene.player(Some(&look)))?;
-        } else if moved {
-            send(out, 225, &self.scene.player(None))?;
+            let design = WorldState::visible_design(p).unwrap_or_default();
+            Some(scene::appearance(name, design, 3)?)
         } else {
-            send(out, 225, &[0, 0])?;
-        }
+            None
+        };
+        let mut nearby: Vec<_> = w
+            .players
+            .values()
+            .filter(|other| {
+                other.username != name
+                    && other.position.plane == tile.plane
+                    && other.position.x.abs_diff(tile.x) <= 15
+                    && other.position.y.abs_diff(tile.y) <= 15
+            })
+            .map(|other| packets::NearbyPlayer {
+                name: other.username.clone(),
+                x: other.position.x,
+                y: other.position.y,
+                plane: tile.plane,
+                design: WorldState::visible_design(other).unwrap_or_default(),
+            })
+            .collect();
+        nearby.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        let update = self.players.encode(
+            &self.scene,
+            moved,
+            look.as_deref(),
+            &nearby,
+            speech.map(|(who, text, _)| (who, text)),
+            speech.and_then(|(_, _, codec)| codec),
+        )?;
+        send(out, 225, &update)?;
         let npcs = packets::decode_npc_list(&w.npc_list_frame_for(p.position)[1..])
             .map_err(rt4::invalid)?;
         let snapshot = scene::npc_snapshot(tile, &npcs);
@@ -317,6 +347,7 @@ impl View {
             send(out, 32, &snapshot)?;
             self.npcs = snapshot;
         }
+        self.zones.update(w, self.scene, out)?;
         let mut panels = Vec::new();
         for (id, &level) in p.skills.levels().iter().enumerate() {
             send(
@@ -352,6 +383,7 @@ fn command(
 ) -> Result<bool, NetError> {
     let mut r = PacketReader::new(data);
     match op {
+        254 | 194 | 84 | 247 | 170 | 66 => zones::interact(w, name, op, data)?,
         215 | 39 | 77 => {
             let (x, y, run) = rt4::decode_walk(data, op == 39)?;
             w.set_walk_target(name, x, y, run);

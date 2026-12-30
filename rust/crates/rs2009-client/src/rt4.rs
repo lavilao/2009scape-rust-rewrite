@@ -1,4 +1,5 @@
 //! Adapter between 530 packets and the UI's existing session events.
+mod zones;
 use crate::{
     game::{item_name, Command, SessionEvent},
     session::{Rt4Config, SessionError},
@@ -23,7 +24,9 @@ use tokio::{
 
 #[derive(Default)]
 struct State {
+    zones: zones::Zones,
     chat_codec: Option<Huffman>,
+    players: rt4::players::Players,
     scene: Scene,
     npcs: Vec<NpcView>,
     inventory: Vec<InvItemView>,
@@ -99,6 +102,37 @@ impl State {
             _ => SessionEvent::Bank(items.clone()),
         }))
     }
+    fn player_events(
+        &mut self,
+        data: &[u8],
+        username: &str,
+    ) -> Result<Vec<SessionEvent>, ProtocolError> {
+        let update = self
+            .players
+            .update(&mut self.scene, data, self.chat_codec.as_ref())?;
+        let t = self.scene.tile;
+        let mut events = vec![
+            SessionEvent::PlayerPos {
+                x: t.x,
+                y: t.y,
+                plane: t.plane,
+            },
+            SessionEvent::Nearby(update.nearby),
+        ];
+        if let Some(design) = update.local {
+            events.push(SessionEvent::Intro {
+                step: None,
+                design: Some(design),
+            });
+        }
+        for (name, text) in update.speech {
+            let label = if name.is_empty() { username } else { &name };
+            events.push(SessionEvent::Message(format!("{label}: {text}")));
+            events.push(SessionEvent::Speech(name, text));
+        }
+        Ok(events)
+    }
+
     fn receive(&mut self, op: u8, data: &[u8]) -> Result<Option<SessionEvent>, ProtocolError> {
         let mut r = PacketReader::new(data);
         Ok(Some(match op {
@@ -106,15 +140,6 @@ impl State {
                 self.scene = Scene::parse(data)?;
                 let t = self.scene.tile;
                 SessionEvent::Region {
-                    x: t.x,
-                    y: t.y,
-                    plane: t.plane,
-                }
-            }
-            225 => {
-                self.scene.update(data)?;
-                let t = self.scene.tile;
-                SessionEvent::PlayerPos {
                     x: t.x,
                     y: t.y,
                     plane: t.plane,
@@ -140,6 +165,10 @@ impl State {
     fn encode(&self, cmd: Command) -> Option<(u8, Vec<u8>)> {
         Some(match cmd {
             Command::Walk { x, y, run } => (215, rt4::walk(x, y, run)),
+            Command::ObjectAction { x, y } => return self.zones.click(x, y),
+            Command::Pickup { x, y, item_id } => {
+                return rt4::actions::Target { x, y, id: item_id }.encode(rt4::actions::TAKE);
+            }
             Command::NpcTalk(id) => (78, id.to_le_bytes().to_vec()),
             Command::Pickpocket(_) => return None,
             Command::AttackNpc(id) => (3, (id ^ 128).to_le_bytes().to_vec()),
@@ -239,12 +268,17 @@ async fn connect(
         chat_codec,
         ..State::default()
     };
+    state.zones.cache = cache;
+    state.zones.self_id = u16::from_be_bytes([header[7], header[8]]);
     let region = state.receive(op, &data)?;
     let _ = events.send(SessionEvent::LoginOk {
         rights: header[0],
         message: String::new(),
     });
     if let Some(event) = region {
+        let _ = events.send(event);
+    }
+    for event in state.zones.rebuild(state.scene) {
         let _ = events.send(event);
     }
     Ok((stream, state))
@@ -293,9 +327,26 @@ pub(crate) async fn run(
                 }
             }
         };
-        if let Some(event) = state.receive(op, &data)? {
+        if matches!(op, 112 | 26 | 230 | 179 | 195 | 33 | 135 | 14 | 240) {
+            for event in state.zones.receive(state.scene, op, &data)? {
+                if events.send(event).is_err() {
+                    return Ok(());
+                }
+            }
+        } else if op == 225 {
+            for event in state.player_events(&data, username)? {
+                if events.send(event).is_err() {
+                    return Ok(());
+                }
+            }
+        } else if let Some(event) = state.receive(op, &data)? {
             if events.send(event).is_err() || op == 86 {
                 return Ok(());
+            }
+            if op == 162 {
+                for event in state.zones.rebuild(state.scene) {
+                    let _ = events.send(event);
+                }
             }
         }
     }

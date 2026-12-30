@@ -753,6 +753,7 @@ pub struct WorldState {
     /// Outbound channels per logged-in player (username keyed).
     pub sessions: HashMap<String, SessionSender>,
     nearby_sent: HashMap<String, Vec<u8>>,
+    rt4_sessions: std::collections::HashSet<String>,
     /// Items lying on the ground (NPC drops, player drops).
     pub ground_items: Vec<GroundItem>,
     /// Item definitions (upstream JSON data file or the classic fallback).
@@ -812,6 +813,7 @@ impl WorldState {
             ge,
             sessions: HashMap::new(),
             nearby_sent: HashMap::new(),
+            rt4_sessions: Default::default(),
             item_defs: ItemDefs::fallback(),
             shop_sold: HashMap::new(),
             shop_player_stock: HashMap::new(),
@@ -943,6 +945,7 @@ impl WorldState {
     /// Registers a session channel; returns whether the player was online.
     pub fn attach_session(&mut self, username: &str, sender: SessionSender) -> bool {
         if self.players.contains_key(username) {
+            self.rt4_sessions.remove(username);
             self.nearby_sent.remove(username);
             self.sessions.insert(username.to_string(), sender);
             true
@@ -951,7 +954,14 @@ impl WorldState {
         }
     }
 
+    pub(crate) fn attach_rt4(&mut self, username: &str, sender: SessionSender) {
+        if self.attach_session(username, sender) {
+            self.rt4_sessions.insert(username.to_string());
+        }
+    }
+
     pub fn detach_session(&mut self, username: &str) {
+        self.rt4_sessions.remove(username);
         self.sessions.remove(username);
         self.nearby_sent.remove(username);
     }
@@ -3095,11 +3105,12 @@ impl WorldState {
             return false;
         };
         // find the item on that tile
-        let Some(pos) = self
-            .ground_items
-            .iter()
-            .position(|i| i.position.x == x && i.position.y == y && i.item_id == item_id)
-        else {
+        let Some(pos) = self.ground_items.iter().position(|i| {
+            i.position.x == x
+                && i.position.y == y
+                && i.position.plane == player.position.plane
+                && i.item_id == item_id
+        }) else {
             return false; // already gone (or never existed)
         };
         let item = self.ground_items[pos];
@@ -6467,6 +6478,9 @@ impl WorldState {
 
     fn stream_players(&mut self) {
         for (name, tx) in &self.sessions {
+            if self.rt4_sessions.contains(name) {
+                continue;
+            }
             let Some(viewer) = self.players.get(name) else {
                 continue;
             };
@@ -6665,7 +6679,10 @@ impl WorldState {
             if speaker.position.plane == viewer.position.plane
                 && chebyshev(&speaker.position, &viewer.position) <= 15
             {
-                let _ = tx.send(line.clone());
+                // The RT4 player mask also creates the history entry.
+                if !self.rt4_sessions.contains(name) {
+                    let _ = tx.send(line.clone());
+                }
                 let who = if name == username { "" } else { username };
                 let _ = tx.send(packets::encode_speech(who, text));
             }
@@ -6781,8 +6798,7 @@ impl WorldState {
         let uid = player.uid;
         rs2009_db::saves::store_save(&self.db, uid, &save).map_err(ServerError::Db)?;
         self.players.remove(username);
-        self.sessions.remove(username);
-        self.nearby_sent.remove(username);
+        self.detach_session(username);
         Ok(true)
     }
 
@@ -7510,6 +7526,13 @@ mod tests {
         world.login_player("faraway", "pw").unwrap();
         let (tx, _rx) = mpsc::unbounded_channel();
         world.attach_session("faraway", tx);
+        // An identical stack upstairs must not mask the one on this floor.
+        let upstairs = Position { plane: 1, ..SPAWN };
+        world.spawn_ground_item(ITEM_BONES, 1, upstairs);
+        assert!(!world.pickup_item("faraway", SPAWN.x, SPAWN.y, ITEM_BONES));
+        world.spawn_ground_item(ITEM_BONES, 1, SPAWN);
+        assert!(world.pickup_item("faraway", SPAWN.x, SPAWN.y, ITEM_BONES));
+        assert!(world.ground_items.iter().any(|i| i.position == upstairs));
         // item 10 tiles away: refused
         world.spawn_ground_item(ITEM_COINS, 5, p(3232, 3218));
         assert!(!world.pickup_item("faraway", 3232, 3218, ITEM_COINS));

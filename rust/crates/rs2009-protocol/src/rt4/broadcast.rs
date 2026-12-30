@@ -1,0 +1,353 @@
+//! Per-viewer player list for opcode 225. The wire order follows RT4-Client
+//! 5f83213 Protocol.readPlayerInfoPacket and readExtendedPlayerInfo.
+
+use super::{
+    chat::{encode_cp1252, Huffman, MAX_PUBLIC_CHAT_CHARS},
+    invalid,
+    login::name37,
+    scene::{appearance, Scene},
+};
+use crate::{appearance::CharacterDesign, packets::NearbyPlayer, PacketWriter, ProtocolError};
+use std::collections::BTreeMap;
+
+#[derive(Debug)]
+struct Tracked {
+    id: u16,
+    key: u64,
+    x: u16,
+    y: u16,
+    plane: u8,
+    design: CharacterDesign,
+}
+
+impl Tracked {
+    fn new(id: u16, key: u64, p: &NearbyPlayer) -> Self {
+        Self {
+            id,
+            key,
+            x: p.x,
+            y: p.y,
+            plane: p.plane,
+            design: p.design,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Broadcast {
+    // Retained ids are implicit on the wire. Preserve their order even when
+    // the server re-sorts its native snapshot by distance.
+    previous: Vec<Tracked>,
+}
+
+impl Broadcast {
+    pub fn encode(
+        &mut self,
+        scene: &Scene,
+        moved: bool,
+        local_look: Option<&[u8]>,
+        nearby: &[NearbyPlayer],
+        speech: Option<(&str, &str)>,
+        codec: Option<&Huffman>,
+    ) -> Result<Vec<u8>, ProtocolError> {
+        let tile = scene.tile;
+        let mut visible = BTreeMap::new();
+        for p in nearby {
+            if p.plane != tile.plane || p.x.abs_diff(tile.x) > 15 || p.y.abs_diff(tile.y) > 15 {
+                continue;
+            }
+            if let Ok(key) = name37(&p.name) {
+                visible.entry(key).or_insert((p, None));
+            }
+            if visible.len() == 255 {
+                break;
+            }
+        }
+        let speaker = speech.and_then(|(who, text)| {
+            let key = if who.is_empty() { 0 } else { name37(who).ok()? };
+            Some((key, text))
+        });
+        let line = |key| speaker.filter(|(id, _)| *id == key).map(|(_, text)| text);
+        let mut masks = PacketWriter::new();
+        let mut bits = PacketWriter::new();
+        bits.start_bit_access();
+        let local_mask = append_mask(&mut masks, local_look, line(0), codec)?;
+        if moved || local_look.is_some() {
+            bits.write_bits(7, 3);
+            bits.write_bits(tile.y.wrapping_sub(scene.origin.1).into(), 7);
+            bits.write_bits(1, 1);
+            bits.write_bits(tile.plane.into(), 2);
+            bits.write_bits(local_mask as u32, 1);
+            bits.write_bits(tile.x.wrapping_sub(scene.origin.0).into(), 7);
+        } else if local_mask {
+            bits.write_bits(4, 3);
+        } else {
+            bits.write_bits(0, 1);
+        }
+
+        let mut next = Vec::with_capacity(visible.len());
+        let mut reserved = [false; 2047];
+        bits.write_bits(self.previous.len() as u32, 8);
+        for old in &self.previous {
+            reserved[usize::from(old.id)] = true;
+            let Some((p, _)) = visible.remove(&old.key) else {
+                bits.write_bits(7, 3); // remove
+                continue;
+            };
+            let dx = i32::from(p.x) - i32::from(old.x);
+            let dy = i32::from(p.y) - i32::from(old.y);
+            let distance = dx.abs().max(dy.abs());
+            // Two observed tiles only determine both steps for a straight
+            // run. Re-add teleports and ambiguous corners at their endpoint.
+            if old.plane != p.plane
+                || distance > 2
+                || (distance == 2 && (dx.abs() == 1 || dy.abs() == 1))
+            {
+                visible.insert(old.key, (p, Some(old.id)));
+                bits.write_bits(7, 3);
+                continue;
+            }
+            let look = (p.design != old.design)
+                .then(|| appearance(&p.name, p.design, 3))
+                .transpose()?;
+            let mask = append_mask(&mut masks, look.as_deref(), line(old.key), codec)?;
+            if distance == 0 {
+                if mask {
+                    bits.write_bits(4, 3);
+                } else {
+                    bits.write_bits(0, 1);
+                }
+            } else {
+                // NW, N, NE, W, E, SW, S, SE as in PathingEntity.move.
+                let square = (1 - dy.signum()) * 3 + dx.signum() + 1;
+                let direction = (square - i32::from(square > 4)) as u32;
+                if distance == 2 {
+                    bits.write_bits(13, 4); // type 2, running
+                    bits.write_bits(direction, 3);
+                } else {
+                    bits.write_bits(5, 3); // type 1, walking
+                }
+                bits.write_bits(direction, 3);
+                bits.write_bits(mask as u32, 1);
+            }
+            next.push(Tracked::new(old.id, old.key, p));
+        }
+
+        // 1 is the local server index. 2047 terminates the addition list.
+        // Keep departed slots reserved through the end of this frame.
+        let mut free = (2u16..2047).filter(|&i| !reserved[usize::from(i)]);
+        for (key, (p, previous_id)) in visible {
+            let id = previous_id
+                .or_else(|| free.next())
+                .ok_or_else(|| invalid("no RT4 player index"))?;
+            bits.write_bits(id.into(), 11);
+            bits.write_bits(1, 1); // always refresh cached appearance on addition
+            bits.write_bits(p.x.wrapping_sub(tile.x).into(), 5);
+            bits.write_bits(6, 3);
+            bits.write_bits(1, 1); // teleport
+            bits.write_bits(p.y.wrapping_sub(tile.y).into(), 5);
+            let look = appearance(&p.name, p.design, 3)?;
+            append_mask(&mut masks, Some(&look), line(key), codec)?;
+            next.push(Tracked::new(id, key, p));
+        }
+        if !masks.is_empty() {
+            bits.write_bits(2047, 11);
+        }
+        bits.finish_bit_access();
+        bits.write_bytes(masks.as_bytes());
+        self.previous = next;
+        Ok(bits.into_bytes())
+    }
+}
+
+fn append_mask(
+    out: &mut PacketWriter,
+    look: Option<&[u8]>,
+    speech: Option<&str>,
+    codec: Option<&Huffman>,
+) -> Result<bool, ProtocolError> {
+    let mut flags = if look.is_some() { 4 } else { 0 };
+    if let Some(text) = speech {
+        if text.trim().is_empty()
+            || text.chars().count() > MAX_PUBLIC_CHAT_CHARS
+            || text.chars().any(char::is_control)
+        {
+            return Err(invalid("invalid RT4 speech"));
+        }
+        // The Java reader handles compressed chat before appearance and
+        // ignores it for actors without a name. Forced text follows the look.
+        if let Some(codec) = codec.filter(|_| look.is_none()) {
+            if let Ok(mut packed) = codec.encode_wordpack(text) {
+                if let Ok(len) = u8::try_from(packed.len()) {
+                    out.write_bytes(&[0x80, 0, 0, 0, len]); // no effects, ordinary rights
+                    packed.reverse();
+                    out.write_bytes(&packed);
+                    return Ok(true);
+                }
+            }
+        }
+        flags |= 0x20;
+    }
+    if flags == 0 {
+        return Ok(false);
+    }
+    out.write_u8(flags);
+    if let Some(bytes) = look {
+        let len = u8::try_from(bytes.len()).map_err(|_| invalid("RT4 appearance length"))?;
+        out.write_u8_c(len);
+        out.write_bytes(bytes);
+    }
+    if let Some(text) = speech {
+        out.write_u8(b'~');
+        for ch in text.chars() {
+            out.write_u8(encode_cp1252(ch));
+        }
+        out.write_u8(0);
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::rt4::{look, masks, scene::Tile};
+    use crate::PacketReader;
+
+    fn scene() -> Scene {
+        Scene::new(Tile {
+            x: 3222,
+            y: 3218,
+            plane: 0,
+        })
+    }
+
+    fn player(name: &str) -> NearbyPlayer {
+        NearbyPlayer {
+            name: name.into(),
+            x: 3220,
+            y: 3221,
+            plane: 0,
+            design: CharacterDesign::default(),
+        }
+    }
+
+    #[test]
+    fn self_only_keeps_legacy_frames_and_supports_forced_speech() {
+        let mut out = Broadcast::default();
+        let s = scene();
+        let look = appearance("alice", CharacterDesign::default(), 3).unwrap();
+        for (moved, body) in [(false, Some(look.as_slice())), (true, None)] {
+            let bytes = out.encode(&s, moved, body, &[], None, None).unwrap();
+            assert_eq!(bytes, s.player(body));
+        }
+        assert_eq!(
+            out.encode(&s, false, None, &[], None, None).unwrap(),
+            [0, 0]
+        );
+        let frame = out
+            .encode(&s, false, None, &[], Some(("", "café")), None)
+            .unwrap();
+        // Self mask, zero retained, 2047 terminator and byte alignment.
+        assert_eq!(&frame[..3], &[0x80, 0x1f, 0xfc]);
+        assert_eq!(&frame[3..], &[32, b'~', b'c', b'a', b'f', 233, 0]);
+    }
+
+    #[test]
+    fn arrival_uses_look_then_forced_text_and_walking_uses_wordpack() {
+        let mut out = Broadcast::default();
+        let codec = Huffman::new(&[8; 256]).unwrap();
+        let mut players = [player("bob")];
+        players[0].design.gender = 1;
+        let speech = Some(("bob", "hi"));
+        let frame = out
+            .encode(&scene(), false, None, &players, speech, Some(&codec))
+            .unwrap();
+        let mut r = PacketReader::new(&frame);
+        r.start_bit_access();
+        assert_eq!(r.read_bits(9).unwrap(), 0);
+        assert_eq!(r.read_bits(11).unwrap(), 2);
+        assert_eq!(r.read_bits(1).unwrap(), 1);
+        assert_eq!(r.read_bits(5).unwrap(), 30); // dx = -2
+        assert_eq!(r.read_bits(3).unwrap(), 6);
+        assert_eq!(r.read_bits(1).unwrap(), 1);
+        assert_eq!(r.read_bits(5).unwrap(), 3);
+        assert_eq!(r.read_bits(11).unwrap(), 2047);
+        assert_eq!(frame[6], 0x24);
+        let mut masks = PacketReader::new(&frame[6..]);
+        let update = masks::read(&mut masks, Some(&codec)).unwrap();
+        assert_eq!(masks.remaining(), 0);
+        assert_eq!(update.speech.as_deref(), Some("hi"));
+        let actor = look::decode(&update.appearance.unwrap()).unwrap();
+        assert_eq!(actor, ("bob".into(), players[0].design));
+
+        players[0].x += 1;
+        let walk = out
+            .encode(&scene(), false, None, &players, speech, Some(&codec))
+            .unwrap();
+        let mut r = PacketReader::new(&walk);
+        r.start_bit_access();
+        assert_eq!(r.read_bits(9).unwrap(), 1);
+        assert_eq!(r.read_bits(3).unwrap(), 5);
+        assert_eq!(r.read_bits(3).unwrap(), 4); // east
+        assert_eq!(r.read_bits(1).unwrap(), 1);
+        assert_eq!(r.read_bits(11).unwrap(), 2047);
+        assert_eq!(&walk[4..], &[128, 0, 0, 0, 3, b'i', b'h', 2]);
+    }
+
+    #[test]
+    fn stable_list_retains_order_runs_and_removes_departures() {
+        let mut out = Broadcast::default();
+        let mut players = [player("alice"), player("bob")];
+        out.encode(&scene(), false, None, &players, None, None)
+            .unwrap();
+        let first = out.previous[0].id;
+        players.reverse();
+        assert_eq!(out.previous[0].key, name37("bob").unwrap());
+        players[0].y -= 2;
+        players[1].plane = 1;
+        let frame = out
+            .encode(&scene(), false, None, &players, None, None)
+            .unwrap();
+        let mut r = PacketReader::new(&frame);
+        r.start_bit_access();
+        assert_eq!(r.read_bits(9).unwrap(), 2);
+        assert_eq!(r.read_bits(4).unwrap(), 13);
+        assert_eq!(r.read_bits(3).unwrap(), 6);
+        assert_eq!(r.read_bits(3).unwrap(), 6);
+        assert_eq!(r.read_bits(1).unwrap(), 0);
+        assert_eq!(r.read_bits(3).unwrap(), 7);
+        assert_eq!(out.previous.len(), 1);
+        players[0].x += 6;
+        out.encode(&scene(), false, None, &players, None, None)
+            .unwrap();
+        assert_eq!(out.previous[0].id, first);
+        assert_eq!(out.previous[0].x, players[0].x);
+    }
+
+    #[test]
+    fn bounded_list_excludes_invalid_duplicate_and_distant_players() {
+        let mut out = Broadcast::default();
+        let mut players = vec![player("bad!"), player("far"), player("different")];
+        players[1].x = scene().tile.x + 16;
+        players[2].plane = 1;
+        players.extend([player("Bob"), player("bob")]);
+        players.extend((0..300).map(|n| player(&format!("p{n}"))));
+        out.encode(&scene(), false, None, &players, None, None)
+            .unwrap();
+        assert_eq!(out.previous.len(), 255);
+        let mut ids = std::collections::BTreeSet::new();
+        let mut keys = std::collections::BTreeSet::new();
+        for p in &out.previous {
+            assert!(keys.insert(p.key));
+            assert!((2..2047).contains(&p.id) && ids.insert(p.id));
+        }
+        assert!(keys.contains(&name37("bob").unwrap()));
+        assert!(!keys.contains(&name37("far").unwrap()));
+        assert!(!keys.contains(&name37("different").unwrap()));
+        let invalid = Some(("", "bad\0text"));
+        assert!(out
+            .encode(&scene(), false, None, &[], invalid, None)
+            .is_err());
+        assert_eq!(out.previous.len(), 255);
+    }
+}

@@ -22,6 +22,8 @@ pub mod ifaces;
 mod item_icons;
 pub mod itemdata;
 pub mod mesh;
+#[cfg(test)]
+mod mixed_sessions;
 pub mod models;
 pub mod music_tracks;
 pub mod render;

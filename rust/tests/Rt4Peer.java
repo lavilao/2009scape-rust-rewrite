@@ -76,7 +76,8 @@ class Rt4Peer {
 
     static byte[] frame(DataInputStream in, int op) throws IOException {
         int length = switch (op) {
-            case 32, 105, 162, 225 -> in.readUnsignedShort();
+            case 112 -> 2;
+            case 32, 105, 162, 225, 230 -> in.readUnsignedShort();
             case 70 -> in.readUnsignedByte();
             case 145 -> 5;
             case 155 -> 9;
@@ -156,6 +157,7 @@ class Rt4Peer {
                 int op = in.readUnsignedByte();
                 if (op == 86) {
                     check(appearance, "shared appearance missing");
+                    check(in.read() == -1, "shared save session still open");
                     System.out.println("Native save -> Java RT4 custom appearance passed");
                     return;
                 }
@@ -192,6 +194,7 @@ class Rt4Peer {
                 int op = in.readUnsignedByte();
                 if (op == 86) {
                     check(moved && hp && player && inventory, "walk, skill, appearance or inventory");
+                    check(in.read() == -1, "single-player session still open");
                     System.out.println("Java client probe -> Rust server passed");
                     return;
                 }
@@ -212,6 +215,105 @@ class Rt4Peer {
                 if (moved && hp && player && inventory && op == 225) out.write(LOGOUT);
             }
             throw new IOException("missing logout");
+        }
+    }
+
+    // Packet 225 uses MSB-first bit access up to the aligned update masks.
+    // Read fields independently of the Rust writer, in the order used by
+    // Protocol.readPlayerInfo, readNewPlayerInfo and readExtendedPlayerInfo.
+    static int bits(byte[] data, int offset, int count) throws IOException {
+        check(offset + count <= data.length * 8, "truncated player update");
+        int value = 0;
+        for (int i = offset; i < offset + count; i++) {
+            value = (value << 1) | ((data[i / 8] >>> (7 - i % 8)) & 1);
+        }
+        return value;
+    }
+
+    static byte[] nextPlayerChange(DataInputStream in, int retained) throws IOException {
+        long deadline = System.nanoTime() + TIMEOUT * 1_000_000L;
+        while (System.nanoTime() < deadline) {
+            int op = in.readUnsignedByte();
+            byte[] data = frame(in, op);
+            if (op != 225) continue;
+            if (retained < 0) return data; // first update after login
+            check(bits(data, 0, 1) == 0, "observer should stay stationary");
+            check(bits(data, 1, 8) == retained, "wrong retained player count");
+            if (data.length == 2 && bits(data, 9, 7) == 0) continue; // unchanged tick
+            return data;
+        }
+        throw new IOException("timed out waiting for a change in the visible player list");
+    }
+
+    static void checkStep(DataInputStream in, int direction) throws IOException {
+        byte[] data = nextPlayerChange(in, 1);
+        check(data.length == 2 && bits(data, 9, 3) == 5, "expected one retained walking player");
+        check(bits(data, 12, 3) == direction && bits(data, 15, 1) == 0,
+            "wrong remote step direction or unexpected mask");
+    }
+
+    static void finishSession(Socket socket, DataInputStream in) throws IOException {
+        socket.getOutputStream().write(LOGOUT);
+        for (int i = 0; i < 200; i++) {
+            int op = in.readUnsignedByte();
+            if (op == 86) {
+                check(in.read() == -1, "logout did not close session");
+                return;
+            }
+            frame(in, op);
+        }
+        throw new IOException("logout acknowledgement missing");
+    }
+
+    static void simultaneousPlayers(int port, RSAPublicKey key) throws Exception {
+        try (Socket observer = socket(port)) {
+            check(login(observer, key, "observer", "temporary", 530, 0) == 2, "observer login");
+            var in = new DataInputStream(observer.getInputStream());
+            exact(in, 11);
+            byte[] initial = nextPlayerChange(in, -1);
+            check(bits(initial, 0, 3) == 7 && bits(initial, 14, 7) == 54,
+                "observer starting tile");
+            check(bits(initial, 21, 8) == 0 && bits(initial, 29, 11) == 2047,
+                "observer should start alone");
+            try (Socket actor = socket(port)) {
+                check(login(actor, key, "bridge", "temporary", 530, 0) == 2, "actor login");
+                var actorIn = new DataInputStream(actor.getInputStream());
+                exact(actorIn, 11);
+                byte[] reverse = nextPlayerChange(actorIn, -1);
+                check(bits(reverse, 0, 3) == 7 && bits(reverse, 21, 8) == 0,
+                    "actor initial update");
+                check(bits(reverse, 29, 11) != 2047 && bits(reverse, 41, 5) == 29
+                        && bits(reverse, 50, 5) == 0 && bits(reverse, 55, 11) == 2047,
+                    "observer should be three tiles west in actor's first update");
+                byte[] joined = nextPlayerChange(in, 0);
+                int index = bits(joined, 9, 11);
+                check(index != 1 && index != 2047 && bits(joined, 20, 1) == 1,
+                    "new player index and mask flag");
+                check(bits(joined, 21, 5) == 3 && bits(joined, 30, 5) == 0,
+                    "bridge should be three tiles east of the observer");
+                check(bits(joined, 35, 11) == 2047, "player list terminator");
+                check(joined.length >= 8 && joined[6] == 4 && ((joined[7] - 128) & 255) == joined.length - 8,
+                    "remote appearance mask and length");
+                check(Arrays.equals(Arrays.copyOfRange(joined, 8, joined.length), bridgeAppearance()),
+                    "remote name, gender, kits and colours");
+
+                // Move east and return so the following native smoke check
+                // still starts on the original shared-save tile (3225,3218).
+                var out = new DataOutputStream(actor.getOutputStream());
+                for (int x : new int[]{3226, 3225}) {
+                    out.writeByte(215);
+                    out.writeByte(5);
+                    out.writeByte(128);
+                    out.writeShort(x);
+                    out.writeShort(3218 ^ 128);
+                    checkStep(in, x == 3226 ? 4 : 3);
+                }
+                finishSession(actor, actorIn);
+            }
+            byte[] removed = nextPlayerChange(in, 1);
+            check(removed.length == 2 && bits(removed, 9, 3) == 7, "player removal after logout");
+            finishSession(observer, in);
+            System.out.println("Two Java peers observed arrival, saved appearance, steps and removal");
         }
     }
 
@@ -269,6 +371,7 @@ class Rt4Peer {
         malformed(port, key);
         sharedSave(port, key);
         client(port, key);
+        simultaneousPlayers(port, key);
         server(args[3], publicKey, (RSAPrivateKey)factory.generatePrivate(new PKCS8EncodedKeySpec(pem(Path.of(args[2])))));
     }
 }
