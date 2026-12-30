@@ -146,7 +146,11 @@ class Rt4Peer {
             exact(in, 11);
             check(in.readUnsignedByte() == 162, "shared save scene");
             var region = ByteBuffer.wrap(frame(in, 162));
-            check(region.remaining() == 153 && region.getShort() == (57 ^ 128), "native/RT4 shared X");
+            // The walk from 3223 to 3224 crossed an eight-tile zone boundary.
+            check(region.remaining() == 153, "shared scene size");
+            int localX = region.getShort() ^ 128;
+            int zoneX = region.getShort(region.limit() - 6) & 65535;
+            check(zoneX == 403 && (zoneX - 6) * 8 + localX == 3225, "native/RT4 shared X");
             boolean appearance = false;
             for (int i = 0; i < 200; i++) {
                 int op = in.readUnsignedByte();

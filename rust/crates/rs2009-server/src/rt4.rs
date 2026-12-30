@@ -162,7 +162,9 @@ pub async fn serve(
         }
     };
     let name = account.username;
-    let chat_codec = cache.as_deref().and_then(|cache| rt4::chat::Huffman::from_cache(cache).ok());
+    let chat_codec = cache
+        .as_deref()
+        .and_then(|cache| rt4::chat::Huffman::from_cache(cache).ok());
     let mut initial = vec![2, account.rights as u8, 0, 0, 0, 1, 0, 0, 0, 1, 1, 1];
     let mut state = View::default();
     let (tx, mut rx) = mpsc::unbounded_channel();
@@ -342,7 +344,10 @@ impl View {
     }
 }
 fn command(
-    w: &mut WorldState, name: &str, op: u8, data: &[u8],
+    w: &mut WorldState,
+    name: &str,
+    op: u8,
+    data: &[u8],
     chat_codec: Option<&rt4::chat::Huffman>,
 ) -> Result<bool, NetError> {
     let mut r = PacketReader::new(data);
@@ -429,7 +434,10 @@ mod tests {
         let frame = rx.try_recv().unwrap();
         assert_eq!(frame[0], packets::OPCODE_MESSAGE);
         assert_eq!(packets::decode_chat(&frame[1..]).unwrap(), "alice: hello");
-        assert_eq!(rx.try_recv().unwrap(), packets::encode_speech("alice", "hello"));
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            packets::encode_speech("alice", "hello")
+        );
         assert!(rx.try_recv().is_err());
         for text in ["::bank", "  ::bank"] {
             let packet = codec.encode_public_chat(text, 0, 0).unwrap();

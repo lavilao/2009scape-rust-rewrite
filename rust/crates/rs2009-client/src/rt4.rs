@@ -6,7 +6,9 @@ use crate::{
 use rs2009_protocol::{
     packets::{item_action, InvItemView, NpcView},
     rt4::{
-        self, chat::Huffman, login,
+        self,
+        chat::Huffman,
+        login,
         scene::{self, Scene},
         sizes::{FROM_CLIENT, FROM_SERVER},
     },
@@ -152,7 +154,10 @@ impl State {
                 } else {
                     (
                         rt4::chat::PUBLIC_CHAT_OPCODE,
-                        self.chat_codec.as_ref()?.encode_public_chat(&text, 0, 0).ok()?,
+                        self.chat_codec
+                            .as_ref()?
+                            .encode_public_chat(&text, 0, 0)
+                            .ok()?,
                     )
                 }
             }
@@ -199,8 +204,11 @@ async fn connect(
 ) -> Result<(TcpStream, State), SessionError> {
     let key = login::public_key(config.public_key.as_deref())?;
     let cache = config.cache_dir.as_ref().and_then(DiskCache::open_optional);
-    let chat_codec = cache.as_ref().and_then(|cache| Huffman::from_cache(cache).ok());
-    let mut crcs = cache.as_ref()
+    let chat_codec = cache
+        .as_ref()
+        .and_then(|cache| Huffman::from_cache(cache).ok());
+    let mut crcs = cache
+        .as_ref()
         .map(|c| rt4::cache::references(c).0)
         .unwrap_or_default();
     crcs[28] = 0;
@@ -227,7 +235,10 @@ async fn connect(
     if op != 162 {
         return Err(rt4::invalid("expected normal scene rebuild").into());
     }
-    let mut state = State { chat_codec, ..State::default() };
+    let mut state = State {
+        chat_codec,
+        ..State::default()
+    };
     let region = state.receive(op, &data)?;
     let _ = events.send(SessionEvent::LoginOk {
         rights: header[0],

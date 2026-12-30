@@ -36,10 +36,12 @@ impl Huffman {
     /// empty file name in the original loading sequence. Resolve its real
     /// sub-id through the reference table instead of assuming a group id.
     pub fn from_cache(cache: &DiskCache) -> Result<Self, ProtocolError> {
-        let group = cache.find_archive(10, "huffman")
+        let group = cache
+            .find_archive(10, "huffman")
             .map_err(|e| invalid(&format!("chat dictionary: {e}")))?
             .ok_or_else(|| invalid("missing chat dictionary group"))?;
-        let files = cache.group_files(10, group)
+        let files = cache
+            .group_files(10, group)
             .map_err(|e| invalid(&format!("chat dictionary: {e}")))?;
         if files.len() != 1 {
             return Err(invalid("chat dictionary must have one file"));
@@ -48,12 +50,17 @@ impl Huffman {
     }
 
     pub fn new(lengths: &[u8]) -> Result<Self, ProtocolError> {
-        let lengths: [u8; 256] = lengths.try_into()
+        let lengths: [u8; 256] = lengths
+            .try_into()
             .map_err(|_| invalid("chat dictionary must contain 256 code lengths"))?;
         if lengths.iter().any(|&n| n > 32) || lengths.iter().all(|&n| n == 0) {
             return Err(invalid("invalid chat code length"));
         }
-        let mut codec = Self { lengths, codes: [0; 256], nodes: vec![Node::default()] };
+        let mut codec = Self {
+            lengths,
+            codes: [0; 256],
+            nodes: vec![Node::default()],
+        };
         let mut next = [0u32; 33];
         // RT4 assigns the next available prefix in symbol order. Sorting
         // the symbols by code length changes the wire dictionary.
@@ -132,8 +139,8 @@ impl Huffman {
                 if bit_position / 8 == out.len() {
                     out.push(0);
                 }
-                out[bit_position / 8] |= (((code >> (31 - depth)) & 1) as u8)
-                    << (7 - bit_position % 8);
+                out[bit_position / 8] |=
+                    (((code >> (31 - depth)) & 1) as u8) << (7 - bit_position % 8);
                 bit_position += 1;
             }
         }
@@ -154,7 +161,8 @@ impl Huffman {
         for _ in 0..count {
             let mut node = 0;
             loop {
-                let byte = *data.get(position / 8)
+                let byte = *data
+                    .get(position / 8)
                     .ok_or_else(|| invalid("truncated chat code"))?;
                 let branch = ((byte >> (7 - position % 8)) & 1) as usize;
                 position += 1;
@@ -172,7 +180,12 @@ impl Huffman {
         Ok(text)
     }
 
-    pub fn encode_public_chat(&self, text: &str, color: u8, effect: u8) -> Result<Vec<u8>, ProtocolError> {
+    pub fn encode_public_chat(
+        &self,
+        text: &str,
+        color: u8,
+        effect: u8,
+    ) -> Result<Vec<u8>, ProtocolError> {
         validate_public_chat(text, color, effect)?;
         let mut out = vec![color, effect];
         out.extend(self.encode_wordpack(text)?);
@@ -186,14 +199,23 @@ impl Huffman {
         let mut reader = PacketReader::new(data);
         let color = reader.read_u8()?;
         let effect = reader.read_u8()?;
-        let text = self.decode_wordpack(reader.read_bytes(reader.remaining())?, MAX_PUBLIC_CHAT_CHARS)?;
+        let text = self.decode_wordpack(
+            reader.read_bytes(reader.remaining())?,
+            MAX_PUBLIC_CHAT_CHARS,
+        )?;
         validate_public_chat(&text, color, effect)?;
-        Ok(PublicChat { color, effect, text })
+        Ok(PublicChat {
+            color,
+            effect,
+            text,
+        })
     }
 }
 
 fn validate_public_chat(text: &str, color: u8, effect: u8) -> Result<(), ProtocolError> {
-    if color > 11 || effect > 5 || text.trim().is_empty()
+    if color > 11
+        || effect > 5
+        || text.trim().is_empty()
         || text.chars().count() > MAX_PUBLIC_CHAT_CHARS
         || text.chars().any(char::is_control)
     {
@@ -203,16 +225,19 @@ fn validate_public_chat(text: &str, color: u8, effect: u8) -> Result<(), Protoco
 }
 
 const CP1252_EXTENSION: [char; 32] = [
-    '€', '?', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '?', 'Ž', '?',
-    '?', '‘', '’', '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '?', 'ž', 'Ÿ',
+    '€', '?', '‚', 'ƒ', '„', '…', '†', '‡', 'ˆ', '‰', 'Š', '‹', 'Œ', '?', 'Ž', '?', '?', '‘', '’',
+    '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '?', 'ž', 'Ÿ',
 ];
 
 fn encode_cp1252(ch: char) -> u8 {
     if (1..128).contains(&(ch as u32)) || (160..=255).contains(&(ch as u32)) {
         ch as u8
     } else {
-        CP1252_EXTENSION.iter().position(|&c| c == ch)
-            .map(|i| i as u8 + 128).unwrap_or(b'?')
+        CP1252_EXTENSION
+            .iter()
+            .position(|&c| c == ch)
+            .map(|i| i as u8 + 128)
+            .unwrap_or(b'?')
     }
 }
 
@@ -244,9 +269,14 @@ mod tests {
         let codec = Huffman::new(&[8; 256]).unwrap();
         let bytes = codec.encode_public_chat("café €", 11, 5).unwrap();
         assert_eq!(bytes, [11, 5, 6, b'c', b'a', b'f', 233, 32, 128]);
-        assert_eq!(codec.decode_public_chat(&bytes).unwrap(), PublicChat {
-            color: 11, effect: 5, text: "café €".into(),
-        });
+        assert_eq!(
+            codec.decode_public_chat(&bytes).unwrap(),
+            PublicChat {
+                color: 11,
+                effect: 5,
+                text: "café €".into(),
+            }
+        );
         assert!(codec.encode_public_chat(&"x".repeat(81), 0, 0).is_err());
         for text in ["", " ", "line\nbreak", "nul\0"] {
             assert!(codec.encode_public_chat(text, 0, 0).is_err());
@@ -281,7 +311,13 @@ mod tests {
         // Independently calculated from StringUtils' original codewords
         // and bit lengths at server revision 5740022364c92af0c6b9eb763d927e78bce16862.
         let vector = [0, 0, 11, 131, 140, 112, 253, 149, 138, 128];
-        assert_eq!(codec.encode_public_chat("hello world", 0, 0).unwrap(), vector);
-        assert_eq!(codec.decode_public_chat(&vector).unwrap().text, "hello world");
+        assert_eq!(
+            codec.encode_public_chat("hello world", 0, 0).unwrap(),
+            vector
+        );
+        assert_eq!(
+            codec.decode_public_chat(&vector).unwrap().text,
+            "hello world"
+        );
     }
 }
