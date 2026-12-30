@@ -895,7 +895,11 @@ mod native_cache_tests {
             }))
             .expect("female appearance");
         assert_ne!(male.mesh.verts, female.mesh.verts);
-        assert!(design_preview(&male.mesh).buf.iter().any(|&px| px != 0));
+        let male_preview = design_preview(&male.mesh);
+        let female_preview = design_preview(&female.mesh);
+        assert!(male_preview.buf.iter().any(|&px| px != 0));
+        assert!(female_preview.buf.iter().any(|&px| px != 0));
+        assert_ne!(male_preview.buf, female_preview.buf);
         let seq = cache.seq(819).expect("original walk sequence");
         let from_pose = |cache: &mut ModelCache, frame: u32| {
             let skeleton = cache.skeleton((frame >> 16) as u16).expect("walk skeleton");

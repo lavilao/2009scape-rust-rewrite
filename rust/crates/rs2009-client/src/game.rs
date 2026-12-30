@@ -2654,7 +2654,15 @@ impl GameState {
             let cx = layout.cells_x() + col * cell_w;
             screen.rect_outline(cx, strip_y, cell_w, cell_h, GRAY);
             if let Some(item) = self.equipment.iter().find(|i| i.slot as i32 == col) {
-                self.item_icons.draw(screen, font, item.item_id, item.amount, &item.name, [cx + 2, strip_y + 2, cell_w - 4, cell_h - 4], false);
+                self.item_icons.draw(
+                    screen,
+                    font,
+                    item.item_id,
+                    item.amount,
+                    &item.name,
+                    [cx + 2, strip_y + 2, cell_w - 4, cell_h - 4],
+                    false,
+                );
             }
         }
         let grid_y = layout.inventory_y();
@@ -2674,7 +2682,15 @@ impl GameState {
                 let cy = grid_y + row * cell_h;
                 screen.rect_outline(cx, cy, cell_w, cell_h, DARK);
                 if let Some(item) = self.inventory.iter().find(|i| i.slot == slot) {
-                    self.item_icons.draw(screen, font, item.item_id, item.amount, &item.name, [cx + 2, cy + 2, cell_w - 4, cell_h - 4], true);
+                    self.item_icons.draw(
+                        screen,
+                        font,
+                        item.item_id,
+                        item.amount,
+                        &item.name,
+                        [cx + 2, cy + 2, cell_w - 4, cell_h - 4],
+                        true,
+                    );
                 }
             }
         }
@@ -3838,7 +3854,15 @@ impl GameState {
             );
             let mut ry = y + 26;
             for entry in entries.iter().take(12) {
-                self.item_icons.draw(screen, font, entry.item_id, entry.amount, &entry.name, [x + 8, ry - 3, 24, 22], false);
+                self.item_icons.draw(
+                    screen,
+                    font,
+                    entry.item_id,
+                    entry.amount,
+                    &entry.name,
+                    [x + 8, ry - 3, 24, 22],
+                    false,
+                );
                 let label = format!(
                     "{} x{} — {}gp",
                     first_word(&entry.name),
@@ -3972,7 +3996,15 @@ impl GameState {
             );
             let mut ry = y + 26;
             for item in self.bank.iter().take(12) {
-                self.item_icons.draw(screen, font, item.item_id, item.amount, &item.name, [x + 8, ry - 3, 24, 22], false);
+                self.item_icons.draw(
+                    screen,
+                    font,
+                    item.item_id,
+                    item.amount,
+                    &item.name,
+                    [x + 8, ry - 3, 24, 22],
+                    false,
+                );
                 let label = if item.amount > 1 {
                     format!("{} x{}", first_word(&item.name), item.amount)
                 } else {
@@ -4390,10 +4422,7 @@ mod tests {
             for (index, (a, b)) in before.buf.iter().zip(&after.buf).enumerate() {
                 if a != b {
                     changed += 1;
-                    let (px, py) = (
-                        (index % before.width) as i32,
-                        (index / before.width) as i32,
-                    );
+                    let (px, py) = ((index % before.width) as i32, (index / before.width) as i32);
                     assert!((x..x + w).contains(&px));
                     assert!((y + 114..y + h).contains(&py));
                 }
@@ -4730,6 +4759,61 @@ mod tests {
         let mut font = Font::embedded();
         s.draw(&mut screen, &mut font);
         assert!(screen.differs_from(screen.buf[0], 0.02));
+    }
+
+    #[test]
+    #[ignore = "needs the original 530 cache packaged by the release workflow"]
+    fn real_cache_item_art_reaches_inventory_bank_and_shop_cells() {
+        let cache = std::env::var_os("RS2009_CACHE").expect("RS2009_CACHE");
+        let cache = std::path::Path::new(&cache);
+        let mut game = GameState::new(Some(cache), "Test".into(), "tester".into());
+        let items = vec![
+            InvItemView { slot: 0, item_id: 1277, amount: 1, name: "Bronze sword".into() },
+            InvItemView { slot: 1, item_id: 995, amount: 10000, name: "Coins".into() },
+            InvItemView { slot: 2, item_id: 1512, amount: 20, name: "Logs".into() },
+        ];
+        game.inventory = items.clone();
+        game.bank = items.clone();
+        game.inv_open = true;
+        let shop = Some((1, items.iter().map(|item| ShopEntryView {
+            item_id: item.item_id, amount: item.amount, price: 10, name: item.name.clone(),
+        }).collect()));
+        for (width, height) in [(640, 480), (1024, 768)] {
+            for panel in ["inventory", "bank", "shop"] {
+                game.bank_open = panel == "bank";
+                game.shop = if panel == "shop" { shop.clone() } else { None };
+                let mut art = Screen::new(width, height);
+                let mut fallback = Screen::new(width, height);
+                let mut font = Font::embedded();
+                game.item_icons = crate::item_icons::ItemIcons::new(Some(cache));
+                if panel == "inventory" {
+                    game.draw_item_panel(&mut art, &mut font);
+                } else {
+                    game.draw_overlays(&mut art, &mut font);
+                }
+                game.item_icons = crate::item_icons::ItemIcons::new(None);
+                if panel == "inventory" {
+                    game.draw_item_panel(&mut fallback, &mut font);
+                } else {
+                    game.draw_overlays(&mut fallback, &mut font);
+                }
+                let changed = art.buf.iter().zip(&fallback.buf).filter(|(a, b)| a != b).count();
+                assert!(changed > 50, "{panel} {width}x{height} should paint real item art");
+                if let Some(dir) = std::env::var_os("RS2009_SCREENSHOTS") {
+                    let dir = std::path::Path::new(&dir);
+                    std::fs::create_dir_all(dir).unwrap();
+                    for (label, screen) in [("art", &art), ("fallback", &fallback)] {
+                        let pixels: Vec<u8> = screen.buf.iter().flat_map(|&pixel| [
+                            (pixel >> 16) as u8, (pixel >> 8) as u8, pixel as u8, (pixel >> 24) as u8,
+                        ]).collect();
+                        image::save_buffer(
+                            dir.join(format!("item-{panel}-{width}x{height}-{label}.png")),
+                            &pixels, width as u32, height as u32, image::ColorType::Rgba8,
+                        ).unwrap();
+                    }
+                }
+            }
+        }
     }
 
     #[test]

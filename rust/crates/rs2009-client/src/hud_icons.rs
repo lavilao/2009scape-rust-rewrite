@@ -50,7 +50,14 @@ pub(crate) fn draw_chatbox(
     // Channel filtering and reporting are not wired yet. Keep the original
     // footer artwork and labels muted, without selected or On indicators.
     for (i, label) in [
-        "All", "Game", "Public", "Private", "Clan", "Trade", "Assist", "Report Abuse",
+        "All",
+        "Game",
+        "Public",
+        "Private",
+        "Clan",
+        "Trade",
+        "Assist",
+        "Report Abuse",
     ]
     .into_iter()
     .enumerate()
@@ -222,10 +229,7 @@ mod tests {
             assert_ne!(screen.buf[(y as usize + 10) * screen.width + 10], 0);
             for (index, &pixel) in screen.buf.iter().enumerate() {
                 if pixel != 0 {
-                    let (px, py) = (
-                        (index % screen.width) as i32,
-                        (index / screen.width) as i32,
-                    );
+                    let (px, py) = ((index % screen.width) as i32, (index / screen.width) as i32);
                     assert!((x..x + w).contains(&px) && (y..y + h).contains(&py));
                 }
             }

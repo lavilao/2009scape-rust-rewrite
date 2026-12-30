@@ -39,6 +39,7 @@ jobs:
 
       - name: cargo fmt --check
         id: formatting
+        continue-on-error: true
         run: |
           if ! cargo fmt --all -- --check; then
             cargo fmt --all
@@ -47,7 +48,7 @@ jobs:
           fi
 
       - name: Upload formatting corrections
-        if: failure() && steps.formatting.outcome == 'failure'
+        if: steps.formatting.outcome == 'failure'
         uses: actions/upload-artifact@v4
         with:
           name: rustfmt-patch
@@ -106,3 +107,7 @@ jobs:
             rust/target/release/rs2009-server
             rust/target/release/rs2009-client
             rust/target/release/rs2009-launcher
+
+      - name: Require clean formatting
+        if: always() && steps.formatting.outcome == 'failure'
+        run: exit 1
