@@ -122,11 +122,30 @@ pub const ENCLOSED: u8 = 230;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
-    SetLoc { pos: u8, shape: u8, id: u16 },
-    DelLoc { pos: u8, shape: u8 },
-    Add { pos: u8, id: u16, amount: u16 },
-    Count { pos: u8, id: u16, old: u16, new: u16 },
-    Remove { pos: u8, id: u16 },
+    SetLoc {
+        pos: u8,
+        shape: u8,
+        id: u16,
+    },
+    DelLoc {
+        pos: u8,
+        shape: u8,
+    },
+    Add {
+        pos: u8,
+        id: u16,
+        amount: u16,
+    },
+    Count {
+        pos: u8,
+        id: u16,
+        old: u16,
+        new: u16,
+    },
+    Remove {
+        pos: u8,
+        id: u16,
+    },
 }
 
 impl Change {
@@ -169,7 +188,11 @@ impl Change {
             // Projectile, area sound, animation and temporary attachment records
             // can share an enclosed update. Advance over each entire record.
             16 | 17 | 20 | 97 | 104 | 121 | 202 => {
-                let len = if op == 104 { 17 } else { FROM_SERVER[op as usize] as usize };
+                let len = if op == 104 {
+                    17
+                } else {
+                    FROM_SERVER[op as usize] as usize
+                };
                 r.read_bytes(len)?;
                 return Ok(None);
             }
@@ -218,7 +241,11 @@ mod tests {
 
     #[test]
     fn kotlin_scenery_and_ground_options() {
-        let t = Target { x: 3222, y: 3218, id: 0x89ab };
+        let t = Target {
+            x: 3222,
+            y: 3218,
+            id: 0x89ab,
+        };
         for (op, bytes) in [
             (254, [150, 12, 137, 43, 12, 146]),
             (194, [18, 12, 150, 12, 137, 171]),
@@ -237,17 +264,34 @@ mod tests {
     #[test]
     fn mixed_zone_skips_own_stack_and_consumes_all_records() {
         let data = [
-            176, 88, 135, 129, 0, 222, 4, 0, 227, 3, 97, 0, 0, 0, 0, 0,
-            33, 227, 3, 34, 0, 140, 179, 169, 35, 4, 124,
+            176, 88, 135, 129, 0, 222, 4, 0, 227, 3, 97, 0, 0, 0, 0, 0, 33, 227, 3, 34, 0, 140,
+            179, 169, 35, 4, 124,
         ];
         let (origin, records) = changes(ENCLOSED, &data, (0, 0), 1).unwrap();
         assert_eq!(origin, (40, 48));
-        assert_eq!(records, [
-            Change::Add { pos: 34, id: 995, amount: 12 },
-            Change::SetLoc { pos: 35, shape: 41, id: 1276 },
-        ]);
+        assert_eq!(
+            records,
+            [
+                Change::Add {
+                    pos: 34,
+                    id: 995,
+                    amount: 12
+                },
+                Change::SetLoc {
+                    pos: 35,
+                    shape: 41,
+                    id: 1276
+                },
+            ]
+        );
         assert!(changes(ENCLOSED, &data[..data.len() - 1], (0, 0), 1).is_err());
-        assert_eq!(changes(135, &data[3..10], (0, 0), 2).unwrap().1,
-            [Change::Add { pos: 34, id: 995, amount: 4 }]);
+        assert_eq!(
+            changes(135, &data[3..10], (0, 0), 2).unwrap().1,
+            [Change::Add {
+                pos: 34,
+                id: 995,
+                amount: 4
+            }]
+        );
     }
 }

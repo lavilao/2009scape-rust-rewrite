@@ -14,14 +14,20 @@ impl Zones {
         self.snapshot.clear();
         if let Some(cache) = cache {
             actions::placements(scene, cache, |t, loc| {
-                self.shapes.insert((t.x, t.y, t.id), loc.loc_type << 2 | loc.rotation);
+                self.shapes
+                    .insert((t.x, t.y, t.id), loc.loc_type << 2 | loc.rotation);
             });
         }
     }
 
     /// Refresh changed 8x8 chunks only. FULL clears old stacks before the
     /// enclosed records, including duplicate item ids sharing one tile.
-    pub(super) fn update(&mut self, w: &WorldState, scene: Scene, out: &mut Vec<u8>) -> io::Result<()> {
+    pub(super) fn update(
+        &mut self,
+        w: &WorldState,
+        scene: Scene,
+        out: &mut Vec<u8>,
+    ) -> io::Result<()> {
         let mut chunks = BTreeMap::<(u8, u8), Vec<u8>>::new();
         let mut add = |x: u16, y: u16, plane: u8, mut record: [u8; 6], n: usize| {
             let dx = x.wrapping_sub(scene.origin.0);
@@ -37,8 +43,16 @@ impl Zones {
         };
         for o in &w.objects {
             let p = o.position;
-            let mut shape = self.shapes.get(&(p.x, p.y, o.obj_id)).copied().unwrap_or(10 << 2);
-            if let Some(door) = w.doors.get(&(p.x, p.y, p.plane)).filter(|d| d.obj_id == o.obj_id) {
+            let mut shape = self
+                .shapes
+                .get(&(p.x, p.y, o.obj_id))
+                .copied()
+                .unwrap_or(10 << 2);
+            if let Some(door) = w
+                .doors
+                .get(&(p.x, p.y, p.plane))
+                .filter(|d| d.obj_id == o.obj_id)
+            {
                 shape = door.loc_type << 2 | ((door.rotation + u8::from(door.open)) & 3);
             }
             let id = match o.obj_id {
@@ -46,7 +60,13 @@ impl Zones {
                 id => id,
             };
             let [hi, lo] = (id ^ 128).to_be_bytes();
-            add(p.x, p.y, p.plane, [179, shape.wrapping_add(128), 0, hi, lo, 0], 5);
+            add(
+                p.x,
+                p.y,
+                p.plane,
+                [179, shape.wrapping_add(128), 0, hi, lo, 0],
+                5,
+            );
         }
         for item in &w.ground_items {
             let p = item.position;
@@ -73,7 +93,12 @@ impl Zones {
     }
 }
 
-pub(super) fn interact(w: &mut WorldState, name: &str, op: u8, data: &[u8]) -> Result<(), NetError> {
+pub(super) fn interact(
+    w: &mut WorldState,
+    name: &str,
+    op: u8,
+    data: &[u8],
+) -> Result<(), NetError> {
     let Target { x, y, id } = Target::decode(op, data)?;
     if op == actions::TAKE {
         w.pickup_item(name, x, y, id);
@@ -102,7 +127,11 @@ mod tests {
         w.login_player("farmer", "pw").unwrap();
         let tile = crate::world::p(3215, 3236);
         w.players.get_mut("farmer").unwrap().position = tile;
-        let scene = Scene::new(Tile { x: tile.x, y: tile.y, plane: 0 });
+        let scene = Scene::new(Tile {
+            x: tile.x,
+            y: tile.y,
+            plane: 0,
+        });
         let mut zones = Zones::default();
         let mut out = Vec::new();
         zones.update(&w, scene, &mut out).unwrap();
@@ -120,7 +149,11 @@ mod tests {
         w.spawn_ground_item(grain, 1, tile);
         zones.update(&w, scene, &mut out).unwrap();
         assert!(!out.is_empty());
-        let target = Target { x: tile.x, y: tile.y, id: grain };
+        let target = Target {
+            x: tile.x,
+            y: tile.y,
+            id: grain,
+        };
         let (op, data) = target.encode(actions::TAKE).unwrap();
         interact(&mut w, "farmer", op, &data).unwrap();
         assert_eq!(w.players["farmer"].count_item(grain), before + 2);

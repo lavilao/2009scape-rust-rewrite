@@ -3105,16 +3105,12 @@ impl WorldState {
             return false;
         };
         // find the item on that tile
-        let Some(pos) = self
-            .ground_items
-            .iter()
-            .position(|i| {
-                i.position.x == x
-                    && i.position.y == y
-                    && i.position.plane == player.position.plane
-                    && i.item_id == item_id
-            })
-        else {
+        let Some(pos) = self.ground_items.iter().position(|i| {
+            i.position.x == x
+                && i.position.y == y
+                && i.position.plane == player.position.plane
+                && i.item_id == item_id
+        }) else {
             return false; // already gone (or never existed)
         };
         let item = self.ground_items[pos];

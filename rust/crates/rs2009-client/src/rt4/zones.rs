@@ -23,26 +23,48 @@ impl Zones {
             actions::placements(scene, cache, |t, _| {
                 if crate::game::object_name(t.id) != "Object" {
                     self.base.push(ObjectView {
-                        x: t.x, y: t.y, plane: scene.tile.plane, obj_id: t.id, depleted: 0,
+                        x: t.x,
+                        y: t.y,
+                        plane: scene.tile.plane,
+                        obj_id: t.id,
+                        depleted: 0,
                     });
                 }
             });
         }
         self.objects.clone_from(&self.base);
-        [SessionEvent::ObjectList(self.objects.clone()), SessionEvent::GroundItemList(Vec::new())]
+        [
+            SessionEvent::ObjectList(self.objects.clone()),
+            SessionEvent::GroundItemList(Vec::new()),
+        ]
     }
 
     pub(super) fn click(&self, x: u16, y: u16) -> Option<(u8, Vec<u8>)> {
         let id = self.objects.iter().find(|o| o.x == x && o.y == y)?.obj_id;
-        let def = self.cache.as_ref().and_then(|cache| cache.loc_def(id).ok().flatten());
-        let slot = def.and_then(|d| {
-            d.actions.iter().position(|v| v.as_deref().is_some_and(|a| a.eq_ignore_ascii_case(crate::game::object_verb(id))))
-                .or_else(|| d.actions.iter().position(Option::is_some))
-        }).unwrap_or(0);
+        let def = self
+            .cache
+            .as_ref()
+            .and_then(|cache| cache.loc_def(id).ok().flatten());
+        let slot = def
+            .and_then(|d| {
+                d.actions
+                    .iter()
+                    .position(|v| {
+                        v.as_deref()
+                            .is_some_and(|a| a.eq_ignore_ascii_case(crate::game::object_verb(id)))
+                    })
+                    .or_else(|| d.actions.iter().position(Option::is_some))
+            })
+            .unwrap_or(0);
         Target { x, y, id }.encode(actions::SCENERY[slot])
     }
 
-    pub(super) fn receive(&mut self, scene: Scene, op: u8, data: &[u8]) -> Result<Vec<SessionEvent>, ProtocolError> {
+    pub(super) fn receive(
+        &mut self,
+        scene: Scene,
+        op: u8,
+        data: &[u8],
+    ) -> Result<Vec<SessionEvent>, ProtocolError> {
         let (origin, records) = actions::changes(op, data, self.origin, self.self_id)?;
         self.origin = origin;
         let mut objects = false;
@@ -57,14 +79,18 @@ impl Zones {
             let inside = |x: u16, y: u16| x.wrapping_sub(x0) < 8 && y.wrapping_sub(y0) < 8;
             self.ground.retain(|i| !inside(i.x, i.y));
             self.objects.retain(|o| !inside(o.x, o.y));
-            self.objects.extend(self.base.iter().copied().filter(|o| inside(o.x, o.y)));
+            self.objects
+                .extend(self.base.iter().copied().filter(|o| inside(o.x, o.y)));
             ground = true;
             objects = true;
         }
         for record in records {
             let pos = match record {
-                Change::SetLoc { pos, .. } | Change::DelLoc { pos, .. } | Change::Add { pos, .. }
-                | Change::Count { pos, .. } | Change::Remove { pos, .. } => pos,
+                Change::SetLoc { pos, .. }
+                | Change::DelLoc { pos, .. }
+                | Change::Add { pos, .. }
+                | Change::Count { pos, .. }
+                | Change::Remove { pos, .. } => pos,
             };
             let dx = (pos >> 4) & 7;
             let dy = pos & 7;
@@ -76,22 +102,40 @@ impl Zones {
                 Change::SetLoc { .. } | Change::DelLoc { .. } => {
                     self.objects.retain(|o| o.x != x || o.y != y);
                     if let Change::SetLoc { id, .. } = record {
-                        self.objects.push(ObjectView { x, y, plane, obj_id: id, depleted: u8::from(id == 1342) });
+                        self.objects.push(ObjectView {
+                            x,
+                            y,
+                            plane,
+                            obj_id: id,
+                            depleted: u8::from(id == 1342),
+                        });
                     }
                     objects = true;
                 }
                 Change::Add { id, amount, .. } => {
-                    self.ground.push(GroundItemView { x, y, plane, item_id: id, amount: amount.into() });
+                    self.ground.push(GroundItemView {
+                        x,
+                        y,
+                        plane,
+                        item_id: id,
+                        amount: amount.into(),
+                    });
                     ground = true;
                 }
                 Change::Count { id, old, new, .. } => {
-                    if let Some(i) = self.ground.iter_mut().find(|i| i.x == x && i.y == y && i.item_id == id && i.amount == u32::from(old)) {
+                    if let Some(i) = self.ground.iter_mut().find(|i| {
+                        i.x == x && i.y == y && i.item_id == id && i.amount == u32::from(old)
+                    }) {
                         i.amount = new.into();
                         ground = true;
                     }
                 }
                 Change::Remove { id, .. } => {
-                    if let Some(index) = self.ground.iter().position(|i| i.x == x && i.y == y && i.item_id == id) {
+                    if let Some(index) = self
+                        .ground
+                        .iter()
+                        .position(|i| i.x == x && i.y == y && i.item_id == id)
+                    {
                         self.ground.remove(index);
                         ground = true;
                     }
@@ -115,14 +159,30 @@ mod tests {
     #[test]
     fn enclosed_zone_supports_clicks_counts_and_removals() {
         let mut state = State::default();
-        let scene = Scene { origin: (3168, 3168), ..Scene::default() };
+        let scene = Scene {
+            origin: (3168, 3168),
+            ..Scene::default()
+        };
         let batch = [176, 80, 179, 168, 98, 4, 124, 33, 227, 3, 98, 0, 129];
         let events = state.zones.receive(scene, 230, &batch).unwrap();
         assert_eq!(events.len(), 2);
         let click = Command::ObjectAction { x: 3222, y: 3218 };
-        assert_eq!(state.encode(click.clone()), Some((254, vec![150, 12, 4, 124, 12, 146])));
-        assert_eq!(state.encode(Command::Pickup { x: 3222, y: 3218, item_id: 995 }), Some((66, vec![150, 12, 3, 227, 18, 12])));
-        state.zones.receive(scene, 14, &[98, 3, 227, 0, 1, 0, 3]).unwrap();
+        assert_eq!(
+            state.encode(click.clone()),
+            Some((254, vec![150, 12, 4, 124, 12, 146]))
+        );
+        assert_eq!(
+            state.encode(Command::Pickup {
+                x: 3222,
+                y: 3218,
+                item_id: 995
+            }),
+            Some((66, vec![150, 12, 3, 227, 18, 12]))
+        );
+        state
+            .zones
+            .receive(scene, 14, &[98, 3, 227, 0, 1, 0, 3])
+            .unwrap();
         assert_eq!(state.zones.ground[0].amount, 3);
         state.zones.receive(scene, 240, &[30, 3, 227]).unwrap();
         state.zones.receive(scene, 195, &[216, 98]).unwrap();
