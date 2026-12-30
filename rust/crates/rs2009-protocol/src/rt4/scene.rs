@@ -101,17 +101,21 @@ impl Scene {
     pub fn update(&mut self, data: &[u8]) -> Result<(), ProtocolError> {
         let mut r = PacketReader::new(data);
         r.start_bit_access();
+        self.read_self(&mut r).map(|_| ())
+    }
+    pub(super) fn read_self(&mut self, r: &mut PacketReader<'_>) -> Result<bool, ProtocolError> {
         let mut t = self.tile;
+        let mut mask = false;
         if r.read_bits(1)? != 0 {
             match r.read_bits(2)? {
-                0 => (),
+                0 => mask = true,
                 kind @ (1 | 2) => {
-                    let running = (data[0] >> 5) & 3 == 2 && r.read_bits(1)? != 0;
-                    step(&mut t, &mut r)?;
+                    let running = kind == 2 && r.read_bits(1)? != 0;
+                    step(&mut t, r)?;
                     if running {
-                        step(&mut t, &mut r)?;
+                        step(&mut t, r)?;
                     }
-                    r.read_bits(1)?;
+                    mask = r.read_bits(1)? != 0;
                 }
                 _ => {
                     t.y = self
@@ -121,7 +125,7 @@ impl Scene {
                         .ok_or_else(|| invalid("position"))?;
                     r.read_bits(1)?;
                     t.plane = r.read_bits(2)? as u8;
-                    r.read_bits(1)?;
+                    mask = r.read_bits(1)? != 0;
                     t.x = self
                         .origin
                         .0
@@ -131,10 +135,10 @@ impl Scene {
             }
         }
         self.tile = t;
-        Ok(())
+        Ok(mask)
     }
 }
-fn step(t: &mut Tile, r: &mut PacketReader<'_>) -> Result<(), ProtocolError> {
+pub(super) fn step(t: &mut Tile, r: &mut PacketReader<'_>) -> Result<(), ProtocolError> {
     let (dx, dy) = [
         (-1, 1),
         (0, 1),

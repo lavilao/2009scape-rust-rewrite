@@ -1648,7 +1648,7 @@ mod tests {
         for modern in [false, true] {
             for mode in [0u8, 1] {
                 let mut bytes = vec![0, 0, 0]; // three vertices without deltas
-                // Old models pack face flags after index types, type 1 before.
+                                               // Old models pack face flags after index types, type 1 before.
                 bytes.extend(if modern { [mode, 1] } else { [1, mode] });
                 bytes.extend([64, 65, 65, 0, 42]); // indices 0,1,2 and color
                 bytes.extend([0, 3, 0, 1, 0, 1, 0, 0, 0, 0]);

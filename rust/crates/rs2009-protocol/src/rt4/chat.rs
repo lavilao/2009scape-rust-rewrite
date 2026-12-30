@@ -229,7 +229,7 @@ const CP1252_EXTENSION: [char; 32] = [
     '“', '”', '•', '–', '—', '˜', '™', 'š', '›', 'œ', '?', 'ž', 'Ÿ',
 ];
 
-fn encode_cp1252(ch: char) -> u8 {
+pub(super) fn encode_cp1252(ch: char) -> u8 {
     if (1..128).contains(&(ch as u32)) || (160..=255).contains(&(ch as u32)) {
         ch as u8
     } else {
@@ -241,7 +241,7 @@ fn encode_cp1252(ch: char) -> u8 {
     }
 }
 
-fn decode_cp1252(byte: u8) -> char {
+pub(super) fn decode_cp1252(byte: u8) -> char {
     if (128..160).contains(&byte) {
         CP1252_EXTENSION[usize::from(byte - 128)]
     } else {

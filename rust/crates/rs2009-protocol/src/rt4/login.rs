@@ -51,7 +51,7 @@ pub fn name37(name: &str) -> Result<u64, ProtocolError> {
     }
     Ok(value)
 }
-fn unpack(mut n: u64) -> Result<String, ProtocolError> {
+pub(super) fn unpack(mut n: u64) -> Result<String, ProtocolError> {
     if n == 0 || n >= 37u64.pow(12) || n % 37 == 0 {
         return Err(invalid("invalid base37 name"));
     }

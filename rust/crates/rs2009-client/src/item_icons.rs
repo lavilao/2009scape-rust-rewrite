@@ -360,16 +360,18 @@ fn lighting(model: &ModelData, definition: &ItemDef) -> Vec<[i32; 3]> {
     let mut lights = vec![[ambient; 3]; model.tri.len()];
     for (i, &tri) in model.tri.iter().enumerate() {
         let [a, b, c] = tri.map(usize::from);
-        if [a,b,c].into_iter().any(|v| v >= sums.len()) {
+        if [a, b, c].into_iter().any(|v| v >= sums.len()) {
             continue;
         }
-        let edge = |v: usize| [&model.vx, &model.vy, &model.vz].map(|axis| axis[v].wrapping_sub(axis[a]));
+        let edge =
+            |v: usize| [&model.vx, &model.vy, &model.vz].map(|axis| axis[v].wrapping_sub(axis[a]));
         let u = edge(b);
         let v = edge(c);
         let mut normal = [0usize, 1, 2].map(|axis| {
             let j = (axis + 1) % 3;
             let k = (axis + 2) % 3;
-            u[j].wrapping_mul(v[k]).wrapping_sub(u[k].wrapping_mul(v[j]))
+            u[j].wrapping_mul(v[k])
+                .wrapping_sub(u[k].wrapping_mul(v[j]))
         });
         while normal.iter().any(|n| !(-8192..=8192).contains(n)) {
             normal = normal.map(|n| n >> 1);
@@ -378,10 +380,12 @@ fn lighting(model: &ModelData, definition: &ItemDef) -> Vec<[i32; 3]> {
         let [nx, ny, nz] = normal.map(|n| n * 256 / norm);
         let dot = -50 * nx - 10 * ny - 50 * nz;
         match model.tri_render_type.get(i).copied().unwrap_or(0) {
-            0 => for vertex in [a, b, c] {
-                sums[vertex].0 += i64::from(dot);
-                sums[vertex].1 += 1;
-            },
+            0 => {
+                for vertex in [a, b, c] {
+                    sums[vertex].0 += i64::from(dot);
+                    sums[vertex].1 += 1;
+                }
+            }
             1 => lights[i] = [ambient + dot / (scale + scale / 2); 3],
             _ => (),
         }
@@ -403,7 +407,12 @@ fn palette_color(base: u16, light: i32) -> u32 {
     pack(r, g, b)
 }
 
-fn project(mesh: &ModelData, definition: &ItemDef, cache: Option<&DiskCache>, colors: &TextureColors) -> Screen {
+fn project(
+    mesh: &ModelData,
+    definition: &ItemDef,
+    cache: Option<&DiskCache>,
+    colors: &TextureColors,
+) -> Screen {
     let mut screen = Screen::new(WIDTH, HEIGHT);
     let lights = lighting(mesh, definition);
     let mut textures = HashMap::new();
@@ -466,14 +475,20 @@ fn project(mesh: &ModelData, definition: &ItemDef, cache: Option<&DiskCache>, co
             continue;
         }
         let replace = |value, pairs: &[(u16, u16)]| {
-            pairs.iter().fold(value, |id, &(from, to)| if id == from { to } else { id })
+            pairs
+                .iter()
+                .fold(value, |id, &(from, to)| if id == from { to } else { id })
         };
         let mut base = replace(hsl, &definition.recolors);
         let texture = if let FaceMaterial::Texture(id) = material {
             let id = replace(id, &definition.retextures);
             base = colors.get(id).unwrap_or(base);
-            let pixels = textures.entry(id).or_insert_with(|| cache.and_then(|cache| render_texture(cache, id, 64)));
-            pixels.as_deref().zip(mesh.tri_uv.get(index).copied().flatten())
+            let pixels = textures
+                .entry(id)
+                .or_insert_with(|| cache.and_then(|cache| render_texture(cache, id, 64)));
+            pixels
+                .as_deref()
+                .zip(mesh.tri_uv.get(index).copied().flatten())
         } else {
             None
         };
@@ -496,18 +511,24 @@ fn project(mesh: &ModelData, definition: &ItemDef, cache: Option<&DiskCache>, co
                 let z = 1.0 / (weights[0] / a[2] + weights[1] / b[2] + weights[2] / c[2]);
                 let i = y * WIDTH + x;
                 if z < depth[i] {
-                    let intensity = (weights[0] * light[0] + weights[1] * light[1] + weights[2] * light[2]).round() as i32;
+                    let intensity =
+                        (weights[0] * light[0] + weights[1] * light[1] + weights[2] * light[2])
+                            .round() as i32;
                     let shade = if let Some((pixels, uv)) = texture {
                         let [tx, ty] = [0usize, 1].map(|axis| {
-                            let value = z * (weights[0] * uv[0][axis] / a[2]
-                                + weights[1] * uv[1][axis] / b[2]
-                                + weights[2] * uv[2][axis] / c[2]);
+                            let value = z
+                                * (weights[0] * uv[0][axis] / a[2]
+                                    + weights[1] * uv[1][axis] / b[2]
+                                    + weights[2] * uv[2][axis] / c[2]);
                             ((value * 64.0).floor() as i32).rem_euclid(64) as usize
                         });
                         let offset = (ty * 64 + tx) * 4;
-                        if pixels[offset + 3] == 0 { continue; }
+                        if pixels[offset + 3] == 0 {
+                            continue;
+                        }
                         let rgb = [0usize, 1, 2].map(|channel| {
-                            (i32::from(pixels[offset + channel]) * intensity.clamp(2, 126) / 128) as u8
+                            (i32::from(pixels[offset + channel]) * intensity.clamp(2, 126) / 128)
+                                as u8
                         });
                         pack(rgb[0], rgb[1], rgb[2])
                     } else {
@@ -613,7 +634,8 @@ mod tests {
     #[test]
     fn projection_uses_item_zoom_angles_and_offsets() {
         let mesh = triangle();
-        let project = |mesh: &ModelData, d: &ItemDef| project(mesh, d, None, &TextureColors::default());
+        let project =
+            |mesh: &ModelData, d: &ItemDef| project(mesh, d, None, &TextureColors::default());
         let mut d = ItemDef::default();
         let near = project(&mesh, &d);
         assert!(near.buf.contains(&palette_color(mesh.tri_color[0], 124)));

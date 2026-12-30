@@ -580,7 +580,7 @@ impl WorldState {
         self.send_to(username, &self.npc_list_frame_for(tile));
     }
 
-    pub(super) fn visible_design(player: &Player) -> Option<CharacterDesign> {
+    pub(crate) fn visible_design(player: &Player) -> Option<CharacterDesign> {
         let a = &player.appearance;
         a.kit_indices
             .map(|styles| CharacterDesign {

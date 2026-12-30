@@ -753,6 +753,7 @@ pub struct WorldState {
     /// Outbound channels per logged-in player (username keyed).
     pub sessions: HashMap<String, SessionSender>,
     nearby_sent: HashMap<String, Vec<u8>>,
+    rt4_sessions: std::collections::HashSet<String>,
     /// Items lying on the ground (NPC drops, player drops).
     pub ground_items: Vec<GroundItem>,
     /// Item definitions (upstream JSON data file or the classic fallback).
@@ -812,6 +813,7 @@ impl WorldState {
             ge,
             sessions: HashMap::new(),
             nearby_sent: HashMap::new(),
+            rt4_sessions: Default::default(),
             item_defs: ItemDefs::fallback(),
             shop_sold: HashMap::new(),
             shop_player_stock: HashMap::new(),
@@ -943,6 +945,7 @@ impl WorldState {
     /// Registers a session channel; returns whether the player was online.
     pub fn attach_session(&mut self, username: &str, sender: SessionSender) -> bool {
         if self.players.contains_key(username) {
+            self.rt4_sessions.remove(username);
             self.nearby_sent.remove(username);
             self.sessions.insert(username.to_string(), sender);
             true
@@ -951,7 +954,14 @@ impl WorldState {
         }
     }
 
+    pub(crate) fn attach_rt4(&mut self, username: &str, sender: SessionSender) {
+        if self.attach_session(username, sender) {
+            self.rt4_sessions.insert(username.to_string());
+        }
+    }
+
     pub fn detach_session(&mut self, username: &str) {
+        self.rt4_sessions.remove(username);
         self.sessions.remove(username);
         self.nearby_sent.remove(username);
     }
@@ -6467,6 +6477,9 @@ impl WorldState {
 
     fn stream_players(&mut self) {
         for (name, tx) in &self.sessions {
+            if self.rt4_sessions.contains(name) {
+                continue;
+            }
             let Some(viewer) = self.players.get(name) else {
                 continue;
             };
@@ -6665,7 +6678,10 @@ impl WorldState {
             if speaker.position.plane == viewer.position.plane
                 && chebyshev(&speaker.position, &viewer.position) <= 15
             {
-                let _ = tx.send(line.clone());
+                // The RT4 player mask also creates the history entry.
+                if !self.rt4_sessions.contains(name) {
+                    let _ = tx.send(line.clone());
+                }
                 let who = if name == username { "" } else { username };
                 let _ = tx.send(packets::encode_speech(who, text));
             }
@@ -6781,8 +6797,7 @@ impl WorldState {
         let uid = player.uid;
         rs2009_db::saves::store_save(&self.db, uid, &save).map_err(ServerError::Db)?;
         self.players.remove(username);
-        self.sessions.remove(username);
-        self.nearby_sent.remove(username);
+        self.detach_session(username);
         Ok(true)
     }
 
