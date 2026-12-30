@@ -967,6 +967,8 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
 /// recolours and placement.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LocDef {
+    /// Scenery menu options, kept in their original packet slot order.
+    pub actions: [Option<String>; 5],
     /// Model ids paired with [`Self::types`] (opcode 1) or combined (opcode 5).
     pub models: Vec<u16>,
     /// Loc types the models map to, when typed.
@@ -1089,7 +1091,10 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
                 let _ = d.u8()?;
             }
             30..=34 => {
-                let _ = d.string()?; // actions
+                let verb = d.string()?;
+                if !verb.is_empty() && !verb.eq_ignore_ascii_case("hidden") {
+                    def.actions[usize::from(op - 30)] = Some(verb);
+                }
             }
             40 => {
                 let len = d.u8()? as usize;

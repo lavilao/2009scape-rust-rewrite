@@ -3108,7 +3108,12 @@ impl WorldState {
         let Some(pos) = self
             .ground_items
             .iter()
-            .position(|i| i.position.x == x && i.position.y == y && i.item_id == item_id)
+            .position(|i| {
+                i.position.x == x
+                    && i.position.y == y
+                    && i.position.plane == player.position.plane
+                    && i.item_id == item_id
+            })
         else {
             return false; // already gone (or never existed)
         };
@@ -7525,6 +7530,13 @@ mod tests {
         world.login_player("faraway", "pw").unwrap();
         let (tx, _rx) = mpsc::unbounded_channel();
         world.attach_session("faraway", tx);
+        // An identical stack upstairs must not mask the one on this floor.
+        let upstairs = Position { plane: 1, ..SPAWN };
+        world.spawn_ground_item(ITEM_BONES, 1, upstairs);
+        assert!(!world.pickup_item("faraway", SPAWN.x, SPAWN.y, ITEM_BONES));
+        world.spawn_ground_item(ITEM_BONES, 1, SPAWN);
+        assert!(world.pickup_item("faraway", SPAWN.x, SPAWN.y, ITEM_BONES));
+        assert!(world.ground_items.iter().any(|i| i.position == upstairs));
         // item 10 tiles away: refused
         world.spawn_ground_item(ITEM_COINS, 5, p(3232, 3218));
         assert!(!world.pickup_item("faraway", 3232, 3218, ITEM_COINS));

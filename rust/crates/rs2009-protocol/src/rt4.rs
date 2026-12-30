@@ -1,5 +1,6 @@
 //! Opt-in interoperability with 2009scape's RT4 fork. Its game packets use
 //! plain opcode bytes (GlobalConfig.USE_ISAAC=false) and per-opcode lengths.
+pub mod actions;
 pub mod broadcast;
 pub mod cache;
 pub mod chat;

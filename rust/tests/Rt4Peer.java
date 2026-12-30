@@ -76,7 +76,8 @@ class Rt4Peer {
 
     static byte[] frame(DataInputStream in, int op) throws IOException {
         int length = switch (op) {
-            case 32, 105, 162, 225 -> in.readUnsignedShort();
+            case 112 -> 2;
+            case 32, 105, 162, 225, 230 -> in.readUnsignedShort();
             case 70 -> in.readUnsignedByte();
             case 145 -> 5;
             case 155 -> 9;

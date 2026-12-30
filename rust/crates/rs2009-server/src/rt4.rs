@@ -1,5 +1,6 @@
 //! Loopback RT4 transport. Authentication, gameplay, ticks and persistence
 //! belong to the same WorldState as the native sessions.
+mod zones;
 use crate::{net::NetError, WorldState, WorldStateHandle, GAME_TICK_MS};
 use rs2009_db::accounts::LoginResult;
 use rs2009_protocol::{
@@ -270,6 +271,7 @@ fn interfaces(out: &mut Vec<u8>, login: &login::Login) -> io::Result<()> {
 }
 #[derive(Default)]
 struct View {
+    zones: zones::Zones,
     players: rt4::broadcast::Broadcast,
     scene: Scene,
     npcs: Vec<u8>,
@@ -297,6 +299,7 @@ impl View {
         let moved = tile != self.scene.tile;
         if login.is_some() || self.scene.needs_rebuild(tile) {
             self.scene = Scene::new(tile);
+            self.zones.rebuild(self.scene, cache);
             let empty = Default::default();
             let keys = cache.map(DiskCache::region_keys).unwrap_or(&empty);
             send(out, 162, &self.scene.rebuild(keys))?;
@@ -344,6 +347,7 @@ impl View {
             send(out, 32, &snapshot)?;
             self.npcs = snapshot;
         }
+        self.zones.update(w, self.scene, out)?;
         let mut panels = Vec::new();
         for (id, &level) in p.skills.levels().iter().enumerate() {
             send(
@@ -379,6 +383,7 @@ fn command(
 ) -> Result<bool, NetError> {
     let mut r = PacketReader::new(data);
     match op {
+        254 | 194 | 84 | 247 | 170 | 66 => zones::interact(w, name, op, data)?,
         215 | 39 | 77 => {
             let (x, y, run) = rt4::decode_walk(data, op == 39)?;
             w.set_walk_target(name, x, y, run);
