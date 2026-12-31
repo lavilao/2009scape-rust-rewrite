@@ -1,6 +1,7 @@
 use super::*;
 use crate::skills::SkillSet;
 use rs2009_protocol::adventures::routes::ROUTES;
+mod kandarin;
 const USER: &str = "traveller";
 fn world() -> WorldState {
     let mut w = WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
