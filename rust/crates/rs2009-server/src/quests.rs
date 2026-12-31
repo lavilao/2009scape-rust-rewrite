@@ -73,6 +73,9 @@ pub mod quest_id {
     pub const THE_GOLEM: u8 = 207;
     pub const THE_TOURIST_TRAP: u8 = 208;
     pub const ICTHLARINS_LITTLE_HELPER: u8 = 209;
+    pub const PLAGUE_CITY: u8 = 210;
+    pub const WATCHTOWER: u8 = 211;
+    pub const DESERT_TREASURE: u8 = 212;
 }
 
 /// Quest stage sentinels.

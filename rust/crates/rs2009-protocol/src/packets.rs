@@ -110,6 +110,9 @@ pub mod item_action {
     pub const CHECK: u8 = 14;
     /// Preach from a filled god book (#108).
     pub const PREACH: u8 = 15;
+    pub const LAY_TRAP: u8 = 16;
+    pub const RELEASE: u8 = 17;
+    pub const SUMMON: u8 = 18;
 }
 
 /// Server → client: darkness overlay in a dark zone (#110). Payload

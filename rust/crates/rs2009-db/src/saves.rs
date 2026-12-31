@@ -128,6 +128,22 @@ impl BankSettings {
     }
 }
 
+/// Pets age only while following. Familiar cargo remains claimable after a disconnect.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Pet {
+    pub age: u32,
+    pub hunger: u16,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Summoning {
+    pub cat: Option<Pet>,
+    pub dog: Option<Pet>,
+    pub cargo: Vec<ItemStack>,
+    /// Fractional experience left over after the world rate is applied.
+    pub tenths: u8,
+}
+
 /// The serializable player save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerSave {
@@ -156,6 +172,8 @@ pub struct PlayerSave {
     pub run_energy: u8,
     #[serde(default = "full_special_energy")]
     pub special_energy: u8,
+    #[serde(default)]
+    pub spellbook: u8,
     /// Quest stages: (quest id, stage; 0 = not started, 100 = complete).
     #[serde(default)]
     pub quests: Vec<(u8, u8)>,
@@ -164,6 +182,11 @@ pub struct PlayerSave {
     pub quest_points: u16,
     #[serde(default)]
     pub slayer: Slayer,
+    /// Reusable gear from active Hunter traps, returned when reconnecting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hunter_gear: Vec<u16>,
+    #[serde(default)]
+    pub summoning: Summoning,
     /// Boss kill counters (#111): (boss family ordinal, kills). Entries with
     /// zero kills are not stored; older saves default to an empty list.
     #[serde(default)]
@@ -274,9 +297,12 @@ impl Default for PlayerSave {
             bank_settings: BankSettings::default(),
             run_energy: 100,
             special_energy: full_special_energy(),
+            spellbook: 0,
             quests: Vec::new(),
             quest_points: 0,
             slayer: Slayer::default(),
+            hunter_gear: Vec::new(),
+            summoning: Summoning::default(),
             boss_kills: Vec::new(),
             god_book: no_god_book(),
             god_pages: 0,

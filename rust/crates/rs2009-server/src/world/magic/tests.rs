@@ -1,0 +1,339 @@
+use super::*;
+use crate::skills::xp_for_level;
+use rs2009_config::WorldProps;
+use rs2009_db::{saves::ItemStack, Db};
+use rs2009_protocol::packets::{
+    self,
+    skill_id::{MAGIC, SMITHING},
+};
+use tokio::sync::mpsc;
+
+const USER: &str = "wizard";
+fn world(level: u8) -> WorldState {
+    let mut w = WorldState::new(WorldProps::default(), Db::open_in_memory().unwrap());
+    w.terrain = None;
+    w.props.xp_rates_enabled = false;
+    w.login_player(USER, "pw").unwrap();
+    player(&mut w)
+        .skills
+        .add_xp(MAGIC, f64::from(xp_for_level(level)), 1.0);
+    player(&mut w).inventory.clear();
+    w
+}
+fn player(w: &mut WorldState) -> &mut Player {
+    w.players.get_mut(USER).unwrap()
+}
+fn pack(w: &mut WorldState, items: &[(u16, u32)]) {
+    let p = player(w);
+    p.inventory.clear();
+    for &(id, n) in items {
+        assert!(p.add_item(id, n));
+    }
+}
+fn cast(w: &mut WorldState, command: &str) {
+    w.chat(USER, &format!("::spell {command}"));
+}
+fn scenery_action(w: &mut WorldState, id: u16) {
+    let (_, pos) = scenery().find(|&(obj, _)| obj == id).unwrap();
+    player(w).position = pos;
+    assert!(w.object_action(USER, pos.x, pos.y));
+}
+
+#[test]
+fn teleport_checks_level_runes_and_teleblock_before_moving_and_paying() {
+    let mut w = world(24);
+    let start = w.players[USER].position;
+    pack(&mut w, &[(554, 1), (556, 3), (563, 1)]);
+    cast(&mut w, "Varrock");
+    assert_eq!(w.players[USER].position, start);
+    assert_eq!(w.players[USER].count_item(563), 1);
+    player(&mut w)
+        .skills
+        .add_xp(MAGIC, f64::from(xp_for_level(25) - xp_for_level(24)), 1.0);
+    player(&mut w).teleblock_ticks = 1;
+    cast(&mut w, "Varrock");
+    assert_eq!(w.players[USER].position, start);
+    assert_eq!(w.players[USER].count_item(563), 1);
+    w.step_tick();
+    player(&mut w).inventory.pop();
+    cast(&mut w, "Varrock");
+    assert_eq!(w.players[USER].position, start);
+    assert_eq!(w.players[USER].count_item(556), 3);
+    player(&mut w).add_item(563, 1);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    w.attach_session(USER, tx);
+    cast(&mut w, "Varrock");
+    let p = &w.players[USER];
+    assert_eq!(
+        p.position,
+        Position {
+            x: 3213,
+            y: 3424,
+            plane: 0
+        }
+    );
+    assert!(p.inventory.is_empty());
+    assert_eq!(p.skills.xp[MAGIC], xp_for_level(25) + 35);
+    let frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(frames.contains(&packets::encode_player_pos(3213, 3424, 0)));
+    assert!(frames.contains(&packets::encode_inventory(&[])));
+}
+
+#[test]
+fn standard_destinations_require_their_quests_and_cooldown() {
+    let mut w = world(58);
+    for (name, x, y, quest) in [
+        ("Lumbridge", 3221, 3219, None),
+        ("Falador", 2965, 3378, None),
+        ("Camelot", 2758, 3478, None),
+        ("Ardougne", 2662, 3307, Some(q::PLAGUE_CITY)),
+        ("Watchtower", 2549, 3112, Some(q::WATCHTOWER)),
+    ] {
+        let costs = SPELLS[lookup(name).unwrap()].runes;
+        pack(&mut w, costs);
+        if let Some(id) = quest {
+            cast(&mut w, name);
+            assert_eq!(w.players[USER].count_item(563), 2);
+            player(&mut w).quests.insert(id, STAGE_COMPLETE);
+        }
+        cast(&mut w, name);
+        assert_eq!(w.players[USER].position, Position { x, y, plane: 0 });
+        assert!(w.players[USER].inventory.is_empty());
+        pack(&mut w, costs);
+        cast(&mut w, name);
+        assert!(!w.players[USER].inventory.is_empty());
+        w.tick_count += 5;
+    }
+}
+
+#[test]
+fn high_alchemy_converts_exactly_one_item_and_rolls_back_bad_targets_and_overflow() {
+    let mut w = world(55);
+    w.item_defs = ItemDefs::load(std::path::Path::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../game/data/item_configs.json"
+    )))
+    .unwrap();
+    pack(&mut w, &[(554, 5), (561, 1), (1333, 1), (995, 10)]);
+    let before = w.players[USER].inventory.clone();
+    for invalid in [
+        "High Alchemy 3:1277",
+        "High Alchemy 4:995",
+        "High Alchemy 0",
+        "High Alchemy 29",
+    ] {
+        cast(&mut w, invalid);
+        assert_eq!(w.players[USER].inventory, before);
+        assert_eq!(w.players[USER].skills.xp[MAGIC], xp_for_level(55));
+    }
+    cast(&mut w, "High Alchemy 3:1333");
+    assert_eq!(
+        w.players[USER].inventory,
+        [ItemStack {
+            id: 995,
+            amount: 15370
+        }]
+    );
+    assert_eq!(w.players[USER].skills.xp[MAGIC], xp_for_level(55) + 65);
+    w.tick_count += 5;
+    player(&mut w).equipment.push(ItemStack {
+        id: 1387,
+        amount: 1,
+    });
+    pack(&mut w, &[(1277, 1), (561, 1), (995, u32::MAX)]);
+    let before = w.players[USER].inventory.clone();
+    cast(&mut w, "lowalch 1");
+    assert_eq!(w.players[USER].inventory, before);
+    player(&mut w).inventory.pop();
+    cast(&mut w, "lowalch 1");
+    assert_eq!(
+        w.players[USER].inventory,
+        [ItemStack {
+            id: 995,
+            amount: 10
+        }]
+    );
+}
+
+#[test]
+fn superheat_enchant_and_charge_orb_validate_inputs_and_proximity() {
+    let mut w = world(66);
+    pack(&mut w, &[(440, 1), (453, 2), (554, 4), (561, 1)]);
+    cast(&mut w, "Superheat 1");
+    assert_eq!(w.players[USER].count_item(561), 1);
+    player(&mut w)
+        .skills
+        .add_xp(SMITHING, f64::from(xp_for_level(30)), 1.0);
+    cast(&mut w, "Superheat 1");
+    assert_eq!(
+        w.players[USER].inventory,
+        [ItemStack {
+            id: 2353,
+            amount: 1
+        }]
+    );
+    assert!(w.players[USER].skills.xp[SMITHING] > xp_for_level(30));
+    w.tick_count += 5;
+    pack(&mut w, &[(1637, 1), (564, 1), (555, 1)]);
+    cast(&mut w, "Enchant 1 1:1637");
+    assert_eq!(w.players[USER].count_item(2550), 1);
+    for (orb, rune, object, result) in [
+        ("Air Orb", 556, 2152, 573),
+        ("Earth Orb", 557, 29415, 575),
+        ("Fire Orb", 554, 2153, 569),
+        ("Water Orb", 555, 2151, 571),
+    ] {
+        w.tick_count += 5;
+        pack(&mut w, &[(567, 1), (564, 3), (rune, 30)]);
+        cast(&mut w, orb);
+        assert_eq!(w.players[USER].count_item(567), 1);
+        scenery_action(&mut w, object);
+        assert_eq!(
+            w.players[USER].inventory,
+            [ItemStack {
+                id: result,
+                amount: 1
+            }]
+        );
+    }
+}
+
+#[test]
+fn changing_spellbooks_checks_unlocks_updates_native_session_and_persists() {
+    let mut w = world(99);
+    scenery_action(&mut w, 6552);
+    assert_eq!(w.players[USER].spellbook, STANDARD);
+    player(&mut w)
+        .quests
+        .insert(q::DESERT_TREASURE, STAGE_COMPLETE);
+    scenery_action(&mut w, 6552);
+    assert_eq!(w.players[USER].spellbook, ANCIENT);
+    pack(&mut w, &[(554, 1), (556, 1), (563, 2)]);
+    cast(&mut w, "Paddewwa");
+    assert_eq!(
+        w.players[USER].position,
+        Position {
+            x: 3098,
+            y: 9882,
+            plane: 0
+        }
+    );
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    w.attach_session(USER, tx);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|f| f == [OPCODE_BOOK, ANCIENT]));
+    player(&mut w)
+        .quests
+        .insert(q::LUNAR_DIPLOMACY, STAGE_COMPLETE);
+    scenery_action(&mut w, 17010);
+    assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|f| f == [OPCODE_BOOK, LUNAR]));
+    pack(&mut w, &[(229, 1), (9075, 1), (555, 3), (554, 1)]);
+    cast(&mut w, "Humidify");
+    assert_eq!(w.players[USER].count_item(227), 1);
+    scenery_action(&mut w, 17010);
+    assert_eq!(w.players[USER].spellbook, STANDARD);
+}
+
+#[test]
+fn elemental_tiers_use_fixed_max_hits_and_charge_one_cast() {
+    let mut w = world(99);
+    for (tier, max_hits) in [
+        ("Strike", [2, 4, 6, 8]),
+        ("Bolt", [9, 10, 11, 12]),
+        ("Blast", [13, 14, 15, 16]),
+        ("Wave", [17, 18, 19, 20]),
+    ] {
+        for (element, expected) in ["Wind", "Water", "Earth", "Fire"].into_iter().zip(max_hits) {
+            let name = format!("{element} {tier}");
+            let index = lookup(&name).unwrap() as u8;
+            pack(&mut w, super::super::spell_runes(index));
+            cast(&mut w, &name);
+            assert_eq!(w.players[USER].spell, index);
+            let (_, max) = combat(player(&mut w), index, 1, 0).unwrap();
+            assert_eq!(max, expected);
+            assert!(w.players[USER].inventory.is_empty());
+            assert!(combat(player(&mut w), index, 1, 5).is_err());
+        }
+    }
+    let index = lookup("fire wave").unwrap() as u8;
+    assert_eq!(
+        super::super::spell_runes(index),
+        &[(565, 1), (554, 7), (556, 5)]
+    );
+}
+
+#[test]
+fn combat_tick_applies_timed_curse_and_bind_then_stops_when_out_of_runes() {
+    let mut w = world(80);
+    let npc = w.npcs.iter_mut().find(|n| n.npc_id == 1).unwrap();
+    npc.hp = 100;
+    npc.wander_cooldown = 200;
+    let (id, pos) = (npc.index, npc.position);
+    player(&mut w).position = Position {
+        x: pos.x + 3,
+        ..pos
+    };
+    for (name, ticks) in [("Curse", 0), ("Bind", 9), ("Snare", 17), ("Entangle", 25)] {
+        pack(&mut w, SPELLS[lookup(name).unwrap()].runes);
+        cast(&mut w, name);
+        assert!(w.attack_npc(USER, id));
+        w.step_tick();
+        assert!(w.players[USER].inventory.is_empty());
+        assert_eq!(w.players[USER].combat_target, None);
+        assert_eq!(w.players[USER].spell, u8::MAX);
+        if ticks == 0 {
+            assert_eq!(w.hexes[&id].defence, 5);
+        } else {
+            assert_eq!(w.hexes[&id].frozen_until, w.tick_count + ticks);
+        }
+        for _ in 0..ticks.max(5) {
+            w.step_tick();
+        }
+    }
+    while w.tick_count < 101 {
+        w.step_tick();
+    }
+    assert!(!w.hexes.contains_key(&id));
+    pack(&mut w, &[(556, 1), (558, 1)]);
+    cast(&mut w, "wind");
+    assert!(w.attack_npc(USER, id));
+    for _ in 0..6 {
+        w.step_tick();
+    }
+    let p = &w.players[USER];
+    assert!(p.inventory.is_empty());
+    assert_eq!(p.combat_target, None);
+    assert_eq!(p.position.x, pos.x + 3);
+    assert_eq!(p.skills.xp[skill_id::ATTACK], 0);
+}
+
+#[test]
+fn ancient_impacts_apply_poison_attack_drain_healing_and_ice_lock() {
+    let mut w = world(99);
+    let npc = &mut w.npcs[0];
+    let p = w.players.get_mut(USER).unwrap();
+    p.current_hp = 1;
+    for name in ["Smoke Blitz", "Shadow Burst", "Blood Rush", "Ice Barrage"] {
+        impact(p, npc, SPELLS[lookup(name).unwrap()], 12, 10, &mut w.hexes);
+    }
+    assert_eq!(npc.poison_severity, 20);
+    assert_eq!(npc.poison_owner, Some(p.uid));
+    assert_eq!(w.hexes[&npc.index].attack, 10);
+    assert_eq!(w.hexes[&npc.index].frozen_until, 42);
+    assert_eq!(p.current_hp, 4);
+}
+
+#[test]
+fn applying_a_second_curse_does_not_refresh_the_first() {
+    let mut w = world(99);
+    let npc = &mut w.npcs[0];
+    let p = w.players.get_mut(USER).unwrap();
+    for (name, tick) in [("Stun", 10), ("Weaken", 20)] {
+        impact(p, npc, SPELLS[lookup(name).unwrap()], 0, tick, &mut w.hexes);
+    }
+    let h = w.hexes.get_mut(&npc.index).unwrap();
+    assert!(h.active(110));
+    assert_eq!((h.attack, h.strength), (0, 5));
+    assert!(!h.active(120));
+}

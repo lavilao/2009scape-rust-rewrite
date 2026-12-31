@@ -1580,3 +1580,106 @@ fn bank_pin_and_noted_items_over_tcp() {
     assert_eq!(peer.count(1512), 0);
     peer.send(Command::Logout);
 }
+
+#[test]
+fn summoning_infusion_special_and_logout_over_tcp() {
+    use rs2009_db::{
+        accounts::{create_account, IronManMode, Rights},
+        saves::{store_save, ItemStack, Position},
+        PlayerSave,
+    };
+    use rs2009_protocol::{
+        packets::{item_action::SUMMON, skill_id::SUMMONING},
+        summoning::{GREEN, MOUND, POUCH, SHARDS},
+    };
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let db = Db::open_in_memory().unwrap();
+    for name in ["summoner", "observer"] {
+        let account =
+            create_account(&db, name, "hunter2pass", Rights::Player, IronManMode::None).unwrap();
+        let mut save = PlayerSave {
+            position: Position {
+                x: 2925,
+                y: 3443,
+                plane: 0,
+            },
+            inventory: vec![
+                ItemStack {
+                    id: POUCH,
+                    amount: 2,
+                },
+                ItemStack {
+                    id: SHARDS,
+                    amount: 94,
+                },
+                ItemStack {
+                    id: GREEN,
+                    amount: 2,
+                },
+                ItemStack {
+                    id: 6032,
+                    amount: 1,
+                },
+                ItemStack {
+                    id: 6032,
+                    amount: 1,
+                },
+            ],
+            ..PlayerSave::default()
+        };
+        save.xp[SUMMONING] = rs2009_server::skills::xp_for_level(28) as i32;
+        store_save(&db, account.uid, &save).unwrap();
+    }
+    let server = rt.block_on(boot_with_db(db));
+    let mut player = Peer::login(server.ports.0, "summoner");
+    let mut observer = Peer::login(server.ports.0, "observer");
+    for operation in [0, 0, 1] {
+        player.send(Command::ObjectAction { x: 2925, y: 3442 });
+        for option in [operation, 3, 0] {
+            player
+                .wait(
+                    |e| matches!(e,SessionEvent::Dialogue(d) if d.name=="Summoning obelisk"),
+                    10,
+                )
+                .expect("obelisk menu");
+            player.send(Command::DialogueChoice(option));
+        }
+        player
+            .wait(|e| matches!(e, SessionEvent::Inventory(_)), 10)
+            .expect("crafted item");
+    }
+    assert_eq!(player.count(MOUND.pouch), 1);
+    assert_eq!(player.count(MOUND.scroll), 10);
+    player.send(Command::ItemAction {
+        slot: player.slot_of(MOUND.pouch),
+        action: SUMMON,
+    });
+    let Some(SessionEvent::NpcUpdate(f)) = observer.wait(
+        |e| matches!(e,SessionEvent::NpcUpdate(n) if n.npc_id==MOUND.npc),
+        10,
+    ) else {
+        panic!("missing follower")
+    };
+    player
+        .wait(|e| matches!(e, SessionEvent::Inventory(_)), 10)
+        .expect("spent pouch");
+    player.send(Command::ItemAction {
+        slot: player.slot_of(MOUND.scroll),
+        action: SUMMON,
+    });
+    player
+        .wait(
+            |e| matches!(e,SessionEvent::Inventory(items) if items.iter().any(|s|s.item_id==6032)),
+            10,
+        )
+        .expect("generated compost");
+    assert_eq!(player.count(MOUND.scroll), 9);
+    player.send(Command::Logout);
+    observer
+        .wait(
+            |e| matches!(e,SessionEvent::NpcRemove(id) if *id==f.index),
+            10,
+        )
+        .expect("follower removed at logout");
+    observer.send(Command::Logout);
+}

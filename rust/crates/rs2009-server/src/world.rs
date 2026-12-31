@@ -27,8 +27,11 @@ use tokio::sync::mpsc;
 mod bank;
 mod exchange;
 pub(crate) mod farming;
+pub(crate) mod hunter;
+mod magic;
 mod slayer;
 mod social;
+pub(crate) mod summoning;
 pub(crate) mod travel;
 mod tutorial;
 
@@ -164,6 +167,15 @@ pub struct NpcDef {
 pub fn npc_def(npc_id: u16) -> NpcDef {
     // npc ids verified against the real 530 cache definitions
     // (rs2009-protocol reads them from index 18)
+    if let Some(name) = rs2009_protocol::hunter::npc_label(npc_id) {
+        return NpcDef {
+            name,
+            max_hp: 0,
+            max_hit: 0,
+            xp: 0.0,
+            retaliates: false,
+        };
+    }
     if let Some(master) = slayer::master(npc_id) {
         return NpcDef {
             name: master.name,
@@ -435,6 +447,7 @@ impl LiveNpc {
 pub fn is_talkable(npc_id: u16) -> bool {
     rs2009_protocol::exchange::is_clerk(npc_id)
         || tutorial::tutor_name(npc_id).is_some()
+        || hunter::handler(npc_id)
         || slayer::master(npc_id).is_some()
         || farming::worker(npc_id)
         || travel::is_operator(npc_id)
@@ -499,7 +512,11 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         });
     }
     // authoritative curated actors (quest + shop keepers)
-    for (npc_id, position) in curated.into_iter().chain(slayer::CAVERN) {
+    for (npc_id, position) in curated
+        .into_iter()
+        .chain(slayer::CAVERN)
+        .chain(hunter::spawns())
+    {
         let key = (npc_id, position.x, position.y, position.plane);
         if !seen.insert(key) {
             continue;
@@ -605,11 +622,15 @@ pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
             }
         }
     }
+    summoning::drops(npc_id, rng.gen_range(0..100), &mut drops);
     drops
 }
 
 /// Classic item names for server messages (mirrored client-side for labels).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(label) = rs2009_protocol::summoning::item_label(id) {
+        return label;
+    }
     match id {
         995 => "Coins",
         526 => "Bones",
@@ -622,10 +643,10 @@ pub fn item_name(id: u16) -> &'static str {
         1171 => "Wooden shield",
         841 => "Shortbow",
         882 => "Bronze arrows",
-        554 => "Air rune",
+        554 => "Fire rune",
         555 => "Water rune",
-        556 => "Earth rune",
-        557 => "Fire rune",
+        556 => "Air rune",
+        557 => "Earth rune",
         558 => "Mind rune",
         559 => "Body rune",
         1511 => "Logs",
@@ -788,6 +809,7 @@ pub struct WorldState {
     pub sessions: HashMap<String, SessionSender>,
     nearby_sent: HashMap<String, Vec<u8>>,
     bank_notes: bank::Notes,
+    hexes: HashMap<u16, magic::Hex>,
     social: social::Channels,
     rt4_sessions: std::collections::HashSet<String>,
     /// Items lying on the ground (NPC drops, player drops).
@@ -851,6 +873,7 @@ impl WorldState {
             sessions: HashMap::new(),
             nearby_sent: HashMap::new(),
             bank_notes: bank::Notes::fallback(),
+            hexes: HashMap::new(),
             social: Default::default(),
             rt4_sessions: Default::default(),
             item_defs: ItemDefs::fallback(),
@@ -911,6 +934,9 @@ impl WorldState {
                     .chain(travel::scenery())
                     .chain(farming::scenery())
                     .chain(slayer::scenery())
+                    .chain(summoning::scenery())
+                    .chain(hunter::scenery())
+                    .chain(magic::scenery())
                     .map(|(obj_id, position)| LiveObject {
                         obj_id,
                         position,
@@ -993,6 +1019,10 @@ impl WorldState {
             self.sessions.insert(username.to_string(), sender);
             self.social_login(username);
             self.bank_login(username);
+            let book = self.players[username].spellbook;
+            if book != rs2009_protocol::magic::STANDARD {
+                self.send_to(username, &[rs2009_protocol::magic::OPCODE_BOOK, book]);
+            }
             let settings = self.players[username].combat_settings;
             if settings != packets::CombatSettings::default() {
                 self.send_to(username, &settings.frame());
@@ -1044,6 +1074,7 @@ impl WorldState {
             .iter()
             .filter(|n| n.alive() && chebyshev(&n.position, &center) <= VIEW)
             .map(|n| n.view())
+            .chain(self.follower_views(center))
             .collect();
         packets::encode_npc_list(&views)
     }
@@ -1152,12 +1183,14 @@ impl WorldState {
         self.tick_count = self.tick_count.wrapping_add(1);
         self.tick_players();
         self.tick_npcs();
+        self.tick_followers();
         if self.tick_count % 5 == 0 {
             self.stream_npcs();
         }
         self.tick_combat();
         self.tick_ground_items();
         self.tick_objects();
+        self.tick_hunter();
         self.tick_skilling();
         self.tick_farming();
         self.tick_fires();
@@ -1562,6 +1595,7 @@ impl WorldState {
     /// rest at the death tile under a 2-minute gravestone, clears conditions
     /// and respawns the player (#75).
     pub fn kill_player(&mut self, username: &str) {
+        self.dismiss_follower(username);
         self.disarm_special(username);
         let Some(player) = self.players.get(username) else {
             return;
@@ -2068,6 +2102,15 @@ impl WorldState {
                 self.send_to(username, &[packets::OPCODE_OPEN_BANK]);
                 return true;
             }
+            if self.magic_scenery(username, obj_id) {
+                return true;
+            }
+            if self.hunter_scenery(username, obj_id, pos) {
+                return true;
+            }
+            if self.summoning_obelisk(username, obj_id, pos) {
+                return true;
+            }
             if self.climb_slayer(username, obj_id, pos) {
                 return true;
             }
@@ -2538,10 +2581,12 @@ impl WorldState {
         let player_positions: Vec<Position> = self.players.values().map(|p| p.position).collect();
         let mut updates: Vec<(NpcView,)> = Vec::new();
         let mut removals: Vec<u16> = Vec::new();
+        self.hexes.retain(|_, hex| hex.active(tick));
         let mut poison_deaths = Vec::new();
         for npc in self.npcs.iter_mut() {
             if let Some(at) = npc.respawn_at {
                 if tick >= at {
+                    self.hexes.remove(&npc.index);
                     npc.respawn_at = None;
                     npc.hp = npc.max_hp();
                     npc.poison_ticks = 0;
@@ -2587,8 +2632,12 @@ impl WorldState {
                     npc.poison_ticks -= 1;
                 }
             }
-            // wander only when not in a fight
-            if npc.target.is_some() {
+            if npc.target.is_some()
+                || self
+                    .hexes
+                    .get(&npc.index)
+                    .is_some_and(|h| h.frozen_until > tick)
+            {
                 continue;
             }
             if npc.wander_cooldown > 0 {
@@ -2644,7 +2693,7 @@ impl WorldState {
 
     fn tick_combat(&mut self) {
         let tick = self.tick_count;
-        let mut spent_ammo = Vec::new();
+        let mut spent_items = Vec::new();
         let mut ammo_drops = Vec::new();
         // player -> npc combat
         let mut npc_updates: Vec<NpcView> = Vec::new();
@@ -2759,6 +2808,7 @@ impl WorldState {
                 continue;
             }
             let mut shot = None;
+            let mut cast = None;
             let (max, skill, sequence, speed) = match style {
                 CombatStyle::Melee => {
                     let strength = player.skills.levels()[skill_id::STRENGTH];
@@ -2801,23 +2851,22 @@ impl WorldState {
                     (volley.max, skill_id::RANGED, volley.sequence, volley.speed)
                 }
                 CombatStyle::Magic(sp) => {
-                    let level = player.skills.levels()[skill_id::MAGIC];
-                    let max = (sp as u32 + 1) * 2 + (level as u32 / 20);
-                    if !spell_runes(sp)
-                        .iter()
-                        .all(|(rune, count)| player.count_item(*rune) >= *count)
-                    {
-                        chat.push((
-                            name.clone(),
-                            "You have no runes left for that spell.".into(),
-                        ));
-                        player.combat_target = None;
+                    if tick < player.next_cast {
                         continue;
                     }
-                    for (rune, count) in spell_runes(sp) {
-                        remove_items(player, *rune, *count);
+                    match magic::combat(player, sp, npc_id, tick) {
+                        Ok((spell, max)) => {
+                            spent_items.push(name.clone());
+                            xp_gains.push((name.clone(), skill_id::MAGIC, spell.xp));
+                            cast = Some(spell);
+                            (max, skill_id::MAGIC, spell.sequence, 5)
+                        }
+                        Err(reason) => {
+                            chat.push((name.clone(), reason.into()));
+                            player.combat_target = None;
+                            continue;
+                        }
                     }
-                    (max, skill_id::MAGIC, 711, 4)
                 }
             };
             // Quick Smash is an extra strike and leaves the normal swing timer running.
@@ -2825,18 +2874,26 @@ impl WorldState {
                 player.combat_cooldown = speed;
             }
             let mut rng = rand::thread_rng();
+            let drain = self.hexes.get(&target_idx).map_or(0, |h| h.defence);
             let hits = if shot.is_some() || special.is_some() {
                 ranged::roll_hits(
                     player,
                     &self.item_defs,
-                    npc_id,
+                    f64::from(crate::npcdata::stats(npc_id).map_or(1, |n| n.defence))
+                        * (1.0 - f64::from(drain) / 100.0),
                     max,
                     shot,
                     special,
                     &mut rng,
                 )
             } else {
-                [rng.gen_range(0..=max), 0]
+                // Ordinary strikes use a single damage roll. Reduced Defence
+                // gives a matching chance to retry an otherwise missed hit.
+                let mut hit = rng.gen_range(0..=max);
+                if hit == 0 && drain > 0 && rng.gen_ratio(u32::from(drain), 100) {
+                    hit = rng.gen_range(0..=max);
+                }
+                [hit, 0]
             };
             if let Some(volley) = shot {
                 if let Some(drop) = volley.consume(player, &self.item_defs, &mut rng) {
@@ -2844,7 +2901,7 @@ impl WorldState {
                         ammo_drops.push((drop, npc_pos));
                     }
                 }
-                spent_ammo.push(name.clone());
+                spent_items.push(name.clone());
             }
             if let Some(spec) = special {
                 player.combat_settings.armed = false;
@@ -2855,7 +2912,7 @@ impl WorldState {
                 chat.push((name.clone(), format!("You use {}!", spec.label())));
             }
             animations.push((name.clone(), special.map_or(sequence, Special::sequence)));
-            let dmg = if shot.is_some() || special.is_some() {
+            let dmg = if cast.is_some() || shot.is_some() || special.is_some() {
                 (hits[0] + hits[1]).min(npc.hp.max(0) as u32)
             } else {
                 hits[0]
@@ -2869,6 +2926,14 @@ impl WorldState {
                     .find(|n| n.index == target_idx)
                     .expect("npc exists");
                 npc.hp -= dmg as i16;
+                if let Some(spell) = cast {
+                    magic::impact(player, npc, spell, dmg, tick, &mut self.hexes);
+                }
+                if player.follower.is_some() {
+                    if let Some(line) = summoning::assist(player, npc, tick, rng.gen()) {
+                        chat.push((name.clone(), line));
+                    }
+                }
                 if def.retaliates {
                     npc.target = Some(name.clone());
                 }
@@ -2894,7 +2959,9 @@ impl WorldState {
                     name.clone(),
                     format!("You {verb} the {} for {dmg} damage.", def.name),
                 ));
-                if style == CombatStyle::Ranged
+                if cast.is_some() {
+                    xp_gains.push((name.clone(), skill, dmg as f64 * 2.0));
+                } else if style == CombatStyle::Ranged
                     && player.combat_settings.stance == packets::Stance::LongRange
                 {
                     xp_gains.push((name.clone(), skill_id::DEFENCE, dmg as f64 * 2.0));
@@ -2906,6 +2973,11 @@ impl WorldState {
                     name.clone(),
                     rs2009_protocol::packets::skill_id::HITPOINTS,
                     (dmg as f64 * 4.0) / 3.0,
+                ));
+            } else if let Some(spell) = cast.filter(|_| player.spell == 255) {
+                chat.push((
+                    name.clone(),
+                    format!("You cast {} on the {}.", spell.name, def.name),
                 ));
             } else {
                 chat.push((name.clone(), format!("You miss the {}.", def.name)));
@@ -3001,7 +3073,7 @@ impl WorldState {
             }
         }
 
-        for name in spent_ammo {
+        for name in spent_items {
             self.send_item_panels(&name);
         }
         for (drop, position) in ammo_drops {
@@ -3040,7 +3112,12 @@ impl WorldState {
             if def.max_hit == 0 {
                 continue;
             }
-            let dmg = rand::thread_rng().gen_range(0..=def.max_hit);
+            let mut rng = rand::thread_rng();
+            let dmg = match self.hexes.get(&npc.index) {
+                Some(h) if rng.gen_ratio(u32::from(h.attack), 100) => 0,
+                Some(h) => rng.gen_range(0..=def.max_hit * (100 - u32::from(h.strength)) / 100),
+                None => rng.gen_range(0..=def.max_hit),
+            };
             player.current_hp -= dmg as i32;
             chat.push((
                 target.clone(),
@@ -3192,7 +3269,8 @@ impl WorldState {
         };
         // attack clicks on talkables that aren't combat targets (cows with a
         // bucket, sheep with shears during the quest) convert to interactions
-        if matches!(npc.npc_id, 42 | 43 | 5148..=5165)
+        if hunter::handler(npc.npc_id)
+            || matches!(npc.npc_id, 42 | 43 | 5148..=5165)
             || (matches!(npc.npc_id, 81 | 955 | 1767 | 3309)
                 && self
                     .players
@@ -3638,6 +3716,9 @@ impl WorldState {
             let _ = bank_open;
         }
         match action {
+            packets::item_action::LAY_TRAP => self.lay_trap(username, slot),
+            packets::item_action::RELEASE => self.release_jar(username, slot),
+            packets::item_action::SUMMON => self.summon_item(username, slot),
             packets::item_action::EQUIP => self.equip_item(username, slot),
             packets::item_action::UNEQUIP => self.unequip_item(username, slot),
             packets::item_action::DROP => self.drop_item(username, slot),
@@ -5062,6 +5143,9 @@ impl WorldState {
     /// shop opening, shearing or milking, depending on the NPC and the
     /// player's pack. Returns true when the click was handled.
     pub fn talk_to(&mut self, username: &str, index: u16) -> bool {
+        if self.own_follower(username, index) {
+            return true;
+        }
         if let Some(p) = self.players.get_mut(username) {
             p.pending_travel = None;
             p.pending_farm = None;
@@ -5077,7 +5161,10 @@ impl WorldState {
             return true;
         }
         if let Some(player) = self.players.get_mut(username) {
-            if matches!(player.dialogue, Some((_, slayer::DIALOGUE, _))) {
+            if matches!(
+                player.dialogue,
+                Some((_, slayer::DIALOGUE | summoning::DIALOGUE, _))
+            ) {
                 player.dialogue = None;
             }
         }
@@ -5129,6 +5216,9 @@ impl WorldState {
             return true;
         }
         if travel::is_operator(npc_id) && self.start_travel(username, index, npc_pos) {
+            return true;
+        }
+        if self.hunter_npc(username, index, npc_id) {
             return true;
         }
         if let Some(master) = slayer::master(npc_id) {
@@ -5415,6 +5505,10 @@ impl WorldState {
         };
         if quest == slayer::DIALOGUE {
             self.slayer_choice(username, index, node_id, option);
+            return;
+        }
+        if quest == summoning::DIALOGUE {
+            self.summoning_choice(username, index, node_id, option);
             return;
         }
         let Some(player) = self.players.get(username) else {
@@ -6681,6 +6775,7 @@ impl WorldState {
             return;
         }
         if let Some(cmd) = text.strip_prefix("::") {
+            let cmd = cmd.trim_start();
             let mut parts = cmd.split_whitespace();
             match (parts.next().unwrap_or(""), parts.next()) {
                 ("trade", Some(name)) => {
@@ -6707,6 +6802,8 @@ impl WorldState {
                     };
                     self.message(username, &format!("Run energy: {}", player.run_energy));
                 }
+                ("hunter", _) => self.hunter_status(username),
+                ("summon", action) => self.summon_command(username, action, parts.next()),
                 ("slayer", _) => self.slayer_status(username),
                 ("npcs", _) => {
                     let alive = self.npcs.iter().filter(|n| n.alive()).count();
@@ -6794,36 +6891,7 @@ impl WorldState {
                         );
                     }
                 }
-                ("spell", Some(arg)) => {
-                    let spell = match arg {
-                        "wind" => 0u8,
-                        "water" => 1,
-                        "earth" => 2,
-                        "fire" => 3,
-                        "off" => 255,
-                        _ => {
-                            self.message(username, "Usage: ::spell wind|water|earth|fire|off");
-                            return;
-                        }
-                    };
-                    let Some(player) = self.players.get_mut(username) else {
-                        return;
-                    };
-                    player.spell = spell;
-                    if spell != 255 && player.combat_settings.armed {
-                        player.combat_settings.armed = false;
-                        let frame = player.combat_settings.frame();
-                        self.send_to(username, &frame);
-                    }
-                    let label = match spell {
-                        0 => "Wind Strike",
-                        1 => "Water Strike",
-                        2 => "Earth Strike",
-                        3 => "Fire Strike",
-                        _ => "none (melee)",
-                    };
-                    self.message(username, &format!("Selected spell: {label}."));
-                }
+                ("spell", _) => self.cast(username, &cmd["spell".len()..]),
                 (unknown, _) => {
                     self.message(username, &format!("Unknown command: {unknown}"));
                 }
@@ -6961,12 +7029,14 @@ impl WorldState {
         }
         // Return escrow items before the save is taken.
         self.cancel_trade_for(username, "The other player left the trade.");
+        self.dismiss_follower(username);
         let Some(player) = self.players.get(username) else {
             return Ok(false);
         };
         let save = player.to_save();
         let uid = player.uid;
         rs2009_db::saves::store_save(&self.db, uid, &save).map_err(ServerError::Db)?;
+        self.hunter_logout(username);
         self.players.remove(username);
         self.detach_session(username);
         Ok(true)
@@ -6994,6 +7064,20 @@ impl WorldState {
         } else {
             rate
         };
+        if skill == skill_id::SUMMONING && base_xp > 0.0 {
+            let scaled = ((base_xp * rate * 10.0).round() as u64)
+                .saturating_add(u64::from(player.summoning.tenths));
+            player.summoning.tenths = (scaled % 10) as u8;
+            if scaled < 10 {
+                return Some(SkillGain {
+                    skill,
+                    xp_gained: 0,
+                    level_up: false,
+                    new_level: player.skills.levels()[skill],
+                });
+            }
+            return Some(player.skills.add_xp(skill, (scaled / 10) as f64, 1.0));
+        }
         Some(player.skills.add_xp(skill, base_xp, rate))
     }
 
@@ -7267,20 +7351,15 @@ fn cook_backpack(player: &mut Player, on_range: bool) -> Option<(String, f64)> {
 pub enum CombatStyle {
     Melee,
     Ranged,
-    /// The spell tier: 0 Wind, 1 Water, 2 Earth, 3 Fire strike.
+    /// Index into the shared spell catalogue.
     Magic(u8),
 }
 
-/// A ranged weapon remains ranged without ammo so empty quivers cannot
-/// cause a melee attack. A selected spell with its runes takes priority.
+/// A selected spell or bow keeps its style even if supplies run out. A
+/// failed cast must stop combat before a melee attack can be attempted.
 pub fn combat_style(player: &Player, _defs: &ItemDefs) -> CombatStyle {
-    if player.spell <= 3 {
-        let runes_ok = spell_runes(player.spell)
-            .iter()
-            .all(|(rune, count)| player.count_item(*rune) >= *count);
-        if runes_ok {
-            return CombatStyle::Magic(player.spell);
-        }
+    if player.spell != u8::MAX {
+        return CombatStyle::Magic(player.spell);
     }
     if ranged::weapon(player).is_some() {
         return CombatStyle::Ranged;
@@ -7288,14 +7367,11 @@ pub fn combat_style(player: &Player, _defs: &ItemDefs) -> CombatStyle {
     CombatStyle::Melee
 }
 
-/// Rune costs per strike spell: [(item id, count)].
+/// Rune costs for a catalogue entry, before equipped staff substitutions.
 pub fn spell_runes(spell: u8) -> &'static [(u16, u32)] {
-    match spell {
-        0 => &[(558, 1), (556, 1)],           // Wind strike: 1 mind, 1 air
-        1 => &[(558, 1), (556, 1), (555, 1)], // Water strike
-        2 => &[(558, 1), (556, 1), (557, 1)], // Earth strike
-        _ => &[(558, 1), (556, 1), (554, 2)], // Fire strike
-    }
+    rs2009_protocol::magic::SPELLS
+        .get(usize::from(spell))
+        .map_or(&[], |s| s.runes)
 }
 
 #[cfg(test)]

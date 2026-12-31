@@ -332,6 +332,12 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             let mut r = PacketReader::new(payload);
             r.read_jagstr10().ok().map(SessionEvent::Message)
         }
+        rs2009_protocol::magic::OPCODE_BOOK => match payload {
+            &[book] if usize::from(book) < rs2009_protocol::magic::BOOKS.len() => {
+                Some(SessionEvent::Spellbook(book))
+            }
+            _ => None,
+        },
         packets::OPCODE_COMBAT_SETTINGS => {
             packets::CombatSettings::decode(payload).map(SessionEvent::CombatSettings)
         }
@@ -427,6 +433,18 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
 mod tests {
     use super::*;
     use rs2009_protocol::packets::NpcView;
+
+    #[test]
+    fn magic_book_event_requires_a_known_book() {
+        use rs2009_protocol::magic::{LUNAR, OPCODE_BOOK};
+        assert_eq!(
+            decode_event(OPCODE_BOOK, &[LUNAR]),
+            Some(SessionEvent::Spellbook(LUNAR))
+        );
+        for payload in [&[][..], &[3], &[1, 0]] {
+            assert_eq!(decode_event(OPCODE_BOOK, payload), None);
+        }
+    }
 
     #[test]
     fn event_decoding_of_all_frame_kinds() {

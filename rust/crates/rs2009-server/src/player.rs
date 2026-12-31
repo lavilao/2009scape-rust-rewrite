@@ -80,12 +80,16 @@ pub struct Player {
     /// Quest points earned.
     pub quest_points: u16,
     pub slayer: rs2009_db::saves::Slayer,
+    pub(crate) hunt: crate::world::hunter::Hunt,
+    pub(crate) summoning: rs2009_db::saves::Summoning,
+    pub(crate) follower: Option<crate::world::summoning::Follower>,
     /// Remaining prayer points (drained by active prayers).
     pub prayer_points: u8,
     /// Active prayers: bit 0 attack, bit 1 strength, bit 2 defence.
     pub active_prayers: u8,
-    /// Selected combat spell: 0 Wind, 1 Water, 2 Earth, 3 Fire strike;
-    /// 255 = none (melee).
+    pub spellbook: u8,
+    pub next_cast: u64,
+    /// Autocast catalogue index, or 255 for weapon combat.
     pub spell: u8,
     /// Log chosen with a knife, waiting for the fletching option (#65).
     pub pending_fletch: Option<u16>,
@@ -188,9 +192,18 @@ impl Player {
             quests: save.quests.iter().copied().collect(),
             quest_points: save.quest_points,
             slayer: save.slayer,
+            hunt: crate::world::hunter::Hunt::recover(&save.hunter_gear),
+            summoning: save.summoning.clone(),
+            follower: None,
             prayer_points: xp[skill_id::PRAYER].max(0) as u8, // level-derived; refined below
             active_prayers: 0,
             spell: 255,
+            spellbook: if save.spellbook <= 2 {
+                save.spellbook
+            } else {
+                0
+            },
+            next_cast: 0,
             pending_fletch: None,
             pending_lamp: None,
             pending_jewellery: None,
@@ -220,6 +233,7 @@ impl Player {
             freeze_ticks: save.freeze_ticks,
             teleblock_ticks: save.teleblock_ticks,
         };
+        player.recover_traps();
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
         player.prayer_points = player.skills.levels()[skill_id::PRAYER];
@@ -243,9 +257,12 @@ impl Player {
             bank_settings: self.bank_settings.clone(),
             run_energy: self.run_energy,
             special_energy: self.combat_settings.energy,
+            spellbook: self.spellbook,
             quests: self.quests.iter().map(|(q, s)| (*q, *s)).collect(),
             quest_points: self.quest_points,
             slayer: self.slayer,
+            hunter_gear: self.hunt.returns(),
+            summoning: self.summoning.clone(),
             boss_kills: self
                 .boss_kills
                 .iter()
@@ -312,7 +329,10 @@ impl Player {
 
     /// True for items that merge into one stack (coins, runes, arrows).
     pub fn stackable(item_id: u16) -> bool {
-        matches!(item_id, 995 | 554..=562 | 5096..=5106 | 5280..=5324 | 12148 | 12176 | 14589)
+        if crate::world::summoning::stackable(item_id) {
+            return true;
+        }
+        matches!(item_id, 10033 | 10034 | 10087..=10091 | 10105 | 10109 | 995 | 554..=566 | 9075 | 5096..=5106 | 5280..=5324 | 12148 | 12176 | 14589)
             || crate::ranged::stackable(item_id)
     }
 

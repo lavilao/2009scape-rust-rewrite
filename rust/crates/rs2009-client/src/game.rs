@@ -3,6 +3,7 @@
 
 mod bank;
 mod exchange;
+mod magic;
 mod social;
 
 use crate::actor_heading::{ActorHeading, Stride};
@@ -134,6 +135,7 @@ pub enum SessionEvent {
     LoginFailed(u8),
     Message(String),
     RunEnergy(u8),
+    Spellbook(u8),
     CombatSettings(rs2009_protocol::packets::CombatSettings),
     Overlay(u8),
     Skill {
@@ -180,6 +182,12 @@ pub enum SessionEvent {
 
 /// Classic NPC id → display name (client-side mirror of the server table).
 pub fn npc_name(npc_id: u16) -> &'static str {
+    if let Some(name) = rs2009_protocol::summoning::npc_label(npc_id) {
+        return name;
+    }
+    if let Some(name) = rs2009_protocol::hunter::npc_label(npc_id) {
+        return name;
+    }
     // ids verified against the real 530 cache npc definitions (index 18)
     match npc_id {
         6528..=6531 => "Grand Exchange clerk",
@@ -310,7 +318,44 @@ pub fn npc_name(npc_id: u16) -> &'static str {
 
 /// Classic item id → label (client-side mirror of the server names).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(name) = rs2009_protocol::summoning::item_label(id) {
+        return name;
+    }
     match id {
+        946 => "Knife",
+        9978 => "Raw bird meat",
+        10006 => "Bird snare",
+        10008 => "Box trap",
+        10010 => "Butterfly net",
+        10012 => "Butterfly jar",
+        10014 => "Black warlock",
+        10016 => "Snowy knight",
+        10018 => "Sapphire glacialis",
+        10020 => "Ruby harvest",
+        10033 => "Chinchompa",
+        10034 => "Red chinchompa",
+        10087..=10091 => "Coloured feathers",
+        10092 => "Ferret",
+        10105 => "Kebbit spike",
+        10109 => "Kebbit teeth",
+        10113 => "Kebbit claws",
+        10115 => "Dark kebbit fur",
+        10125 => "Spotted kebbit fur",
+        10127 => "Dashing kebbit fur",
+        10129 => "Barb-tail harpoon",
+        10146 => "Orange salamander",
+        10147 => "Red salamander",
+        10148 => "Black salamander",
+        10149 => "Swamp lizard",
+        11238..=11256 if id % 2 == 0 => {
+            rs2009_protocol::hunter::IMPLINGS[usize::from((id - 11238) / 2)]
+        }
+        11259 => "Magic butterfly net",
+        11260 => "Impling jar",
+        12535 => "Raw pawya meat",
+        12551 => "Baby platypus",
+        12567 => "Diseased kebbit fur",
+        rs2009_protocol::hunter::VINE => "Withered vine",
         4155 => "Enchanted gem",
         4156 => "Mirror shield",
         4158 => "Leaf-bladed spear",
@@ -341,6 +386,19 @@ pub fn item_name(id: u16) -> &'static str {
         557 => "Earth rune",
         558 => "Mind rune",
         559 => "Body rune",
+        560 => "Death rune",
+        561 => "Nature rune",
+        562 => "Chaos rune",
+        563 => "Law rune",
+        564 => "Cosmic rune",
+        565 => "Blood rune",
+        566 => "Soul rune",
+        9075 => "Astral rune",
+        567 => "Unpowered orb",
+        569 => "Fire orb",
+        571 => "Water orb",
+        573 => "Air orb",
+        575 => "Earth orb",
         1511 => "Logs",
         1521 => "Oak logs",
         317 => "Raw shrimps",
@@ -504,7 +562,13 @@ pub fn item_examine(id: u16) -> &'static str {
 
 /// The real left-click verb for a world object id (issue #92).
 pub fn object_verb(obj_id: u16) -> &'static str {
+    if let Some((_, verb)) = rs2009_protocol::hunter::trap_label(obj_id) {
+        return verb;
+    }
     match obj_id {
+        2151..=2153 | 29415 => "Charge",
+        6552 | 17010 => "Pray-at",
+        rs2009_protocol::summoning::OBELISK => "Infuse",
         9398 => "Deposit",
         7836..=7839 => "Use",
         172 => "Fill watering can",
@@ -653,7 +717,17 @@ pub fn is_pickpocketable(npc_id: u16) -> bool {
 
 /// The display name of a seeded world object (issue #92).
 pub fn object_name(obj_id: u16) -> &'static str {
+    if let Some((label, _)) = rs2009_protocol::hunter::trap_label(obj_id) {
+        return label;
+    }
     match obj_id {
+        2151 => "Water obelisk",
+        2152 => "Air obelisk",
+        2153 => "Fire obelisk",
+        29415 => "Earth obelisk",
+        6552 => "Ancient altar",
+        17010 => "Astral altar",
+        rs2009_protocol::summoning::OBELISK => "Summoning obelisk",
         9398 => "Bank deposit box",
         7836..=7839 => "Compost bin",
         172 => "Water barrel",
@@ -798,7 +872,7 @@ fn movement_anims(npc_id: u16) -> (Option<u16>, Option<u16>, Option<u16>, Option
     }
 }
 
-fn is_door(id: u16) -> bool {
+pub(crate) fn is_door(id: u16) -> bool {
     const DOOR_OBJ_IDS: &[u16] = &[
         12348, 12349, 12350, 36844, 36845, 36846, 36847, 36848, 36912, 36913, 36914, 36915, 36916,
     ];
@@ -818,6 +892,9 @@ pub fn depleted_object_id(obj_id: u16) -> Option<u16> {
 /// bones buried, logs lit, raw food cooked, everything else equips.
 pub fn item_action_for(item_id: u16) -> u8 {
     match item_id {
+        _ if rs2009_protocol::summoning::action(item_id).is_some() => item_action::SUMMON,
+        10006 | 10008 => item_action::LAY_TRAP,
+        _ if rs2009_protocol::hunter::filled_jar(item_id).is_some() => item_action::RELEASE,
         // cooked food
         315 | 319 | 325 | 333 | 339 | 347 | 355 | 361 | 373 | 379 | 385 | 1969 | 2309 => {
             item_action::EAT
@@ -872,6 +949,9 @@ pub fn item_action_label(item_id: u16) -> &'static str {
         item_action::LOCATE => "Locate",
         item_action::CLEAN => "Clean",
         item_action::EXTINGUISH => "Extinguish",
+        item_action::SUMMON => rs2009_protocol::summoning::action(item_id).unwrap_or("Use"),
+        item_action::LAY_TRAP => "Lay",
+        item_action::RELEASE => "Release",
         item_action::CHECK => "Check",
         item_action::PREACH => "Preach",
         item_action::SMELT => "Smelt",
@@ -1389,6 +1469,7 @@ pub struct GameState {
     pub equipment_open: bool,
     pub(crate) extra_tab: Option<u8>,
     pub(crate) run_enabled: bool,
+    magic: magic::Panel,
     pub combat_settings: rs2009_protocol::packets::CombatSettings,
     pub price_open: bool,
     pub notes_open: bool,
@@ -1477,6 +1558,7 @@ impl GameState {
             equipment_open: false,
             extra_tab: None,
             run_enabled: false,
+            magic: Default::default(),
             combat_settings: Default::default(),
             price_open: false,
             notes_open: false,
@@ -1551,6 +1633,7 @@ impl GameState {
             }
             SessionEvent::Message(text) => self.push_chat(&text),
             SessionEvent::RunEnergy(e) => self.run_energy = e,
+            SessionEvent::Spellbook(book) => self.magic = magic::Panel::new(book),
             SessionEvent::CombatSettings(settings) => self.combat_settings = settings,
             SessionEvent::Overlay(id) => self.overlay = id,
             SessionEvent::Skill { skill, level, xp } => {
@@ -1743,6 +1826,7 @@ impl GameState {
         sy: f32,
         shift: bool,
     ) -> Option<Command> {
+        self.magic.target = None;
         if self.using_item.take().is_some() {
             return self
                 .object_at(screen_w, screen_h, sx, sy)
@@ -1948,6 +2032,9 @@ impl GameState {
         sy: f32,
         right_click: bool,
     ) -> Option<Command> {
+        if right_click || self.bank_open || self.shop.is_some() || self.trade.is_some() {
+            self.magic.target = None;
+        }
         // 0) trade screens are modal: request prompt first, then the trade
         if self.trade_request.is_some() {
             return self.click_trade_request(screen_w, sx, sy);
@@ -2056,6 +2143,14 @@ impl GameState {
                 buy: false,
             });
         }
+        if let Some(spell) = self.magic.target.take() {
+            return Some(Command::Chat(format!(
+                "::spell {} {}:{}",
+                spell,
+                item.slot + 1,
+                item.item_id
+            )));
+        }
         // an item selected with "Use": this click is its target (Herblore)
         if let Some(used) = self.using_item.take() {
             if used == item.slot {
@@ -2150,7 +2245,11 @@ impl GameState {
                 let name = npc_name(view.npc_id).to_string();
                 if view.talkable != 0 {
                     entries.push(MenuEntry {
-                        action_label: "Talk-to",
+                        action_label: if rs2009_protocol::hunter::catchable(view.npc_id) {
+                            "Catch"
+                        } else {
+                            "Talk-to"
+                        },
                         target: name.clone(),
                         action: MenuAction::Talk(index),
                     });
@@ -2293,6 +2392,7 @@ impl GameState {
         let &(_, id, _) = crate::sprites::HUD_TABS
             .iter()
             .find(|(label, ..)| *label == tab)?;
+        self.magic.target = None;
         self.social.page = 0;
         self.social.setup = false;
         let open = match tab {
@@ -2377,17 +2477,19 @@ impl GameState {
                 self.tutorial_step
                     .map(|_| Command::TutorialInput(TutorialInput::Emote))
             }
-            tab::COMBAT if choice(0) => Some(Command::Chat("::stance accurate".into())),
-            tab::COMBAT if choice(1) => Some(Command::Chat("::stance rapid".into())),
-            tab::COMBAT if choice(2) => Some(Command::Chat("::stance longrange".into())),
-            tab::COMBAT if choice(4) => Some(Command::Chat("::special".into())),
-            tab::MAGIC if choice(0) => Some(Command::Chat("::spell wind".to_string())),
+
             tab::OPTIONS if choice(0) => {
                 self.run_enabled = !self.run_enabled;
                 self.tutorial_step
                     .filter(|_| self.run_enabled)
                     .map(|_| Command::TutorialInput(TutorialInput::Run))
             }
+
+            tab::COMBAT if choice(0) => Some(Command::Chat("::stance accurate".into())),
+            tab::COMBAT if choice(1) => Some(Command::Chat("::stance rapid".into())),
+            tab::COMBAT if choice(2) => Some(Command::Chat("::stance longrange".into())),
+            tab::COMBAT if choice(4) => Some(Command::Chat("::special".into())),
+            tab::MAGIC => self.click_magic(rect, mouse),
             _ => None,
         };
         (true, command)
@@ -2420,7 +2522,7 @@ impl GameState {
                 },
             ),
             tab::EMOTES => ("Emotes", &["Wave", "Dance", "Bow"]),
-            tab::MAGIC => ("Magic Spellbook", &["Wind Strike"]),
+            tab::MAGIC => return self.draw_magic(rect, screen, font),
             tab::COMBAT => {
                 let state = self.combat_settings;
                 let by = y + 33 + 4 * 26;
@@ -2825,7 +2927,7 @@ impl GameState {
             13,
             GOLD,
             true,
-            "Inventory",
+            self.magic.target.unwrap_or("Inventory"),
         );
         for row in 0..PackLayout::INV_ROWS {
             for col in 0..PackLayout::INV_COLS {
@@ -5672,6 +5774,32 @@ mod tests {
         let c = cam.clamped();
         assert!((c.pitch - 1.5).abs() < 1e-5);
         assert_eq!(c.dist, 40.0);
+    }
+
+    #[test]
+    fn summoning_offers_obelisk_pouch_scroll_and_follower_actions() {
+        use rs2009_protocol::summoning::{FAMILIARS, OBELISK};
+        assert_eq!(object_verb(OBELISK), "Infuse");
+        assert_eq!(object_name(OBELISK), "Summoning obelisk");
+        for kind in FAMILIARS {
+            assert_eq!(item_action_for(kind.pouch), item_action::SUMMON);
+            assert_eq!(item_action_label(kind.pouch), "Summon");
+            assert_eq!(item_name(kind.pouch), kind.pouch_name);
+            assert_eq!(item_action_for(kind.scroll), item_action::SUMMON);
+            assert_eq!(item_action_label(kind.scroll), "Cast");
+            assert_eq!(item_name(kind.scroll), kind.scroll_name);
+            assert_eq!(npc_name(kind.npc), kind.name);
+        }
+    }
+
+    #[test]
+    fn hunter_actions_distinguish_traps_and_jars() {
+        assert_eq!(item_action_label(10008), "Lay");
+        assert_eq!(item_action_label(11256), "Release");
+        assert_eq!(npc_name(6055), "Baby impling");
+        assert_eq!(object_verb(19189), "Check");
+        assert_eq!(object_name(19192), "Collapsed trap");
+        assert_eq!(object_verb(19663), "Set-trap");
     }
 
     #[test]

@@ -103,6 +103,7 @@ pub(crate) struct AttackStats {
 pub struct ItemDefs {
     defs: HashMap<u16, ItemDef>,
     attacks: HashMap<u16, AttackStats>,
+    alchemy: HashMap<u16, [u32; 2]>,
 }
 
 impl ItemDefs {
@@ -139,16 +140,26 @@ impl ItemDefs {
             ItemDef::plain(303, "Small fishing net"),
             ItemDef::plain(526, "Bones"),
             ItemDef::plain(995, "Coins"),
-            ItemDef::plain(554, "Air rune"),
+            ItemDef::plain(554, "Fire rune"),
             ItemDef::plain(555, "Water rune"),
-            ItemDef::plain(556, "Earth rune"),
-            ItemDef::plain(557, "Fire rune"),
+            ItemDef::plain(556, "Air rune"),
+            ItemDef::plain(557, "Earth rune"),
             ItemDef::plain(558, "Mind rune"),
             ItemDef::plain(559, "Body rune"),
             ItemDef::plain(1511, "Logs"),
         ] {
             defs.defs.insert(def.id, def);
         }
+        defs.alchemy.extend([
+            (1171, [8, 12]),
+            (1205, [4, 6]),
+            (1277, [10, 15]),
+            (1351, [6, 9]),
+            (1511, [1, 2]),
+            (1333, [10240, 15360]),
+            (841, [20, 30]),
+            (882, [2, 4]),
+        ]);
         defs.attacks.insert(
             841,
             AttackStats {
@@ -180,6 +191,16 @@ impl ItemDefs {
         let mut defs = Self::empty();
         for entry in &raw {
             if let Some(def) = parse_entry(entry) {
+                if str_field(entry, "tradeable") == Some("true")
+                    || str_field(entry, "alchemizable") == Some("true")
+                {
+                    let prices = ["low_alchemy", "high_alchemy"].map(|key| {
+                        str_field(entry, key)
+                            .and_then(|n| n.parse().ok())
+                            .unwrap_or(0)
+                    });
+                    defs.alchemy.insert(def.id, prices);
+                }
                 if def.equipable {
                     let bonuses = str_field(entry, "bonuses").unwrap_or_default();
                     defs.attacks.insert(
@@ -202,6 +223,13 @@ impl ItemDefs {
             }
         }
         Ok(defs)
+    }
+
+    pub(crate) fn alchemy_value(&self, id: u16, high: bool) -> Option<u32> {
+        self.alchemy
+            .get(&id)
+            .map(|v| v[usize::from(high)])
+            .filter(|&v| v > 0)
     }
 
     pub fn get(&self, id: u16) -> Option<&ItemDef> {

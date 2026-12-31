@@ -370,7 +370,7 @@ impl Shot {
 pub(crate) fn roll_hits(
     p: &Player,
     defs: &ItemDefs,
-    npc: u16,
+    defence_level: f64,
     max: u32,
     shot: Option<Shot>,
     special: Option<Special>,
@@ -402,7 +402,7 @@ pub(crate) fn roll_hits(
         _ => 1.0,
     };
     let attack = f64::from(level * (64 + bonus).max(0)) * multiplier;
-    let defence = (f64::from(crate::npcdata::stats(npc).map_or(1, |n| n.defence)) + 9.0) * 64.0;
+    let defence = (defence_level + 9.0) * 64.0;
     let chance = if attack > defence {
         1.0 - (defence + 2.0) / (2.0 * (attack + 1.0))
     } else {
@@ -561,7 +561,7 @@ mod tests {
             let shot = prepare(&p, defs()).ok();
             let mut highest = [0; 2];
             for _ in 0..1000 {
-                let hits = roll_hits(&p, defs(), 1, 20, shot, Some(special), &mut rng);
+                let hits = roll_hits(&p, defs(), 1.0, 20, shot, Some(special), &mut rng);
                 for i in 0..2 {
                     highest[i] = highest[i].max(hits[i]);
                 }
