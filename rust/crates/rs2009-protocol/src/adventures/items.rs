@@ -13,6 +13,10 @@ pub const ITEMS: &[(u16, &str, Option<u8>)] = &[
     (314, "Feather", None),
     (315, "Shrimps", None),
     (413, "Oyster pearls", None),
+    (522, "Enchanted beef", None),
+    (523, "Enchanted rat meat", None),
+    (524, "Enchanted bear meat", None),
+    (525, "Enchanted chicken", None),
     (555, "Water rune", None),
     (562, "Chaos rune", None),
     (563, "Law rune", None),
@@ -131,10 +135,9 @@ pub const ITEMS: &[(u16, &str, Option<u8>)] = &[
     (5293, "Tarromin seed", None),
     (5294, "Harralander seed", None),
     (5295, "Ranarr seed", None),
-    (522, "Enchanted beef", None),
-    (523, "Enchanted rat meat", None),
-    (524, "Enchanted bear meat", None),
-    (525, "Enchanted chicken", None),
+    (5574, "Initiate sallet", Some(0)),
+    (5575, "Initiate hauberk", Some(4)),
+    (5576, "Initiate cuisse", Some(7)),
     (5577, "Cupric sulphate", None),
     (5578, "Acetic acid", None),
     (5579, "Gypsum", None),
@@ -161,9 +164,6 @@ pub const ITEMS: &[(u16, &str, Option<u8>)] = &[
     (5604, "Magnet", None),
     (5605, "Knife", None),
     (5606, "Makeover voucher", None),
-    (5574, "Initiate sallet", Some(0)),
-    (5575, "Initiate hauberk", Some(4)),
-    (5576, "Initiate cuisse", Some(7)),
     (6106, "Ghostly boots", Some(10)),
     (6107, "Ghostly robe", Some(4)),
     (6108, "Ghostly robe", Some(7)),
@@ -195,4 +195,16 @@ pub fn item_label(id: u16) -> Option<&'static str> {
         .binary_search_by_key(&id, |i| i.0)
         .ok()
         .map(|i| ITEMS[i].1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn quest_item_catalog_is_sorted_unique_and_every_label_is_searchable() {
+        assert!(ITEMS.windows(2).all(|pair| pair[0].0 < pair[1].0));
+        for &(id, name, _) in ITEMS {
+            assert_eq!(item_label(id), Some(name), "item {id}");
+        }
+    }
 }

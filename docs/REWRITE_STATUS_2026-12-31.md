@@ -79,6 +79,20 @@ Los recursos de referencia permanecen fuera del repositorio.
   derrotadas y la victoria. La retirada del experimento invalida los impactos
   mágicos pendientes dirigidos a su encarnación anterior. La visibilidad
   entre setos y algunas posiciones de acceso usan adaptaciones nativas documentadas.
+- Recruitment Drive incorpora los siete exámenes originales y selecciona cinco
+  por intento. Incluye Druidic Ritual como requisito, Sir Leye privado, cambio
+  de apariencia, reinicio al desconectar y recompensas persistentes.
+- Troll Stronghold incorpora rendición de Dad, combate y llaves del general,
+  rescates independientes y dos lámparas. Conserva adaptaciones documentadas
+  de escaleras, cinemáticas y escape.
+- Heroes' Quest incorpora las tres tareas independientes, provisiones obtenidas
+  mediante acciones ordinarias, recuperación de objetos tras completarla y
+  29.700 XP originales. El golpe exige que un jugador haga ambos papeles de
+  las bandas. Este recorrido individual y los pasos de viaje son adaptaciones
+  nativas documentadas.
+- Druidic Ritual y Heroes' Quest comparten una sola entrada y salida de
+  Taverley. La integración elimina las escaleras superpuestas y comprueba
+  el viaje de ida y vuelta sin avanzar ninguna misión.
 - Zogre concede tres chompies cocinados y dos super restore(3) al comenzar.
   Las provisiones se entregan una sola vez con comprobación de capacidad.
 - El audio distingue solicitudes pendientes y voces en reproducción. Respeta
@@ -87,12 +101,21 @@ Los recursos de referencia permanecen fuera del repositorio.
 
 ## Verificación de esta integración
 
-La ejecución del checkpoint 71c9afa aprobó 245 pruebas unitarias del cliente,
-26 pruebas TCP, 160 del protocolo, 26 de base de datos, 14 de configuración y
-7 del launcher. El reinicio del entorno interrumpió la ejecución durante las
-pruebas del servidor. No se conserva un resultado final del workspace ni de
-los objetivos de documentación, por lo que esa ejecución se considera incompleta.
-La repetición mantiene su registro fuera del almacenamiento temporal.
+La repetición completa del checkpoint 71c9afa terminó correctamente. Aprobó
+245 pruebas unitarias del cliente, 26 pruebas TCP, 160 del protocolo, 396 del
+servidor, 26 de base de datos, 14 de configuración y 7 del launcher. También
+terminaron correctamente todos los objetivos de documentación. Las pruebas
+omitidas se mantienen separadas de estas cantidades. El registro persistente
+termina con WORKSPACE_EXIT=0.
+
+Este resultado completo corresponde al código anterior a Recruitment Drive,
+Troll Stronghold y Heroes' Quest. La integración de las tres ramas pasó
+99 pruebas distribuidas entre 59 de aventuras, 13 de guardado, 18 de
+definiciones del protocolo y 9 del diario del cliente. Incluye regresiones
+para las escaleras compartidas de Taverley y la búsqueda de todos los objetos
+de misión. Una revisión independiente de la integración no encontró problemas
+adicionales. La suite completa del workspace no se ha repetido tras estas
+tres incorporaciones.
 
 Se repitieron seis pruebas opcionales con recursos originales seleccionados.
 Pasaron la reproducción de efectos de acciones, los glifos numéricos, el pie
