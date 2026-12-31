@@ -3,6 +3,7 @@ pub(super) mod death_plateau;
 pub(super) mod links;
 use super::{chebyshev, packets, remove_items, Player, Position, WorldState};
 use crate::quests::STAGE_COMPLETE;
+use rand::Rng;
 use rs2009_protocol::adventures::{self, Adventure, Kind, Step};
 use std::collections::HashSet;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -267,6 +268,19 @@ impl WorldState {
         i: usize,
         choice: usize,
     ) {
+        self.adventure_reply_with_random(user, index, q, i, choice, |len| {
+            rand::thread_rng().gen_range(0..len)
+        });
+    }
+    fn adventure_reply_with_random(
+        &mut self,
+        user: &str,
+        index: u16,
+        q: &Adventure,
+        i: usize,
+        choice: usize,
+        select: impl FnOnce(usize) -> usize,
+    ) {
         let p = self.players.get_mut(user).unwrap();
         p.dialogue = None;
         self.close_dialogue(user);
@@ -297,9 +311,21 @@ impl WorldState {
         {
             return;
         }
-        self.advance_adventure(user, q, i, choice);
+        self.advance_adventure_with_random(user, q, i, choice, select);
     }
     fn advance_adventure(&mut self, user: &str, q: &Adventure, i: usize, choice: usize) {
+        self.advance_adventure_with_random(user, q, i, choice, |len| {
+            rand::thread_rng().gen_range(0..len)
+        });
+    }
+    fn advance_adventure_with_random(
+        &mut self,
+        user: &str,
+        q: &Adventure,
+        i: usize,
+        choice: usize,
+        select: impl FnOnce(usize) -> usize,
+    ) {
         let p = self.players.get_mut(user).unwrap();
         if p.stage(q.id) as usize != i || i == 0 && p.can_start(q).is_err() {
             return;
@@ -325,7 +351,13 @@ impl WorldState {
         }
         let rewards = if complete { q.items } else { &[] };
         let pick = if complete {
-            q.item_choice.get(choice)
+            if q.random_items.is_empty() {
+                q.item_choice.get(choice)
+            } else {
+                // No choice is exposed to the client. Failed claims reveal
+                // and commit no piece; only the successful inventory is saved.
+                Some(&q.random_items[select(q.random_items.len())])
+            }
         } else {
             None
         };

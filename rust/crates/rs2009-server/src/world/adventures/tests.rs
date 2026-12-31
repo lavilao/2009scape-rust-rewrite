@@ -156,6 +156,17 @@ fn every_route_uses_world_actions_and_pays_once() {
         for &(id, n) in q.items.iter().chain(q.item_choice.first()) {
             assert!(p.count_item(id) >= n, "{} reward {id}", q.name);
         }
+        if !q.random_items.is_empty() {
+            assert_eq!(
+                q.random_items
+                    .iter()
+                    .map(|&(id, _)| p.count_item(id))
+                    .sum::<u32>(),
+                1,
+                "{} must grant exactly one random piece",
+                q.name
+            );
+        }
         let inventory = p.inventory.clone();
         w.dialogue_choice(USER, 0);
         assert_eq!(w.players[USER].inventory, inventory);

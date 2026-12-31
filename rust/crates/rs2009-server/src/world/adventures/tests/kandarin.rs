@@ -248,29 +248,51 @@ fn guthix_start_checks_269_270_points_and_every_available_prerequisite() {
     assert_eq!(w.players[USER].stage(q.id), 1);
 }
 
+// Open the real final dialogue, then inject only the server's random selection.
+// The client's reply still passes through the normal stage/NPC/answer checks.
+fn guthix_finish(w: &mut WorldState, reply: usize, outcome: usize) -> bool {
+    let q = adventures::find(71).unwrap();
+    let i = q.steps.len() - 1;
+    let step = &q.steps[i];
+    w.players.get_mut(USER).unwrap().position = tile(step.x - 1, step.y);
+    let index = w
+        .npcs
+        .iter()
+        .find(|n| n.npc_id == step.id && n.spawn == tile(step.x, step.y))
+        .unwrap()
+        .index;
+    assert!(w.talk_to(USER, index));
+    let mut selected = false;
+    w.adventure_reply_with_random(USER, index, q, i, reply, |len| {
+        assert_eq!(len, 3);
+        selected = true;
+        outcome
+    });
+    selected
+}
+
 #[test]
-fn guthix_all_armour_choices_pay_atomically_once_across_relogin() {
+fn guthix_random_metal_outcomes_pay_atomically_once_across_relogin() {
     let mut w = world();
     let q = adventures::find(71).unwrap();
-    let step = q.steps.last().unwrap();
-    for (choice, armour) in [14472, 14474, 14476].into_iter().enumerate() {
+    assert_eq!(options(&w, q, q.steps.len() - 1), ["Continue", "Not now"]);
+    for (outcome, metal) in [14472, 14474, 14476].into_iter().enumerate() {
         let p = w.players.get_mut(USER).unwrap();
         p.inventory.clear();
         p.equipment.clear();
         p.quest_points = 270;
         p.quests.insert(q.id, (q.steps.len() - 1) as u8);
         let xp = p.skills.xp;
-        // Eight spaces fit all fixed rewards, then the armour choice must
-        // roll them back too. A fully occupied pack also rejects the claim.
+        // Eight spaces fit the fixed rewards but not the random metal.
         for _ in 0..28 {
             assert!(p.add_item(526, 1));
         }
         let full = p.inventory.clone();
-        interact(&mut w, step, choice as u8);
+        guthix_finish(&mut w, 0, outcome);
         assert_eq!(w.players[USER].inventory, full);
         w.players.get_mut(USER).unwrap().inventory.truncate(20);
         let crowded = w.players[USER].inventory.clone();
-        interact(&mut w, step, choice as u8);
+        guthix_finish(&mut w, 0, outcome);
         assert_eq!(w.players[USER].inventory, crowded);
         assert_eq!(w.players[USER].quest_points, 270);
         assert_eq!(w.players[USER].stage(q.id), (q.steps.len() - 1) as u8);
@@ -279,17 +301,20 @@ fn guthix_all_armour_choices_pay_atomically_once_across_relogin() {
         assert_eq!(w.players[USER].inventory, crowded);
         assert_eq!(w.players[USER].stage(q.id), (q.steps.len() - 1) as u8);
         w.players.get_mut(USER).unwrap().inventory.clear();
-        interact(&mut w, step, 3);
-        assert!(w.players[USER].inventory.is_empty());
-        assert_eq!(w.players[USER].quest_points, 270);
-        interact(&mut w, step, choice as u8);
+        // Neither declining nor sending former metal-choice indices rolls a reward.
+        for reply in [1, 2, 3] {
+            assert!(!guthix_finish(&mut w, reply, outcome));
+            assert!(w.players[USER].inventory.is_empty());
+            assert_eq!(w.players[USER].quest_points, 270);
+        }
+        assert!(guthix_finish(&mut w, 0, outcome));
         let expected: BTreeMap<_, _> = [
             (62250, 4),
             (14525, 1),
             (14527, 1),
             (14533, 1),
             (995, 5000),
-            (armour, 1),
+            (metal, 1),
         ]
         .into_iter()
         .collect();
@@ -297,10 +322,11 @@ fn guthix_all_armour_choices_pay_atomically_once_across_relogin() {
         assert_eq!(w.players[USER].inventory.len(), 9);
         assert_eq!(w.players[USER].quest_points, 275);
         assert_eq!(w.players[USER].skills.xp, xp, "XP waits for lamp claims");
-        w.dialogue_choice(USER, choice as u8);
+        w.dialogue_choice(USER, 0);
         w.logout_player(USER).unwrap();
         w.login_player(USER, "pw").unwrap();
-        interact(&mut w, step, choice as u8);
+        // Attempt to draw a different piece after completion: no RNG call or payout.
+        assert!(!guthix_finish(&mut w, 0, (outcome + 1) % 3));
         assert_eq!(inventory(&w), expected);
         assert_eq!(w.players[USER].stage(q.id), STAGE_COMPLETE);
         assert_eq!(w.players[USER].quest_points, 275);

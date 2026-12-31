@@ -80,6 +80,8 @@ pub struct Adventure {
     pub xp_choice: Xp,
     /// Optional final dialogue choice of one item, e.g. Roving Elves.
     pub item_choice: Items,
+    /// One server-selected completion reward. Entries have equal native weights.
+    pub random_items: Items,
 }
 pub const fn quest(
     id: u8,
@@ -103,6 +105,7 @@ pub const fn quest(
         lesson_count: 0,
         xp_choice: &[],
         item_choice: &[],
+        random_items: &[],
     }
 }
 impl Adventure {
@@ -142,8 +145,16 @@ impl Adventure {
         }
     }
     pub const fn choose_item(self, item_choice: Items) -> Self {
+        assert!(self.random_items.is_empty());
         Self {
             item_choice,
+            ..self
+        }
+    }
+    pub const fn random_item(self, random_items: Items) -> Self {
+        assert!(!random_items.is_empty() && self.item_choice.is_empty());
+        Self {
+            random_items,
             ..self
         }
     }
