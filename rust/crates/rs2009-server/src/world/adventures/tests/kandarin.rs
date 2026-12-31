@@ -1,5 +1,5 @@
 use super::*;
-use packets::skill_id::{ATTACK, CRAFTING, FISHING, STRENGTH};
+use packets::skill_id::{ATTACK, CRAFTING, FISHING, MAGIC, MINING, STRENGTH};
 use std::collections::BTreeMap;
 
 fn inventory(w: &WorldState) -> BTreeMap<u16, u32> {
@@ -18,6 +18,7 @@ fn corrected_rewards_retry_with_space_and_survive_relogin_without_duplicates() {
     // Exercise the final world dialogue, with independent expected payouts.
     // This deliberately seeds progress; it does not test traversal or combat.
     let cases: &[(u8, u16, &[(u16, u32)], &[(usize, u32)])] = &[
+        (210, 1, &[(1506, 1), (1505, 1)], &[(MINING, 2425)]),
         (
             51,
             2,
@@ -51,6 +52,7 @@ fn corrected_rewards_retry_with_space_and_survive_relogin_without_duplicates() {
         // In particular, Aquarius must roll back its rune stack if the
         // newly restored sapphire has no slot.
         let partial_slots = match id {
+            210 => Some(27),
             51 => Some(24),
             57 => Some(27),
             _ => None,
@@ -92,6 +94,127 @@ fn corrected_rewards_retry_with_space_and_survive_relogin_without_duplicates() {
         assert_eq!(w.players[USER].skills.xp, expected_xp);
         assert_eq!(w.players[USER].stage(id), STAGE_COMPLETE);
     }
+}
+
+#[test]
+fn plague_scroll_must_be_read_and_unlock_persists_without_repeating_rewards() {
+    let mut w = world();
+    let q = adventures::find(210).unwrap();
+    let last = q.steps.last().unwrap();
+    let p = w.players.get_mut(USER).unwrap();
+    p.inventory.clear();
+    p.skills = SkillSet::from_xp([14_000_000; 24]);
+    p.quests.insert(210, (q.steps.len() - 1) as u8);
+    interact(&mut w, last, 0);
+    assert!(!w.players[USER].ardougne_teleport);
+    assert_eq!(w.players[USER].count_item(1505), 1);
+    assert_eq!(w.item_defs.name(1505), "A magic scroll");
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    assert!(
+        !w.players[USER].ardougne_teleport,
+        "new completed saves do not migrate"
+    );
+    let p = w.players.get_mut(USER).unwrap();
+    assert!(p.add_item(555, 2));
+    assert!(p.add_item(563, 2));
+    let before = p.inventory.clone();
+    let start = p.position;
+    w.chat(USER, "::spell Ardougne");
+    assert_eq!(w.players[USER].position, start);
+    assert_eq!(w.players[USER].inventory, before);
+    assert!(
+        !w.item_action(USER, 0, packets::item_action::READ),
+        "gas mask is not readable"
+    );
+    assert!(w.item_action(USER, 1, packets::item_action::READ));
+    assert_eq!(w.players[USER].count_item(1505), 0);
+    assert!(w.players[USER].ardougne_teleport);
+    assert!(
+        !w.item_action(USER, 1, packets::item_action::READ),
+        "replayed slot now holds runes"
+    );
+    let qp = w.players[USER].quest_points;
+    let xp = w.players[USER].skills.xp;
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    assert!(w.players[USER].ardougne_teleport);
+    interact(&mut w, last, 0);
+    assert_eq!(w.players[USER].count_item(1505), 0);
+    assert_eq!(w.players[USER].quest_points, qp);
+    assert_eq!(w.players[USER].skills.xp, xp);
+    w.chat(USER, "::spell Ardougne");
+    assert_eq!(w.players[USER].position, tile(2662, 3307));
+    assert_eq!(w.players[USER].count_item(563), 0);
+}
+
+#[test]
+fn plague_scroll_read_has_no_quest_or_magic_gate_and_second_copy_becomes_ashes() {
+    let mut w = world();
+    let p = w.players.get_mut(USER).unwrap();
+    p.inventory.clear();
+    assert_eq!(p.stage(210), 0);
+    assert_eq!(p.skills.levels()[MAGIC], 1);
+    assert!(p.add_item(1505, 1));
+    assert!(p.add_item(1505, 1));
+    assert!(w.item_action(USER, 0, packets::item_action::READ));
+    assert!(w.players[USER].ardougne_teleport);
+    assert!(w.item_action(USER, 0, packets::item_action::READ));
+    assert_eq!(w.players[USER].count_item(1505), 0);
+    assert_eq!(w.players[USER].count_item(592), 1);
+    let p = w.players.get_mut(USER).unwrap();
+    let start = p.position;
+    assert!(p.add_item(555, 2));
+    assert!(p.add_item(563, 2));
+    w.chat(USER, "::spell Ardougne");
+    assert_eq!(
+        w.players[USER].position, start,
+        "reading does not bypass level 51"
+    );
+    let p = w.players.get_mut(USER).unwrap();
+    p.skills = SkillSet::from_xp([14_000_000; 24]);
+    p.inventory.retain(|s| s.id != 563);
+    w.chat(USER, "::spell Ardougne");
+    assert_eq!(
+        w.players[USER].position, start,
+        "reading does not provide runes"
+    );
+    assert!(w.players.get_mut(USER).unwrap().add_item(563, 2));
+    w.chat(USER, "::spell Ardougne");
+    assert_eq!(w.players[USER].position, tile(2662, 3307));
+    assert_eq!(
+        w.players[USER].stage(210),
+        0,
+        "source gate is the learned flag"
+    );
+}
+
+#[test]
+fn edmond_replaces_only_lost_unread_scrolls_without_paying_again() {
+    let mut w = world();
+    let q = adventures::find(210).unwrap();
+    let last = q.steps.last().unwrap();
+    let p = w.players.get_mut(USER).unwrap();
+    p.inventory.clear();
+    p.quests.insert(210, STAGE_COMPLETE);
+    for _ in 0..28 {
+        assert!(p.add_item(526, 1));
+    }
+    interact(&mut w, last, 0);
+    assert_eq!(w.players[USER].count_item(1505), 0);
+    w.players.get_mut(USER).unwrap().inventory.pop();
+    interact(&mut w, last, 0);
+    assert_eq!(w.players[USER].count_item(1505), 1);
+    let before = w.players[USER].inventory.clone();
+    interact(&mut w, last, 0);
+    assert_eq!(w.players[USER].inventory, before);
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    assert!(w.item_action(USER, 27, packets::item_action::READ));
+    interact(&mut w, last, 0);
+    assert_eq!(w.players[USER].count_item(1505), 0);
+    assert_eq!(w.players[USER].quest_points, 0);
+    assert_eq!(w.players[USER].count_item(1506), 0);
 }
 
 #[test]

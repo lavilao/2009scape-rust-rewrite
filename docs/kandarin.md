@@ -6,7 +6,7 @@ The 25 Kandarin packages and Watchtower award 53 quest points in total. Barbaria
 
 | Quest | Start | Level and quest gates | QP | Completion rewards and route notes |
 | --- | --- | --- | ---: | --- |
-| Plague City | Edmond 2569,3335 | — | 1 | 2,425 Mining XP, gas mask, Ardougne teleport unlock |
+| Plague City | Edmond 2569,3335 | — | 1 | 2,425 Mining XP, gas mask and magic scroll (1505). Read the scroll to learn Ardougne Teleport. |
 | Biohazard | Elena 2591,3336 | Plague City | 3 | 1,250 Thieving XP, prerequisite for Regicide |
 | Waterfall Quest | Almera 2521,3495 | — | 2 | 13,750 Attack and Strength XP each, two cut diamonds, two gold bars and 40 mithril seeds |
 | Tree Gnome Village | King Bolren 2542,3169 | — | 2 | 11,450 Attack XP, gnome amulet and spirit trees. Bring six logs. |
@@ -41,9 +41,15 @@ WGS now checks all five prerequisite packages currently represented in its nativ
 
 Quest completion alone does not provide repeatable services such as daily sand delivery, battlestaff upgrades, cannon use or ongoing barbarian training. Existing spell level and rune checks still apply to unlocked teleports.
 
+Plague City awards a consumable magic scroll with a Read action. Reading has no quest-stage or Magic-level requirement in the source, so a legitimately obtained scroll teaches the spell even before quest completion. Casting still requires level 51 Magic and two water/two law runes. A second scroll read after learning becomes ashes. Edmond replaces a lost unread scroll after completion if none is held, equipped or banked; this does not repeat XP, QP or other rewards.
+
+The learned teleport flag is saved independently of quest completion. New saves explicitly store false until the scroll is read. Legacy saves without the field retain the previous direct unlock only if Plague City was already complete, then persist an explicit true. Older incomplete characters remain locked; new completed characters keep their explicit false through relog until they read the scroll. This compatibility migration preserves access previously granted by the native implementation.
+
 ## Verified corrections and limits
 
 The reference for this batch is the upstream quest snapshot at commit `88f3482b0f86f9d8e22bab6172950c664d512d33`. Source paths below are relative to `Server/src/main/content/region/kandarin/`:
+
+- `ardougne/quest/plaguecity/PlagueCity.kt:109–111` grants magic scroll 1505. `PlagueCityListeners.kt:90–112` consumes it to set the saved teleport flag (or grants ashes if already learned); `dialogue/EdmondDialogue.kt:246–261` replaces lost unread scrolls. `Server/src/main/content/global/skill/magic/modern/ModernListeners.kt:75–86` checks the learned flag, then level 51 and runes when casting. The gas mask remains the native route's existing equipment grant.
 
 - `quest/observatoryquest/ObservatoryProfessorDialogue.kt:365–376` grants 25 water runes and one uncut sapphire for Aquarius. Only that selected branch is implemented here.
 - `quest/waterfall/WaterfallQuest.kt:89–107` grants two cut diamonds (1601), two gold bars and 40 mithril seeds. The source displays one QP, but issue #80 explicitly requires two; the native quest retains two QP and 13,750 Attack/Strength XP each.

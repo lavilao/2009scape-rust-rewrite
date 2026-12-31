@@ -95,6 +95,13 @@ fn standard_destinations_require_their_quests_and_cooldown() {
             cast(&mut w, name);
             assert_eq!(w.players[USER].count_item(563), 2);
             player(&mut w).quests.insert(id, STAGE_COMPLETE);
+            if id == q::PLAGUE_CITY {
+                // Completion alone no longer teaches the spell.
+                cast(&mut w, name);
+                assert_eq!(w.players[USER].count_item(563), 2);
+                assert!(player(&mut w).add_item(1505, 1));
+                assert!(w.item_action(USER, 2, packets::item_action::READ));
+            }
         }
         cast(&mut w, name);
         assert_eq!(w.players[USER].position, Position { x, y, plane: 0 });

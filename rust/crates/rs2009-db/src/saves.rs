@@ -256,6 +256,9 @@ pub struct PlayerSave {
     /// Quest points earned.
     #[serde(default)]
     pub quest_points: u16,
+    /// None identifies saves predating the scroll unlock. New saves persist false.
+    #[serde(default)]
+    pub ardougne_teleport: Option<bool>,
     #[serde(default)]
     pub tears_at: u64,
     #[serde(default)]
@@ -393,6 +396,7 @@ impl Default for PlayerSave {
             spellbook: 0,
             quests: Vec::new(),
             quest_points: 0,
+            ardougne_teleport: Some(false),
             tears_at: 0,
             unlocked_music: Default::default(),
             diaries: Diaries::default(),

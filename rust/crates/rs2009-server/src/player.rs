@@ -84,6 +84,8 @@ pub struct Player {
     pub quests: std::collections::HashMap<u8, u8>,
     /// Quest points earned.
     pub quest_points: u16,
+    /// Learned by reading scroll 1505; independent of the quest stage.
+    pub ardougne_teleport: bool,
     pub tears_at: u64,
     pub unlocked_music: std::collections::BTreeSet<u16>,
     pub diaries: rs2009_db::saves::Diaries,
@@ -212,6 +214,14 @@ impl Player {
             shop_open: None,
             quests: save.quests.iter().copied().collect(),
             quest_points: save.quest_points,
+            // Older completed characters already had direct teleport access.
+            // An explicit false in a new save must never receive this migration.
+            ardougne_teleport: save.ardougne_teleport.unwrap_or_else(|| {
+                save.quests.contains(&(
+                    crate::quests::quest_id::PLAGUE_CITY,
+                    crate::quests::STAGE_COMPLETE,
+                ))
+            }),
             tears_at: save.tears_at,
             unlocked_music: save.unlocked_music.clone(),
             diaries: save.diaries.clone(),
@@ -300,6 +310,7 @@ impl Player {
             spellbook: self.spellbook,
             quests: self.quests.iter().map(|(q, s)| (*q, *s)).collect(),
             quest_points: self.quest_points,
+            ardougne_teleport: Some(self.ardougne_teleport),
             tears_at: self.tears_at,
             unlocked_music: self.unlocked_music.clone(),
             diaries: self.diaries.clone(),
@@ -460,6 +471,25 @@ mod tests {
         assert_eq!(back.position, s.position);
         assert_eq!(back.run_energy, 55);
         assert_eq!(back.levels[3], 10);
+    }
+
+    #[test]
+    fn ardougne_scroll_flag_migrates_only_legacy_completed_saves() {
+        let mut json = serde_json::to_value(save()).unwrap();
+        json.as_object_mut().unwrap().remove("ardougne_teleport");
+        let mut legacy: DbSave = serde_json::from_value(json).unwrap();
+        assert_eq!(legacy.ardougne_teleport, None);
+        for stage in [0, 1, crate::quests::STAGE_COMPLETE] {
+            legacy.quests = vec![(crate::quests::quest_id::PLAGUE_CITY, stage)];
+            let p = Player::from_save(1, "old", Rights::Player, IronManMode::None, &legacy, 0);
+            assert_eq!(p.ardougne_teleport, stage == crate::quests::STAGE_COMPLETE);
+            assert_eq!(p.to_save().ardougne_teleport, Some(p.ardougne_teleport));
+        }
+        for learned in [false, true] {
+            legacy.ardougne_teleport = Some(learned);
+            let p = Player::from_save(1, "new", Rights::Player, IronManMode::None, &legacy, 0);
+            assert_eq!(p.ardougne_teleport, learned);
+        }
     }
 
     #[test]
