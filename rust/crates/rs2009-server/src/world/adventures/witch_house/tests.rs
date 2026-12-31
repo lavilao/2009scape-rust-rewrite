@@ -231,7 +231,7 @@ fn witch_house_remote_replies_and_full_pack_do_not_advance() {
 #[test]
 fn witch_house_legacy_stages_migrate_and_opening_dialogue_replaces_pending_menus() {
     let mut save = rs2009_db::saves::PlayerSave::default();
-    save.quests = vec![(24, 6), (21, 3)];
+    save.quests = vec![(24, 6), (25, 3)];
     let p = Player::from_save(
         1,
         U,
@@ -241,7 +241,7 @@ fn witch_house_legacy_stages_migrate_and_opening_dialogue_replaces_pending_menus
         0,
     );
     assert_eq!(p.stage(24), 0);
-    assert_eq!(p.stage(21), 3);
+    assert_eq!(p.stage(25), 3);
     save.quests[0].1 = 100;
     let p = Player::from_save(
         1,

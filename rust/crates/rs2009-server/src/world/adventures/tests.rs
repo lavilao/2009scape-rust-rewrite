@@ -106,7 +106,7 @@ fn every_route_uses_world_actions_and_pays_once() {
         rows.iter().map(|q| q.quest).collect::<HashSet<_>>().len(),
         rows.len()
     );
-    for q in adventures::all().filter(|q| !matches!(q.id, 20 | 24)) {
+    for q in adventures::all().filter(|q| !matches!(q.id, 20 | 21 | 24)) {
         let p = w.players.get_mut(USER).unwrap();
         p.inventory.clear();
         p.equipment.clear();
@@ -525,23 +525,6 @@ fn verified_quest_rewards_apply_the_world_rate_and_survive_relogin() {
     p.inventory.clear();
     p.quest_points = 1;
     let rewards: &[(u8, &[(usize, u32)])] = &[
-        (
-            21,
-            &[
-                (ATTACK, 6150),
-                (DEFENCE, 6150),
-                (STRENGTH, 6150),
-                (HITPOINTS, 6150),
-                (RANGED, 4150),
-                (FISHING, 5450),
-                (COOKING, 5650),
-                (WOODCUTTING, 3150),
-                (FIREMAKING, 3150),
-                (SMITHING, 5450),
-                (MINING, 5150),
-                (HERBLORE, 2650),
-            ],
-        ),
         (22, &[(PRAYER, 2000), (HERBLORE, 2000), (AGILITY, 2000)]),
         (40, &[(CRAFTING, 6000), (HITPOINTS, 4000), (DEFENCE, 4000)]),
         (42, &[(STRENGTH, 44_000)]),

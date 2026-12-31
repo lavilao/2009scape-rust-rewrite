@@ -219,6 +219,9 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
             retaliates: false,
         };
     }
+    if let Some(def) = adventures::heroes::combat_def(npc_id) {
+        return def;
+    }
     let actor = rs2009_protocol::adventures::actor(npc_id);
     if let Some(s) = actor.filter(|s| s.kind == Kind::Talk) {
         return NpcDef {
@@ -528,6 +531,8 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
             },
         )])
         .chain(crate::conditions::condition_npc_spawns())
+        .filter(|(id, _)| *id != 644)
+        .chain(adventures::heroes::sites(false))
         .collect();
     // curated actors (quest/shop/farm) are authoritative: drop every
     // upstream spawn that shares one of their ids, so tests and players
@@ -2208,6 +2213,9 @@ impl WorldState {
             }
         }
         if let Some((obj_id, _)) = obj_here {
+            if self.heroes_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if self.witch_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -2388,6 +2396,9 @@ impl WorldState {
                     return true;
                 }
                 OBJECT_RANGE | OBJECT_FIRE => {
+                    if self.heroes_cook(username) {
+                        return true;
+                    }
                     if obj_id == OBJECT_FIRE
                         && self
                             .players
@@ -2964,6 +2975,16 @@ impl WorldState {
                     None,
                 )
             } else {
+                // Grip requires a ranged attack from the hidden room. Recheck
+                // after weapon, autocast or position changes between swings.
+                if npc_id == 792 && !adventures::heroes::grip_attack_allowed(player) {
+                    player.combat_target = None;
+                    chat.push((
+                        name.clone(),
+                        "Attack Grip with a ranged weapon from the hidden room.".into(),
+                    ));
+                    continue;
+                }
                 // An assignment or protective gear can change between clicks.
                 if player.position.plane != npc_pos.plane {
                     player.combat_target = None;
@@ -3569,6 +3590,9 @@ impl WorldState {
 
     /// Starts a melee fight with an NPC (click-attack).
     pub fn attack_npc(&mut self, username: &str, index: u16) -> bool {
+        if !self.heroes_can_attack(username, index) {
+            return false;
+        }
         if !self.witch_can_attack(username, index) {
             return false;
         }
@@ -3659,6 +3683,9 @@ impl WorldState {
     /// Picks up a ground item (click on the tile). The player must stand on
     /// or next to the item. Returns true when the item moved to the pack.
     pub fn pickup_item(&mut self, username: &str, x: u16, y: u16, item_id: u16) -> bool {
+        if let Some(result) = self.heroes_pickup(username, x, y, item_id) {
+            return result;
+        }
         if let Some(result) = self.witch_pickup(username, x, y, item_id) {
             return result;
         }
@@ -4373,6 +4400,9 @@ impl WorldState {
                 player.skills.levels()[skill_id::HERBLORE],
             )
         };
+        if self.heroes_items(username, a, b) {
+            return true;
+        }
         if self.farm_items(username, a, b) || self.slayer_craft(username, a, b) {
             return true;
         }
@@ -5278,6 +5308,14 @@ impl WorldState {
             );
             return true;
         }
+        if self
+            .players
+            .get(username)
+            .and_then(|p| p.inventory.get(slot as usize))
+            .is_some_and(|s| s.id == 2148)
+        {
+            return self.heroes_cook(username);
+        }
         let Some(player) = self.players.get_mut(username) else {
             return false;
         };
@@ -5935,6 +5973,10 @@ impl WorldState {
         let Some((index, quest, node_id)) = state else {
             return;
         };
+        if quest == 21 {
+            self.heroes_reply(username, index, node_id, option);
+            return;
+        }
         if quest == 24 {
             self.witch_reply(username, index, node_id, option);
             return;

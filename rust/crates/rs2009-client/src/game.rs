@@ -1037,7 +1037,9 @@ pub fn item_action_for(item_id: u16) -> u8 {
         // logs
         1511 | 1521 => item_action::LIGHT,
         // raw fish + raw beef
-        317 | 327 | 331 | 335 | 341 | 345 | 349 | 359 | 371 | 377 | 2132 => item_action::COOK,
+        317 | 327 | 331 | 335 | 341 | 345 | 349 | 359 | 371 | 377 | 2132 | 2148 => {
+            item_action::COOK
+        }
         // dyes: use on a goblin mail or cape, or mix two dyes (#109)
         1763 | 1765 | 1767 | 1769 | 1771 | 1773 | 6955 => item_action::DYE,
         // experience lamps (upstream Lamps.java, #112): rub to pick a skill

@@ -1,5 +1,6 @@
 //! Regional objectives use the existing journal, NPC, object and dialogue packets.
 pub(super) mod death_plateau;
+pub(super) mod heroes;
 pub(super) mod links;
 pub(super) mod witch_house;
 use super::{chebyshev, packets, remove_items, Player, Position, WorldState};
@@ -15,17 +16,19 @@ fn tile(x: u16, y: u16) -> Position {
 pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
     let mut seen = HashSet::new();
     adventures::all()
-        .filter(|q| !matches!(q.id, 20 | 24))
+        .filter(|q| !matches!(q.id, 20 | 21 | 24))
         .flat_map(|q| q.steps)
         .filter(move |s| (s.kind == Kind::Inspect) == objects && seen.insert((s.id, s.x, s.y)))
         .map(|s| (s.id, tile(s.x, s.y)))
         .chain(death_plateau::sites(objects))
         .chain(witch_house::sites(objects))
+        .chain(heroes::sites(objects))
 }
 pub(super) fn on_site(id: u16, pos: Position) -> bool {
     static ACTORS: std::sync::LazyLock<HashSet<(u16, u16, u16)>> =
         std::sync::LazyLock::new(|| sites(false).map(|(id, p)| (id, p.x, p.y)).collect());
-    witch_house::sites(false).any(|s| s == (id, pos))
+    heroes::sites(false).any(|s| s == (id, pos))
+        || witch_house::sites(false).any(|s| s == (id, pos))
         || death_plateau::on_site(id, pos)
         || pos.plane == 0 && ACTORS.contains(&(id, pos.x, pos.y))
 }
@@ -151,6 +154,9 @@ impl WorldState {
         pos: Position,
         index: u16,
     ) -> bool {
+        if kind == Kind::Defeat && self.heroes_defeat(user, id, pos) {
+            return true;
+        }
         let Some(p) = self.players.get(user) else {
             return false;
         };
@@ -161,6 +167,9 @@ impl WorldState {
             || kind != Kind::Inspect && !on_site(id, pos)
         {
             return false;
+        }
+        if kind == Kind::Talk && self.heroes_talk(user, id, pos, index) {
+            return true;
         }
         if kind == Kind::Talk && self.witch_talk(user, id, pos, index) {
             return true;
@@ -186,7 +195,7 @@ impl WorldState {
             return true;
         }
         let matches = adventures::all()
-            .filter(|q| !matches!(q.id, 20 | 24))
+            .filter(|q| !matches!(q.id, 20 | 21 | 24))
             .filter_map(|q| {
                 let i = p.stage(q.id) as usize;
                 q.steps
@@ -215,7 +224,7 @@ impl WorldState {
         }
         let Some((q, i)) = matches else {
             if kind != Kind::Defeat {
-                for q in adventures::all().filter(|q| !matches!(q.id, 20 | 24)) {
+                for q in adventures::all().filter(|q| !matches!(q.id, 20 | 21 | 24)) {
                     let i = p.stage(q.id) as usize;
                     if !(1..q.steps.len()).contains(&i) {
                         continue;

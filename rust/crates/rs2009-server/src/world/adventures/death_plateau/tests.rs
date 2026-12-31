@@ -308,10 +308,10 @@ fn death_plateau_claw_reward_unlock_checks_smithing_bars_and_hammer() {
 fn death_plateau_legacy_stages_reset_without_changing_other_quests_or_completed_rewards() {
     use rs2009_db::accounts::{IronManMode, Rights};
     let mut save = rs2009_db::saves::PlayerSave::default();
-    save.quests = vec![(20, 5), (21, 3)];
+    save.quests = vec![(20, 5), (25, 3)];
     let p = Player::from_save(1, USER, Rights::Player, IronManMode::None, &save, 0);
     assert_eq!(p.stage(20), 0);
-    assert_eq!(p.stage(21), 3);
+    assert_eq!(p.stage(25), 3);
     assert!(p.death_plateau.source_stages);
     save.quests = vec![(20, 100)];
     save.quest_points = 1;
