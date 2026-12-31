@@ -26,6 +26,8 @@ pub struct Player {
     pub uid: i64,
     pub username: String,
     pub social: rs2009_db::saves::Social,
+    pub spirit_tree: Option<(u16, u64)>,
+    pub(crate) pending_travel: Option<crate::world::travel::Menu>,
     pub rights: Rights,
     pub iron_man_mode: IronManMode,
     pub position: Position,
@@ -56,7 +58,8 @@ pub struct Player {
     pub skill_action: Option<SkillAction>,
     /// Ticks until the next skilling success roll.
     pub skilling_cooldown: u8,
-    /// Ticks until the next player swing (4-tick attack speed).
+    pub combat_settings: rs2009_protocol::packets::CombatSettings,
+    /// Ticks until the next player swing at the current weapon's speed.
     pub combat_cooldown: u8,
     /// Ticks until the NPC retaliates again.
     pub npc_hit_cooldown: u8,
@@ -70,6 +73,7 @@ pub struct Player {
     pub quests: std::collections::HashMap<u8, u8>,
     /// Quest points earned.
     pub quest_points: u16,
+    pub slayer: rs2009_db::saves::Slayer,
     /// Remaining prayer points (drained by active prayers).
     pub prayer_points: u8,
     /// Active prayers: bit 0 attack, bit 1 strength, bit 2 defence.
@@ -137,6 +141,8 @@ impl Player {
             uid,
             username: username.to_string(),
             social: save.social.clone(),
+            spirit_tree: save.spirit_tree,
+            pending_travel: None,
             rights,
             iron_man_mode,
             position: save.position,
@@ -158,6 +164,10 @@ impl Player {
             combat_target: None,
             skill_action: None,
             skilling_cooldown: 0,
+            combat_settings: rs2009_protocol::packets::CombatSettings {
+                energy: save.special_energy.min(100),
+                ..Default::default()
+            },
             combat_cooldown: 0,
             npc_hit_cooldown: 0,
             last_sent_energy: 255,
@@ -165,6 +175,7 @@ impl Player {
             shop_open: None,
             quests: save.quests.iter().copied().collect(),
             quest_points: save.quest_points,
+            slayer: save.slayer,
             prayer_points: xp[skill_id::PRAYER].max(0) as u8, // level-derived; refined below
             active_prayers: 0,
             spell: 255,
@@ -207,6 +218,7 @@ impl Player {
     pub fn to_save(&self) -> PlayerSave {
         PlayerSave {
             social: self.social.clone(),
+            spirit_tree: self.spirit_tree,
             position: self.position,
             appearance: self.appearance.clone(),
             tutorial_step: self.tutorial_step,
@@ -216,8 +228,10 @@ impl Player {
             equipment: self.equipment.clone(),
             bank: self.bank.clone(),
             run_energy: self.run_energy,
+            special_energy: self.combat_settings.energy,
             quests: self.quests.iter().map(|(q, s)| (*q, *s)).collect(),
             quest_points: self.quest_points,
+            slayer: self.slayer,
             boss_kills: self
                 .boss_kills
                 .iter()
@@ -284,7 +298,7 @@ impl Player {
 
     /// True for items that merge into one stack (coins, runes, arrows).
     pub fn stackable(item_id: u16) -> bool {
-        matches!(item_id, 995 | 882 | 554..=562)
+        matches!(item_id, 995 | 554..=562) || crate::ranged::stackable(item_id)
     }
 
     /// Adds an item to the inventory, stacking when possible. Returns false

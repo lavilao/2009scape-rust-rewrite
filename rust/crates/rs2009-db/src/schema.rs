@@ -79,6 +79,16 @@ CREATE TABLE IF NOT EXISTS ge_offers (
 
 CREATE INDEX IF NOT EXISTS idx_ge_offers_item ON ge_offers(item_id, side, unit_price);
 CREATE INDEX IF NOT EXISTS idx_ge_offers_uid  ON ge_offers(UID);
+
+-- Only orders with escrow occupy a slot. Historical orders remain read-only.
+CREATE TABLE IF NOT EXISTS ge_slots (
+    UID INTEGER NOT NULL REFERENCES members(UID) ON DELETE CASCADE,
+    slot INTEGER NOT NULL CHECK(slot BETWEEN 0 AND 5),
+    offer INTEGER NOT NULL UNIQUE REFERENCES ge_offers(id) ON DELETE CASCADE,
+    items INTEGER NOT NULL CHECK(items >= 0),
+    coins INTEGER NOT NULL CHECK(coins >= 0),
+    PRIMARY KEY(UID, slot)
+);
 "#;
 
 /// Seeds upstream defaults: the `2009Scape` admin account and world 1.

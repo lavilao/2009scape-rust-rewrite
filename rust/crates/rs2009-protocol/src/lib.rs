@@ -21,6 +21,7 @@
 pub mod appearance;
 pub mod buffer;
 pub mod cache;
+pub mod exchange;
 pub mod interfaces;
 pub mod isaac;
 pub mod js5;

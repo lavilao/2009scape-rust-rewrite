@@ -27,6 +27,7 @@ pub struct NpcStats {
     pub name: &'static str,
     pub max_hp: i16,
     pub max_hit: u32,
+    pub defence: u16,
     pub xp: f64,
 }
 
@@ -147,6 +148,7 @@ fn load_stats() -> HashMap<u16, NpcStats> {
                 name: Box::leak(name.to_string().into_boxed_str()),
                 max_hp,
                 max_hit,
+                defence: entry["defence"].as_u64().unwrap_or(1).min(u16::MAX as u64) as u16,
                 xp,
             },
         );

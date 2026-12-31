@@ -34,6 +34,7 @@ pub mod net;
 pub mod npcdata;
 pub mod player;
 pub mod quests;
+pub mod ranged;
 mod rt4;
 pub mod runecrafting;
 pub mod shops;

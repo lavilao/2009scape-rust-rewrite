@@ -23,9 +23,12 @@ impl Drop for ServerGuard {
 }
 
 async fn boot_server() -> ServerGuard {
+    boot_with_db(Db::open_in_memory().expect("open db")).await
+}
+
+async fn boot_with_db(db: Db) -> ServerGuard {
     let listeners = Listeners::bind_ephemeral().await.expect("bind listeners");
     let ports = listeners.local_ports();
-    let db = Db::open_in_memory().expect("open db");
     let (tx, rx) = watch::channel(false);
     // No cache in test dirs: the JS5 server falls back to stub containers.
     let cache_dir = std::env::temp_dir().join(format!("rs2009-it-cache-{}", std::process::id()));
@@ -117,16 +120,20 @@ struct Peer {
 }
 
 impl Peer {
-    fn login(port: u16, name: &str) -> Self {
+    fn connect(port: u16, name: &str) -> Self {
         let session =
             SessionHandle::spawn("127.0.0.1".into(), port, name.into(), "hunter2pass".into());
-        let mut peer = Self {
+        Self {
             session,
             inventory: Vec::new(),
             trade: None,
             request: None,
             messages: Vec::new(),
-        };
+        }
+    }
+
+    fn login(port: u16, name: &str) -> Self {
+        let mut peer = Self::connect(port, name);
         peer.wait(|event| matches!(event, SessionEvent::Inventory(_)), 30)
             .expect("login inventory");
         peer
@@ -1331,4 +1338,168 @@ fn social_channels_over_tcp() {
     alice.wait(|e|matches!(e,SessionEvent::Social(SocialEvent::Clan{title,sender,text}) if title=="Owls" && sender=="bob" && text=="Good morning"),10).unwrap();
     alice.send(Command::Logout);
     bob.send(Command::Logout);
+}
+
+#[test]
+fn ferry_deducts_the_quoted_fare_and_lands_on_the_karamja_quay_over_tcp() {
+    use rs2009_db::{
+        accounts::{create_account, IronManMode, Rights},
+        saves::{store_save, ItemStack, Position},
+        PlayerSave,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let account = create_account(
+        &db,
+        "traveller",
+        "hunter2pass",
+        Rights::Player,
+        IronManMode::None,
+    )
+    .unwrap();
+    let save = PlayerSave {
+        position: Position {
+            x: 3027,
+            y: 3218,
+            plane: 0,
+        },
+        inventory: vec![ItemStack {
+            id: 995,
+            amount: 37,
+        }],
+        ..PlayerSave::default()
+    };
+    store_save(&db, account.uid, &save).unwrap();
+    let server = runtime.block_on(boot_with_db(db));
+    let mut peer = Peer::connect(server.ports.0, "traveller");
+    let Some(SessionEvent::NpcList(list)) =
+        peer.wait(|event| matches!(event, SessionEvent::NpcList(_)), 30)
+    else {
+        panic!("Port Sarim NPC list missing")
+    };
+    let captain = list
+        .iter()
+        .find(|n| n.npc_id == 376)
+        .expect("Captain Tobias");
+    assert_eq!(captain.talkable, 1);
+    peer.send(Command::NpcTalk(captain.index));
+    let Some(SessionEvent::Dialogue(ferry)) =
+        peer.wait(|event| matches!(event, SessionEvent::Dialogue(_)), 10)
+    else {
+        panic!("No ferry dialogue")
+    };
+    assert_eq!(ferry.options[0], "Karamja (30 coins)");
+    assert_eq!(peer.count(995), 37);
+    peer.send(Command::DialogueChoice(0));
+    peer.wait(
+        |event| {
+            matches!(
+                event,
+                SessionEvent::PlayerPos {
+                    x: 2956,
+                    y: 3143,
+                    plane: 1
+                }
+            )
+        },
+        10,
+    )
+    .expect("Karamja deck");
+    assert_eq!(peer.count(995), 7);
+    peer.send(Command::ObjectAction { x: 2956, y: 3143 });
+    peer.wait(
+        |event| matches!(event,SessionEvent::Dialogue(d) if d.name=="Gangplank"),
+        10,
+    )
+    .expect("gangplank");
+    peer.send(Command::DialogueChoice(0));
+    peer.wait(
+        |event| {
+            matches!(
+                event,
+                SessionEvent::PlayerPos {
+                    x: 2954,
+                    y: 3147,
+                    plane: 0
+                }
+            )
+        },
+        10,
+    )
+    .expect("Karamja quay");
+    assert_eq!(peer.count(995), 7);
+    peer.send(Command::Logout);
+}
+
+#[test]
+fn exchange_clerk_purchase_collection_and_refund_over_tcp() {
+    use rs2009_db::{
+        accounts::{create_account, IronManMode, Rights},
+        saves::{store_save, ItemStack, Position},
+        PlayerSave,
+    };
+    use rs2009_protocol::exchange::is_clerk;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let account = create_account(
+        &db,
+        "customer",
+        "hunter2pass",
+        Rights::Player,
+        IronManMode::None,
+    )
+    .unwrap();
+    store_save(
+        &db,
+        account.uid,
+        &PlayerSave {
+            position: Position {
+                x: 3164,
+                y: 3492,
+                plane: 0,
+            },
+            inventory: vec![ItemStack {
+                id: 995,
+                amount: 400,
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let server = rt.block_on(boot_with_db(db));
+    let mut peer = Peer::connect(server.ports.0, "customer");
+    let Some(SessionEvent::NpcList(npcs)) =
+        peer.wait(|e| matches!(e, SessionEvent::NpcList(_)), 30)
+    else {
+        panic!("no actors")
+    };
+    let clerk = npcs
+        .iter()
+        .find(|n| is_clerk(n.npc_id) && n.talkable == 1 && n.y == 3491)
+        .unwrap();
+    peer.send(Command::NpcTalk(clerk.index));
+    fn view(peer: &mut Peer) -> rs2009_protocol::exchange::Exchange {
+        let Some(SessionEvent::Exchange(view)) =
+            peer.wait(|e| matches!(e, SessionEvent::Exchange(_)), 10)
+        else {
+            panic!("no exchange window")
+        };
+        view
+    }
+    assert!(view(&mut peer).open);
+    peer.send(Command::Chat("::ge buy 3 1511 2 125".into()));
+    let offer = view(&mut peer).offers.pop().unwrap();
+    assert_eq!((offer.filled, offer.coins), (2, 10));
+    assert_eq!(peer.count(995), 150);
+    peer.send(Command::Chat(format!("::ge collect {}", offer.id)));
+    assert!(view(&mut peer).offers.is_empty());
+    assert_eq!((peer.count(995), peer.count(1511)), (160, 2));
+    peer.send(Command::Chat("::ge buy 1 1511 1 115".into()));
+    let offer = view(&mut peer).offers.pop().unwrap();
+    assert_eq!(offer.filled, 0);
+    assert_eq!(peer.count(995), 45);
+    peer.send(Command::Chat(format!("::ge cancel {}", offer.id)));
+    assert!(view(&mut peer).offers.is_empty());
+    assert_eq!(peer.count(995), 160);
+    peer.send(Command::Logout);
 }

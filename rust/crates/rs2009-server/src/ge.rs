@@ -51,6 +51,8 @@ impl Order {
 /// A matched trade.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Trade {
+    /// None for the virtual autostock counterparty.
+    pub maker_offer: Option<i64>,
     pub buyer_uid: i64,
     pub seller_uid: i64,
     pub item_id: u16,
@@ -121,6 +123,7 @@ impl ItemBook {
                 GeSide::Sell => (maker.uid, order.uid),
             };
             trades.push(Trade {
+                maker_offer: Some(maker.offer_id),
                 buyer_uid,
                 seller_uid,
                 item_id: 0, // caller stamps the item id (book is per-item)
@@ -199,6 +202,7 @@ impl GrandExchange {
                 };
                 if fills > 0 {
                     trades.push(Trade {
+                        maker_offer: None,
                         buyer_uid: match side {
                             GeSide::Buy => uid,
                             GeSide::Sell => self.autostock_uid,

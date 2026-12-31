@@ -489,6 +489,10 @@ impl App {
                     return;
                 }
                 let game = self.game.as_mut().expect("playing state has a game");
+                if game.exchange.open {
+                    game.exchange.key(key, text);
+                    return;
+                }
                 match key {
                     KeyCode::F3 => {
                         game.show_debug = !game.show_debug;
@@ -780,6 +784,16 @@ impl ApplicationHandler for App {
                                     self.mouse,
                                 ) {
                                     session.send(Command::CharacterDesign(design));
+                                }
+                            }
+                            return;
+                        }
+                        if game.exchange.open {
+                            if !right {
+                                if let Some(cmd) =
+                                    game.exchange_click(w as i32, h as i32, self.mouse)
+                                {
+                                    session.send(cmd);
                                 }
                             }
                             return;

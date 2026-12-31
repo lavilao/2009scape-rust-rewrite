@@ -88,11 +88,35 @@ pub fn offline_social(db: &Db, owner: &str) -> Result<Option<Social>, DbError> {
     }
 }
 
+fn full_special_energy() -> u8 {
+    100
+}
+
+/// One active assignment, keyed by the representative NPC id of the family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SlayerTask {
+    pub master: u16,
+    pub family: u16,
+    pub remaining: u16,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Slayer {
+    pub task: Option<SlayerTask>,
+    pub completed: u32,
+    pub streak: u32,
+    pub points: u32,
+    pub helmet_unlocked: bool,
+}
+
 /// The serializable player save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerSave {
     #[serde(default)]
     pub social: Social,
+    /// The single planted spirit tree (patch id, maturity in Unix seconds).
+    #[serde(default)]
+    pub spirit_tree: Option<(u16, u64)>,
     pub position: Position,
     pub appearance: Appearance,
     /// None for existing saves and after leaving Tutorial Island.
@@ -107,12 +131,16 @@ pub struct PlayerSave {
     pub bank: Vec<ItemStack>,
     /// Run energy 0..100.
     pub run_energy: u8,
+    #[serde(default = "full_special_energy")]
+    pub special_energy: u8,
     /// Quest stages: (quest id, stage; 0 = not started, 100 = complete).
     #[serde(default)]
     pub quests: Vec<(u8, u8)>,
     /// Quest points earned.
     #[serde(default)]
     pub quest_points: u16,
+    #[serde(default)]
+    pub slayer: Slayer,
     /// Boss kill counters (#111): (boss family ordinal, kills). Entries with
     /// zero kills are not stored; older saves default to an empty list.
     #[serde(default)]
@@ -162,6 +190,7 @@ impl Default for PlayerSave {
         xp[3] = 1154; // Hitpoints xp for level 10
         Self {
             social: Social::default(),
+            spirit_tree: None,
             position: Position {
                 x: 3222,
                 y: 3218,
@@ -219,8 +248,10 @@ impl Default for PlayerSave {
             equipment: vec![],
             bank: vec![],
             run_energy: 100,
+            special_energy: full_special_energy(),
             quests: Vec::new(),
             quest_points: 0,
+            slayer: Slayer::default(),
             boss_kills: Vec::new(),
             god_book: no_god_book(),
             god_pages: 0,

@@ -9,12 +9,14 @@ use crate::ge::GrandExchange;
 use crate::items::ItemDefs;
 use crate::movement::{OpenWorldMap, TileMap};
 use crate::player::{Interaction, Player, SkillAction};
+use crate::ranged::{self, Special};
 use crate::skilling::{lumbridge_skill_objects, skill_object_def, SkillObjectDef};
 use crate::skills::SkillGain;
 use crate::ServerError;
 use rand::Rng;
 use rs2009_config::WorldProps;
 use rs2009_db::accounts::{LoginResult, Rights};
+#[cfg(test)]
 use rs2009_db::ge::GeSide;
 use rs2009_db::saves::{ItemStack, Position};
 use rs2009_db::Db;
@@ -22,7 +24,10 @@ use rs2009_protocol::packets::{self, skill_id, GroundItemView, NpcView};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
+mod exchange;
+mod slayer;
 mod social;
+pub(crate) mod travel;
 mod tutorial;
 
 /// Handle type shared across tokio tasks.
@@ -157,6 +162,15 @@ pub struct NpcDef {
 pub fn npc_def(npc_id: u16) -> NpcDef {
     // npc ids verified against the real 530 cache definitions
     // (rs2009-protocol reads them from index 18)
+    if let Some(master) = slayer::master(npc_id) {
+        return NpcDef {
+            name: master.name,
+            max_hp: 0,
+            max_hit: 0,
+            xp: 0.0,
+            retaliates: false,
+        };
+    }
     if let Some(name) = tutorial::tutor_name(npc_id) {
         return NpcDef {
             name,
@@ -380,6 +394,8 @@ pub struct LiveNpc {
     pub poison_severity: u16,
     /// Ticks until the next poison hit on this NPC (#75).
     pub poison_ticks: u16,
+    /// The player who inflicted this poison can receive Slayer kill credit.
+    pub poison_owner: Option<i64>,
 }
 
 impl LiveNpc {
@@ -415,7 +431,10 @@ impl LiveNpc {
 /// attacking. Sheep/cows count too: the server converts their attack click
 /// into shearing / milking when the player carries the tool.
 pub fn is_talkable(npc_id: u16) -> bool {
-    tutorial::tutor_name(npc_id).is_some()
+    rs2009_protocol::exchange::is_clerk(npc_id)
+        || tutorial::tutor_name(npc_id).is_some()
+        || slayer::master(npc_id).is_some()
+        || travel::is_operator(npc_id)
         || crate::quests::quest_of_npc(npc_id).is_some()
         || crate::shops::shop_of_npc(npc_id).is_some()
         || matches!(npc_id, 42 | 43 | 81 | 494 | 495 | 952 | 955 | 1767) // sheep + cows
@@ -432,7 +451,17 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
     let curated: Vec<(u16, Position)> = crate::quests::quest_npc_spawns()
         .into_iter()
         .chain(crate::shops::shop_npc_spawns())
+        .chain([travel::ARDOUGNE])
         .chain(farm_npc_spawns())
+        // Sumona is in the shop table, but missing from npc_spawns.json.
+        .chain([(
+            7780,
+            Position {
+                x: 3359,
+                y: 2994,
+                plane: 0,
+            },
+        )])
         .chain(crate::conditions::condition_npc_spawns())
         .collect();
     // curated actors (quest/shop/farm) are authoritative: drop every
@@ -467,7 +496,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         });
     }
     // authoritative curated actors (quest + shop keepers)
-    for (npc_id, position) in curated {
+    for (npc_id, position) in curated.into_iter().chain(slayer::CAVERN) {
         let key = (npc_id, position.x, position.y, position.plane);
         if !seen.insert(key) {
             continue;
@@ -539,6 +568,7 @@ pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
                 drops.push((ITEM_COINS, rng.gen_range(12..=48)));
             }
         }
+        4353..=4357 if rng.gen_ratio(1, 512) => drops.push((8921, 1)),
         // Witch's Potion: rats always leave a tail behind
         47 => drops.push((ITEM_RATS_TAIL, 1)),
         // Imp Catcher: imps carry Mizgog's beads
@@ -803,6 +833,7 @@ impl WorldState {
                     target: None,
                     poison_severity: 0,
                     poison_ticks: 0,
+                    poison_owner: None,
                 });
             }
         }
@@ -871,6 +902,8 @@ impl WorldState {
                     .into_iter()
                     .chain(crate::thieving::seeded_objects())
                     .chain(crate::agility::seeded_objects())
+                    .chain(travel::scenery())
+                    .chain(slayer::scenery())
                     .map(|(obj_id, position)| LiveObject {
                         obj_id,
                         position,
@@ -952,6 +985,10 @@ impl WorldState {
             self.nearby_sent.remove(username);
             self.sessions.insert(username.to_string(), sender);
             self.social_login(username);
+            let settings = self.players[username].combat_settings;
+            if settings != packets::CombatSettings::default() {
+                self.send_to(username, &settings.frame());
+            }
             true
         } else {
             false
@@ -1516,6 +1553,7 @@ impl WorldState {
     /// rest at the death tile under a 2-minute gravestone, clears conditions
     /// and respawns the player (#75).
     pub fn kill_player(&mut self, username: &str) {
+        self.disarm_special(username);
         let Some(player) = self.players.get(username) else {
             return;
         };
@@ -1953,6 +1991,9 @@ impl WorldState {
 
     /// Starts a skilling action on the object at a tile (click).
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
+        if let Some(p) = self.players.get_mut(username) {
+            p.pending_travel = None;
+        }
         let Some(plane) = self.players.get(username).map(|p| p.position.plane) else {
             return false;
         };
@@ -2010,6 +2051,13 @@ impl WorldState {
             }
             if self.tutorial_object(username, obj_id, Position { x, y, plane }) {
                 return true;
+            }
+            let pos = Position { x, y, plane };
+            if self.climb_slayer(username, obj_id, pos) {
+                return true;
+            }
+            if travel::scenery().any(|entry| entry == (obj_id, pos)) {
+                return self.start_travel(username, 0, pos);
             }
             match obj_id {
                 OBJECT_WHEAT => {
@@ -2312,6 +2360,13 @@ impl WorldState {
                 player.combat_cooldown -= 1;
             }
 
+            if tick % 50 == 0 && player.combat_settings.energy < 100 {
+                player.combat_settings.energy = (player.combat_settings.energy + 10).min(100);
+                if let Some(tx) = self.sessions.get(name) {
+                    let _ = tx.send(player.combat_settings.frame().to_vec());
+                }
+            }
+
             // poison immunity timer (#75)
             if player.poison_immunity_ticks > 0 {
                 player.poison_immunity_ticks -= 1;
@@ -2465,12 +2520,15 @@ impl WorldState {
         let player_positions: Vec<Position> = self.players.values().map(|p| p.position).collect();
         let mut updates: Vec<(NpcView,)> = Vec::new();
         let mut removals: Vec<u16> = Vec::new();
-        let mut poison_deaths: Vec<(u16, Position)> = Vec::new();
+        let mut poison_deaths = Vec::new();
         for npc in self.npcs.iter_mut() {
             if let Some(at) = npc.respawn_at {
                 if tick >= at {
                     npc.respawn_at = None;
                     npc.hp = npc.max_hp();
+                    npc.poison_ticks = 0;
+                    npc.poison_severity = 0;
+                    npc.poison_owner = None;
                     npc.position = npc.spawn;
                     npc.target = None;
                     updates.push((npc.view(),));
@@ -2502,7 +2560,7 @@ impl WorldState {
                         npc.respawn_at = Some(tick + 16);
                         npc.target = None;
                         removals.push(npc.index);
-                        poison_deaths.push((npc.npc_id, npc.position));
+                        poison_deaths.push((npc.npc_id, npc.position, npc.poison_owner.take()));
                         continue;
                     }
                     updates.push((npc.view(),));
@@ -2545,7 +2603,15 @@ impl WorldState {
                 updates.push((npc.view(),));
             }
         }
-        for (npc_id, pos) in poison_deaths {
+        for (npc_id, pos, owner) in poison_deaths {
+            if let Some(name) = owner.and_then(|id| {
+                self.players
+                    .values()
+                    .find(|p| p.uid == id)
+                    .map(|p| p.username.clone())
+            }) {
+                self.slayer_kill(&name, npc_id);
+            }
             for (item_id, amount) in roll_npc_drops(npc_id) {
                 self.spawn_ground_item(item_id, amount, pos);
             }
@@ -2560,7 +2626,9 @@ impl WorldState {
 
     fn tick_combat(&mut self) {
         let tick = self.tick_count;
-        // player -> npc melee
+        let mut spent_ammo = Vec::new();
+        let mut ammo_drops = Vec::new();
+        // player -> npc combat
         let mut npc_updates: Vec<NpcView> = Vec::new();
         let mut tutorial_kills = Vec::new();
         let mut animations = Vec::new();
@@ -2593,6 +2661,16 @@ impl WorldState {
             }
             let npc_pos = npc.position;
             let npc_id = npc.npc_id;
+            // An assignment or protective gear can change between clicks.
+            if player.position.plane != npc_pos.plane {
+                player.combat_target = None;
+                continue;
+            }
+            if let Some(reason) = slayer::refusal(player, npc_id, &self.item_defs) {
+                chat.push((name.clone(), reason));
+                player.combat_target = None;
+                continue;
+            }
             // single-way combat: only one player may fight an NPC unless the
             // player stands in a multi-way zone (#75, upstream checkMulti)
             if !crate::conditions::in_multi_combat(player.position) {
@@ -2613,7 +2691,7 @@ impl WorldState {
             // combat style by equipment/spell selection (#48)
             let style = combat_style(player, &self.item_defs);
             // poisoned weapon severity (#75, upstream MeleeSwingHandler)
-            let weapon_poison = if style == CombatStyle::Melee {
+            let mut weapon_poison = if style == CombatStyle::Melee {
                 player
                     .equipment
                     .iter()
@@ -2628,7 +2706,15 @@ impl WorldState {
             } else {
                 None
             };
-            let reach = if style == CombatStyle::Melee { 1 } else { 8 };
+            if player.position.plane != npc_pos.plane {
+                player.combat_target = None;
+                continue;
+            }
+            let reach = match style {
+                CombatStyle::Melee => 1,
+                CombatStyle::Ranged => ranged::reach(player),
+                CombatStyle::Magic(_) => 8,
+            };
             let map: &dyn TileMap = match &self.terrain {
                 Some(m) => m,
                 None => &OpenWorldMap,
@@ -2649,99 +2735,112 @@ impl WorldState {
                 }
                 continue;
             }
-            if player.combat_cooldown > 0 {
+            let special = Special::armed(player, style);
+            let instant = special == Some(Special::QuickSmash);
+            if player.combat_cooldown > 0 && !instant {
                 continue;
             }
-            player.combat_cooldown = 4;
-            let (max, skill, mut consumed) = match style {
+            let mut shot = None;
+            let (max, skill, sequence, speed) = match style {
                 CombatStyle::Melee => {
-                    let str_level =
-                        player.skills.levels()[rs2009_protocol::packets::skill_id::STRENGTH];
-                    // strength prayer: +15% effective strength (#49)
+                    let strength = player.skills.levels()[skill_id::STRENGTH];
                     let boosted = if player.active_prayers & 0b010 != 0 {
-                        (str_level as f64 * 1.15).round() as u8
+                        (strength as f64 * 1.15).round() as u8
                     } else {
-                        str_level
+                        strength
                     };
+                    let max = crate::combat::max_hit(
+                        boosted,
+                        self.item_defs.strength_bonus(&player.equipment),
+                    );
+                    let max = slayer::melee_max_hit(player, npc_id, max);
+                    let maul = player.equipment.iter().any(|s| s.id == 4153);
                     (
-                        crate::combat::max_hit(
-                            boosted,
-                            self.item_defs.strength_bonus(&player.equipment),
-                        ),
-                        rs2009_protocol::packets::skill_id::ATTACK,
-                        None,
+                        max,
+                        skill_id::ATTACK,
+                        if maul { 1665 } else { 422 },
+                        if maul { 7 } else { 4 },
                     )
                 }
                 CombatStyle::Ranged => {
-                    let level = player.skills.levels()[rs2009_protocol::packets::skill_id::RANGED];
-                    (
-                        crate::combat::max_hit(level, 1), // bronze arrows
-                        rs2009_protocol::packets::skill_id::RANGED,
-                        Some((ITEM_BRONZE_ARROW, 1)),
-                    )
+                    let volley = match ranged::prepare(player, &self.item_defs) {
+                        Ok(volley) => volley,
+                        Err(message) => {
+                            chat.push((name.clone(), message.into()));
+                            player.combat_target = None;
+                            if player.combat_settings.armed {
+                                player.combat_settings.armed = false;
+                                if let Some(tx) = self.sessions.get(&name) {
+                                    let _ = tx.send(player.combat_settings.frame().to_vec());
+                                }
+                            }
+                            continue;
+                        }
+                    };
+                    weapon_poison =
+                        crate::conditions::weapon_poison_severity(self.item_defs.name(volley.ammo));
+                    shot = Some(volley);
+                    (volley.max, skill_id::RANGED, volley.sequence, volley.speed)
                 }
                 CombatStyle::Magic(sp) => {
-                    let level = player.skills.levels()[rs2009_protocol::packets::skill_id::MAGIC];
-                    let max = (sp as u32 + 1) * 2 + (level as u32 / 20); // 2/4/6/8 + a bit
-                    (
-                        max,
-                        rs2009_protocol::packets::skill_id::MAGIC,
-                        None, // runes consumed below
-                    )
+                    let level = player.skills.levels()[skill_id::MAGIC];
+                    let max = (sp as u32 + 1) * 2 + (level as u32 / 20);
+                    if !spell_runes(sp)
+                        .iter()
+                        .all(|(rune, count)| player.count_item(*rune) >= *count)
+                    {
+                        chat.push((
+                            name.clone(),
+                            "You have no runes left for that spell.".into(),
+                        ));
+                        player.combat_target = None;
+                        continue;
+                    }
+                    for (rune, count) in spell_runes(sp) {
+                        remove_items(player, *rune, *count);
+                    }
+                    (max, skill_id::MAGIC, 711, 4)
                 }
             };
-            // magic consumes its runes
-            if let CombatStyle::Magic(sp) = style {
-                let can_cast = spell_runes(sp)
-                    .iter()
-                    .all(|(rune, count)| player.count_item(*rune) >= *count);
-                if !can_cast {
-                    chat.push((
-                        name.clone(),
-                        "You have no runes left for that spell.".to_string(),
-                    ));
-                    if let Some(player) = self.players.get_mut(&name) {
-                        player.combat_target = None;
-                    }
-                    continue;
-                }
-                for (rune, count) in spell_runes(sp) {
-                    remove_items(player, *rune, *count);
-                }
-                consumed = None;
+            // Quick Smash is an extra strike and leaves the normal swing timer running.
+            if !instant {
+                player.combat_cooldown = speed;
             }
-            if let Some((arrow, count)) = consumed {
-                if let Some(slot) = player
-                    .equipment
-                    .iter()
-                    .position(|s| s.id == arrow && s.amount >= count)
-                {
-                    player.equipment[slot].amount -= count;
-                    if player.equipment[slot].amount == 0 {
-                        player.equipment.remove(slot);
-                    }
-                } else if player.count_item(arrow) >= count {
-                    remove_items(player, arrow, count);
-                } else {
-                    chat.push((name.clone(), "You have run out of arrows.".to_string()));
-                    if let Some(player) = self.players.get_mut(&name) {
-                        player.combat_target = None;
-                    }
-                    continue;
-                }
-            }
-            animations.push((
-                name.clone(),
-                match style {
-                    CombatStyle::Melee => 422,
-                    CombatStyle::Ranged => 426,
-                    CombatStyle::Magic(_) => 711,
-                },
-            ));
-            let dmg = if max == 0 {
-                0
+            let mut rng = rand::thread_rng();
+            let hits = if shot.is_some() || special.is_some() {
+                ranged::roll_hits(
+                    player,
+                    &self.item_defs,
+                    npc_id,
+                    max,
+                    shot,
+                    special,
+                    &mut rng,
+                )
             } else {
-                rand::thread_rng().gen_range(0..=max)
+                [rng.gen_range(0..=max), 0]
+            };
+            if let Some(volley) = shot {
+                if let Some(drop) = volley.consume(player, &self.item_defs, &mut rng) {
+                    if !map.flags(npc_pos.x, npc_pos.y, npc_pos.plane).blocked {
+                        ammo_drops.push((drop, npc_pos));
+                    }
+                }
+                spent_ammo.push(name.clone());
+            }
+            if let Some(spec) = special {
+                player.combat_settings.armed = false;
+                player.combat_settings.energy -= spec.cost();
+                if let Some(tx) = self.sessions.get(&name) {
+                    let _ = tx.send(player.combat_settings.frame().to_vec());
+                }
+                chat.push((name.clone(), format!("You use {}!", spec.label())));
+            }
+            animations.push((name.clone(), special.map_or(sequence, Special::sequence)));
+            let dmg = if shot.is_some() || special.is_some() {
+                (hits[0] + hits[1]).min(npc.hp.max(0) as u32)
+            } else {
+                hits[0]
             };
             let def = npc_def(npc_id);
             // land the hit on the NPC
@@ -2760,6 +2859,7 @@ impl WorldState {
                     if let Some(sev) = weapon_poison {
                         if rand::thread_rng().gen_range(0..10) < 4 && npc.poison_severity <= sev {
                             npc.poison_severity = sev;
+                            npc.poison_owner = Some(player.uid);
                             npc.poison_ticks = crate::conditions::POISON_INTERVAL;
                         }
                     }
@@ -2776,7 +2876,14 @@ impl WorldState {
                     name.clone(),
                     format!("You {verb} the {} for {dmg} damage.", def.name),
                 ));
-                xp_gains.push((name.clone(), skill, dmg as f64 * 4.0));
+                if style == CombatStyle::Ranged
+                    && player.combat_settings.stance == packets::Stance::LongRange
+                {
+                    xp_gains.push((name.clone(), skill_id::DEFENCE, dmg as f64 * 2.0));
+                    xp_gains.push((name.clone(), skill, dmg as f64 * 2.0));
+                } else {
+                    xp_gains.push((name.clone(), skill, dmg as f64 * 4.0));
+                }
                 xp_gains.push((
                     name.clone(),
                     rs2009_protocol::packets::skill_id::HITPOINTS,
@@ -2818,6 +2925,7 @@ impl WorldState {
                 npc.respawn_at = Some(tick + 16);
                 npc.target = None;
                 removals.push(target_idx);
+                self.slayer_kill(&name, npc_id);
                 // loot: bones (+ sometimes coins) land on the corpse tile
                 for (item_id, amount) in roll_npc_drops(npc_id) {
                     self.spawn_ground_item(item_id, amount, npc_pos);
@@ -2875,6 +2983,13 @@ impl WorldState {
             }
         }
 
+        for name in spent_ammo {
+            self.send_item_panels(&name);
+        }
+        for (drop, position) in ammo_drops {
+            self.spawn_ground_item(drop.id, drop.amount, position);
+        }
+
         // npc -> player retaliation
         for npc in self.npcs.iter() {
             let Some(target) = npc.target.clone() else {
@@ -2886,6 +3001,9 @@ impl WorldState {
             let Some(player) = self.players.get_mut(&target) else {
                 continue;
             };
+            if player.position.plane != npc.position.plane {
+                continue;
+            }
             if player.combat_target != Some(npc.index) && player.position != npc.position {
                 // stop fighting if the player fled far
                 if chebyshev(&player.position, &npc.position) > 6 {
@@ -3056,7 +3174,13 @@ impl WorldState {
         };
         // attack clicks on talkables that aren't combat targets (cows with a
         // bucket, sheep with shears during the quest) convert to interactions
-        if matches!(npc.npc_id, 42 | 43 | 5148..=5165 | 81 | 955 | 1767 | 3309) {
+        if matches!(npc.npc_id, 42 | 43 | 5148..=5165)
+            || (matches!(npc.npc_id, 81 | 955 | 1767 | 3309)
+                && self
+                    .players
+                    .get(username)
+                    .is_some_and(|p| p.count_item(ITEM_BUCKET) > 0))
+        {
             return self.talk_to(username, index);
         }
         // quest combat gates (#58): the iconic guards refuse without their
@@ -3066,6 +3190,13 @@ impl WorldState {
             let Some(player) = self.players.get(username) else {
                 return false;
             };
+            if player.position.plane != npc.position.plane {
+                return false;
+            }
+            if let Some(reason) = slayer::refusal(player, npc.npc_id, &self.item_defs) {
+                self.message(username, &reason);
+                return true;
+            }
             let gate_msg: Option<&'static str> = match npc.npc_id {
                 742 if !player.equipment.iter().any(|s| s.id == 1540) => Some(
                     "Elvarg's dragonfire roars over you! You need the anti-dragon shield equipped to survive her.",
@@ -3087,6 +3218,7 @@ impl WorldState {
         let def = npc_def(npc_id);
         if def.max_hp == 0
             || tutorial::tutor_name(npc_id).is_some()
+            || travel::is_operator(npc_id)
             || matches!(npc_id, 494 | 495 | 952)
         {
             let _ = def;
@@ -3391,6 +3523,10 @@ impl WorldState {
         let Some(family) = crate::jewellery::JEWELLERY.get(family_index) else {
             return;
         };
+        if family.name == "Ring of slaying" && option == 4 {
+            self.slayer_status(username);
+            return;
+        }
         // "Nowhere" and out-of-range options do not teleport
         let Some((x, y, plane)) = family.location(option as usize) else {
             return;
@@ -3550,11 +3686,21 @@ impl WorldState {
         self.send_item_panels(username);
     }
 
-    /// Announces the player's melee max hit after gear changes.
-    fn announce_max_hit(&self, username: &str) {
+    /// Announces the player's max hit after changing gear or stance.
+    pub(crate) fn announce_max_hit(&self, username: &str) {
         let Some(player) = self.players.get(username) else {
             return;
         };
+        if ranged::weapon(player).is_some() {
+            match ranged::prepare(player, &self.item_defs) {
+                Ok(shot) => self.message(
+                    username,
+                    &format!("Your ranged max hit is now {}.", shot.max),
+                ),
+                Err(message) => self.message(username, message),
+            }
+            return;
+        }
         let bonus = self.item_defs.strength_bonus(&player.equipment);
         let str_level = player.skills.levels()[skill_id::STRENGTH];
         let max = crate::combat::max_hit(str_level, bonus);
@@ -3564,6 +3710,9 @@ impl WorldState {
     /// Applies an inventory/equipment action (equip / unequip / drop).
     /// Returns true when something changed.
     pub fn item_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
+        if let Some(p) = self.players.get_mut(username) {
+            p.pending_travel = None;
+        }
         // bank open: inventory clicks deposit instead (#43)
         {
             let bank_open = self
@@ -3594,7 +3743,19 @@ impl WorldState {
             packets::item_action::CLEAN => self.clean_herb(username, slot),
             packets::item_action::LIGHT => self.light_item(username, slot),
             packets::item_action::EXTINGUISH => self.extinguish_source(username, slot),
-            packets::item_action::CHECK => self.check_book(username, slot),
+            packets::item_action::CHECK => {
+                if self
+                    .players
+                    .get(username)
+                    .and_then(|p| p.inventory.get(slot as usize))
+                    .is_some_and(|s| s.id == 4155 || (13281..=13288).contains(&s.id))
+                {
+                    self.slayer_status(username);
+                    true
+                } else {
+                    self.check_book(username, slot)
+                }
+            }
             packets::item_action::PREACH => self.preach_menu(username, slot),
             packets::item_action::COOK => self.cook_from_pack(username, slot),
             packets::item_action::SMELT | packets::item_action::SMITH => {
@@ -3823,6 +3984,9 @@ impl WorldState {
     /// unfinished potion step and the unfinished potion + secondary step.
     /// Any other pair is a no-op with the classic message.
     pub fn use_item_on_item(&mut self, username: &str, used: u8, target: u8) -> bool {
+        if let Some(p) = self.players.get_mut(username) {
+            p.pending_travel = None;
+        }
         if used == target {
             return false;
         }
@@ -3842,6 +4006,9 @@ impl WorldState {
                 player.skills.levels()[skill_id::HERBLORE],
             )
         };
+        if self.slayer_craft(username, a, b) {
+            return true;
+        }
         if matches!((a, b), (1929, 1933) | (1933, 1929))
             && self.players[username].tutorial_step == Some(19)
         {
@@ -4833,45 +5000,54 @@ impl WorldState {
             let Some(player) = self.players.get_mut(username) else {
                 return false;
             };
-            // same-slot conflict (a 2h weapon also displaces the shield and
-            // vice versa): the worn item returns to the pack
-            let conflict = player.equipment.iter().position(|s| {
+            // The two-handed bow can displace both a sword and shield.
+            // Move the incoming stack first and roll back the whole swap if
+            // the pack cannot hold both. Merging equipped ammo must not lose
+            // the previously worn stack when the pack row is removed.
+            let before = player.inventory.clone();
+            player.inventory.remove(slot as usize);
+            let mut equipment = player.equipment.clone();
+            let mut incoming = stack;
+            let mut fits = true;
+            equipment.retain(|s| {
                 let Some(d) = self.item_defs.get(s.id) else {
-                    return false;
+                    return true;
                 };
-                let same_slot = d.equipment_slot == def_slot;
-                let shield_vs_2h = def_slot == crate::items::slot::SHIELD
-                    && d.equipment_slot == crate::items::slot::WEAPON
-                    && d.two_handed;
-                let twoh_vs_shield = def_slot == crate::items::slot::WEAPON
-                    && two_handed
-                    && d.equipment_slot == crate::items::slot::SHIELD;
-                same_slot || shield_vs_2h || twoh_vs_shield
-            });
-            let swap_ok = match conflict {
-                Some(idx) => {
-                    let removed = player.equipment.swap_remove(idx);
-                    if player.add_item(removed.id, removed.amount) {
-                        true
+                if s.id == stack.id && Player::stackable(s.id) {
+                    if let Some(total) = incoming.amount.checked_add(s.amount) {
+                        incoming.amount = total;
                     } else {
-                        // no pack space: put the worn item back and refuse
-                        player.equipment.push(removed);
-                        false
+                        fits = false;
                     }
+                    return false;
                 }
-                None => true,
-            };
-            if !swap_ok {
-                None
-            } else {
-                player.inventory.remove(slot as usize);
-                player.equipment.push(stack);
+                let conflicts = d.equipment_slot == def_slot
+                    || (def_slot == crate::items::slot::SHIELD
+                        && d.equipment_slot == crate::items::slot::WEAPON
+                        && d.two_handed)
+                    || (def_slot == crate::items::slot::WEAPON
+                        && two_handed
+                        && d.equipment_slot == crate::items::slot::SHIELD);
+                if conflicts {
+                    fits &= player.add_item(s.id, s.amount);
+                }
+                !conflicts
+            });
+            if fits {
+                equipment.push(incoming);
+                player.equipment = equipment;
                 Some(())
+            } else {
+                player.inventory = before;
+                None
             }
         };
         if equipped.is_none() {
             self.message(username, "You don't have enough inventory space.");
             return false;
+        }
+        if def_slot == crate::items::slot::WEAPON || def_slot == crate::items::slot::SHIELD {
+            self.disarm_special(username);
         }
         self.message(username, &format!("You equip the {item_name}."));
         self.send_item_panels(username);
@@ -4902,6 +5078,13 @@ impl WorldState {
             return false;
         };
         let name = self.item_defs.name(stack.id).to_string();
+        if self
+            .item_defs
+            .get(stack.id)
+            .is_some_and(|d| d.equipment_slot == crate::items::slot::WEAPON)
+        {
+            self.disarm_special(username);
+        }
         self.message(username, &format!("You remove the {name}."));
         self.send_item_panels(username);
         self.announce_max_hit(username);
@@ -4963,6 +5146,9 @@ impl WorldState {
     /// shop opening, shearing or milking, depending on the NPC and the
     /// player's pack. Returns true when the click was handled.
     pub fn talk_to(&mut self, username: &str, index: u16) -> bool {
+        if let Some(p) = self.players.get_mut(username) {
+            p.pending_travel = None;
+        }
         // which NPC is this?
         let (npc_id, npc_pos) = {
             let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
@@ -4972,6 +5158,11 @@ impl WorldState {
         };
         if self.approach_interaction(username, npc_pos, Interaction::Talk(index), None) {
             return true;
+        }
+        if let Some(player) = self.players.get_mut(username) {
+            if matches!(player.dialogue, Some((_, slayer::DIALOGUE, _))) {
+                player.dialogue = None;
+            }
         }
         // a new conversation abandons an open skill menu (fletching/lamp/
         // jewellery)
@@ -4986,6 +5177,10 @@ impl WorldState {
         // reach gate: talk within 2 tiles (or get pulled adjacent below)
         if player.position.plane != npc_pos.plane || chebyshev(&player.position, &npc_pos) > 3 {
             self.message(username, "You need to get closer to do that.");
+            return true;
+        }
+        if rs2009_protocol::exchange::is_clerk(npc_id) {
+            self.show_exchange(username, true);
             return true;
         }
         if npc_id == 952 && player.tutorial_step.is_some() {
@@ -5005,6 +5200,13 @@ impl WorldState {
         }
         if let Some(player) = self.players.get_mut(username) {
             player.tutorial_talking = None;
+        }
+        if travel::is_operator(npc_id) && self.start_travel(username, index, npc_pos) {
+            return true;
+        }
+        if let Some(master) = slayer::master(npc_id) {
+            self.slayer_menu(username, index, master, 0);
+            return true;
         }
         if npc_id == crate::godbooks::JOSSIK {
             return self.jossik_talk(username, index);
@@ -5211,6 +5413,9 @@ impl WorldState {
         if self.tutorial_choice(username, option) || self.tutorial_smith_choice(username, option) {
             return;
         }
+        if self.travel_choice(username, option) {
+            return;
+        }
         // fletching menu (#65): a pending log has no quest dialogue state
         let pending = self
             .players
@@ -5281,6 +5486,10 @@ impl WorldState {
         let Some((index, quest, node_id)) = state else {
             return;
         };
+        if quest == slayer::DIALOGUE {
+            self.slayer_choice(username, index, node_id, option);
+            return;
+        }
         let Some(player) = self.players.get(username) else {
             return;
         };
@@ -6537,6 +6746,10 @@ impl WorldState {
     /// Handles a chat line (public chat or a `::` command).
     pub fn chat(&mut self, username: &str, text: &str) {
         let text = text.trim();
+        if let Some(args) = text.strip_prefix("::ge ") {
+            self.exchange_action(username, args);
+            return;
+        }
         if self.social_chat(username, text) {
             return;
         }
@@ -6567,6 +6780,7 @@ impl WorldState {
                     };
                     self.message(username, &format!("Run energy: {}", player.run_energy));
                 }
+                ("slayer", _) => self.slayer_status(username),
                 ("npcs", _) => {
                     let alive = self.npcs.iter().filter(|n| n.alive()).count();
                     self.message(username, &format!("{alive} NPCs alive nearby."));
@@ -6600,6 +6814,8 @@ impl WorldState {
                         ),
                     );
                 }
+                ("special", _) | ("spec", _) => self.toggle_special(username),
+                ("stance", arg) => self.set_stance(username, arg),
                 ("pray", Some(arg)) => {
                     let bit = match arg {
                         "attack" => Some(0b001u8),
@@ -6663,6 +6879,11 @@ impl WorldState {
                         return;
                     };
                     player.spell = spell;
+                    if spell != 255 && player.combat_settings.armed {
+                        player.combat_settings.armed = false;
+                        let frame = player.combat_settings.frame();
+                        self.send_to(username, &frame);
+                    }
                     let label = match spell {
                         0 => "Wind Strike",
                         1 => "Water Strike",
@@ -6843,41 +7064,6 @@ impl WorldState {
             rate
         };
         Some(player.skills.add_xp(skill, base_xp, rate))
-    }
-
-    // ---- Grand Exchange ------------------------------------------------------
-
-    /// Places a GE order through the engine (autostock on for singleplayer).
-    pub fn ge_place_order(
-        &mut self,
-        username: &str,
-        item_id: u16,
-        side: GeSide,
-        amount: u32,
-        unit_price: u32,
-    ) -> Option<Vec<crate::ge::Trade>> {
-        let uid = self.players.get(username)?.uid;
-        let trades = self
-            .ge
-            .place_order(uid, item_id, side, amount, unit_price, true);
-        // Persist the order as a completed offer row (simplest honest model:
-        // trades execute instantly against book/autostock).
-        for trade in &trades {
-            if trade.buyer_uid == uid || trade.seller_uid == uid {
-                let _ = crate::ge::persist_offer(
-                    &self.db,
-                    uid,
-                    item_id,
-                    side,
-                    amount,
-                    unit_price,
-                    trade.amount,
-                    rs2009_db::ge::GeOfferState::Completed,
-                );
-                break;
-            }
-        }
-        Some(trades)
     }
 
     // ---- persistence helpers ---------------------------------------------------
@@ -7182,26 +7368,9 @@ pub enum CombatStyle {
     Magic(u8),
 }
 
-/// The arrow consumed per ranged shot.
-pub const ITEM_BRONZE_ARROW: u16 = 882;
-
-/// A bow in the weapon slot switches to ranged; a selected spell (via
-/// `::spell`, 0..=3; 255 = none) with its runes in the pack switches to
-/// magic; otherwise melee.
+/// A ranged weapon remains ranged without ammo so empty quivers cannot
+/// cause a melee attack. A selected spell with its runes takes priority.
 pub fn combat_style(player: &Player, _defs: &ItemDefs) -> CombatStyle {
-    let bow = player.equipment.iter().any(|s| {
-        matches!(
-            s.id,
-            841 | 839 | 843 | 845 | 847 | 849 | 851 | 853 | 855 | 857 | 859 | 861
-        )
-    });
-    if bow
-        && (player.count_item(ITEM_BRONZE_ARROW) > 0
-            || player.equipment.iter().any(|s| s.id == ITEM_BRONZE_ARROW))
-        && player.spell > 3
-    {
-        return CombatStyle::Ranged;
-    }
     if player.spell <= 3 {
         let runes_ok = spell_runes(player.spell)
             .iter()
@@ -7209,6 +7378,9 @@ pub fn combat_style(player: &Player, _defs: &ItemDefs) -> CombatStyle {
         if runes_ok {
             return CombatStyle::Magic(player.spell);
         }
+    }
+    if ranged::weapon(player).is_some() {
+        return CombatStyle::Ranged;
     }
     CombatStyle::Melee
 }
@@ -7298,8 +7470,9 @@ mod tests {
     fn ge_order_via_world() {
         let mut world = test_world();
         world.login_player("trader", "pw").unwrap();
+        world.players.get_mut("trader").unwrap().add_item(995, 360);
         let trades = world
-            .ge_place_order("trader", 1511, GeSide::Buy, 3, 24)
+            .ge_place_order("trader", 1511, GeSide::Buy, 3, 120)
             .unwrap();
         assert_eq!(trades.len(), 1, "autostock fills at guide price");
         assert_eq!(trades[0].amount, 3);
@@ -9534,6 +9707,7 @@ mod tests {
             target: None,
             poison_severity: 0,
             poison_ticks: 0,
+            poison_owner: None,
         });
         for expected in 1..=2u32 {
             {
@@ -9598,6 +9772,7 @@ mod tests {
             target: None,
             poison_severity: 0,
             poison_ticks: 0,
+            poison_owner: None,
         });
         assert!(world.attack_npc("mankiller", 60_001));
         world.step_tick();
@@ -10045,6 +10220,7 @@ mod tests {
             target: None,
             poison_severity: 0,
             poison_ticks: 0,
+            poison_owner: None,
         });
         {
             let player = world.players.get_mut("priest").unwrap();
@@ -10096,6 +10272,7 @@ mod tests {
             target: None,
             poison_severity: 0,
             poison_ticks: 0,
+            poison_owner: None,
         });
     }
 
@@ -10794,6 +10971,7 @@ mod tests {
             target: None,
             poison_severity: 0,
             poison_ticks: 0,
+            poison_owner: None,
         });
         for name in ["first", "second"] {
             let pl = world.players.get_mut(name).unwrap();

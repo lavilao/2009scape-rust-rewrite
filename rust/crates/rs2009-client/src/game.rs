@@ -1,6 +1,7 @@
 //! Game state: local player, NPCs, chat, camera — and the software renderer
 //! that draws the world + HUD into the screen buffer.
 
+mod exchange;
 mod social;
 
 use crate::actor_heading::{ActorHeading, Stride};
@@ -112,6 +113,7 @@ pub enum Command {
 /// Events produced by the network session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
+    Exchange(rs2009_protocol::exchange::Exchange),
     Social(rs2009_protocol::social::SocialEvent),
     Nearby(Vec<rs2009_protocol::packets::NearbyPlayer>),
     Speech(String, String),
@@ -129,6 +131,7 @@ pub enum SessionEvent {
     LoginFailed(u8),
     Message(String),
     RunEnergy(u8),
+    CombatSettings(rs2009_protocol::packets::CombatSettings),
     Overlay(u8),
     Skill {
         skill: u8,
@@ -176,6 +179,13 @@ pub enum SessionEvent {
 pub fn npc_name(npc_id: u16) -> &'static str {
     // ids verified against the real 530 cache npc definitions (index 18)
     match npc_id {
+        6528..=6531 => "Grand Exchange clerk",
+        8273 => "Turael",
+        8274 => "Mazchna",
+        1597 => "Vannaka",
+        1598 => "Chaeldar",
+        7780 => "Sumona",
+        8275 => "Duradel",
         945 => "RuneScape Guide",
         943 => "Survival Expert",
         942 => "Master Chef",
@@ -200,6 +210,20 @@ pub fn npc_name(npc_id: u16) -> &'static str {
         300 => "Sedridor",
         307 => "Hetty",
         375 => "Redbeard Frank",
+        376 => "Captain Tobias",
+        377 => "Seaman Lorris",
+        378 => "Seaman Thresnor",
+        380 => "Customs officer",
+        4974 => "Captain Barnaby",
+        4536 | 4537 => "Lokar Searunner",
+        4540 => "Captain Bentley",
+        4650 => "Trader Stan",
+        4651..=4656 => "Trader Crewmember",
+        2291..=2294 | 2296 | 2298 | 3020 => "Rug Merchant",
+        3809 => "Captain Dalbur",
+        3810 => "Captain Bleemadge",
+        3811 => "Captain Errdo",
+        3812 | 3813 => "Gnome pilot",
         3391 => "General Wartface",
         3392 => "General Bentnoze",
         553 => "Aubury",
@@ -253,13 +277,43 @@ pub fn npc_name(npc_id: u16) -> &'static str {
         952 => "Fishing spot",
         954 => "Brother Brace",
         2796 => "Skippy",
-        _ => "NPC",
+        // Use the shipped NPC table for the rest of the task variants.
+        _ => {
+            static NAMES: std::sync::OnceLock<HashMap<u16, String>> = std::sync::OnceLock::new();
+            let names = NAMES.get_or_init(|| {
+                let rows: Vec<serde_json::Value> =
+                    serde_json::from_str(include_str!("../../../game/data/npc_stats.json"))
+                        .expect("embedded NPC stats");
+                rows.into_iter()
+                    .filter_map(|row| {
+                        Some((
+                            u16::try_from(row["id"].as_u64()?).ok()?,
+                            row["name"].as_str()?.to_owned(),
+                        ))
+                    })
+                    .collect()
+            });
+            names.get(&npc_id).map_or("NPC", String::as_str)
+        }
     }
 }
 
 /// Classic item id → label (client-side mirror of the server names).
 pub fn item_name(id: u16) -> &'static str {
     match id {
+        4155 => "Enchanted gem",
+        4156 => "Mirror shield",
+        4158 => "Leaf-bladed spear",
+        4161 => "Bag of salt",
+        4162 => "Rock hammer",
+        4164 => "Face mask",
+        4166 => "Earmuffs",
+        4168 => "Nose peg",
+        4170 => "Slayer's staff",
+        4551 => "Spiny helmet",
+        8921 => "Black mask",
+        13263 => "Slayer helmet",
+        13281..=13288 => "Ring of slaying",
         995 => "Coins",
         526 => "Bones",
         1351 => "Bronze axe",
@@ -441,6 +495,10 @@ pub fn item_examine(id: u16) -> &'static str {
 /// The real left-click verb for a world object id (issue #92).
 pub fn object_verb(obj_id: u16) -> &'static str {
     match obj_id {
+        12144 => "Carve canoe",
+        1293 | 1294 | 1317 => "Travel",
+        8338 | 8382 | 8383 => "Use",
+        2082 => "Cross",
         1276 | 1278 | 3033..=3036 => "Chop down", // Tree, Oak
         2090 | 2094 | 2093 | 2106 | 2110 | 2491 | 3042 | 3043 => "Mine",
         316 => "Net",                  // fishing spot
@@ -452,8 +510,9 @@ pub fn object_verb(obj_id: u16) -> &'static str {
         2782 | 2783 => "Smith",        // anvil
         9682 | 3039 => "Cook",
         3014..=3026 => "Open",
-        3028 | 3030 => "Climb-up",
-        3029 | 3031 => "Climb-down", // range
+        4499 | 4500 => "Enter",
+        6439 | 4493 | 4495 | 1755 | 3028 | 3030 => "Climb-up",
+        36002 | 4494 | 4496 | 1759 | 3029 | 3031 => "Climb-down", // range
         4706 | 4708 | 2561 | 6163 | 34384 | 4874 | 6166 | 635 | 6574 | 34383 | 2560 | 14011
         | 7053 | 34387 | 2563 | 4278 | 4277 | 4705 | 4707 | 17031 | 2565 | 6164 | 34382 | 34386
         | 2562 | 6162 | 34385 | 4878 | 4877 | 4876 | 4875 | 19127 => "Steal-from",
@@ -566,6 +625,10 @@ pub fn is_pickpocketable(npc_id: u16) -> bool {
 /// The display name of a seeded world object (issue #92).
 pub fn object_name(obj_id: u16) -> &'static str {
     match obj_id {
+        12144 => "Canoe station",
+        1293 | 1294 | 1317 => "Spirit tree",
+        8338 | 8382 | 8383 => "Spirit tree patch",
+        2082 => "Gangplank",
         1276 | 3033..=3036 => "Tree",
         1278 => "Oak",
         2090 | 2094 | 2093 | 2106 | 2110 | 3042 | 3043 => "Rocks",
@@ -580,7 +643,11 @@ pub fn object_name(obj_id: u16) -> &'static str {
         9682 | 3039 => "Cooking range",
         3015 | 3016 | 3020..=3023 => "Gate",
         3014 | 3017..=3019 | 3024..=3026 => "Door",
-        3028..=3031 => "Ladder",
+        1755 | 1759 | 3028..=3031 => "Ladder",
+        6439 => "Rope",
+        36002 => "Well",
+        4493..=4496 => "Staircase",
+        4499 | 4500 => "Cave entrance",
         3045 => "Bank booth",
         2644 => "Spinning wheel",
         2716 => "Hopper",
@@ -738,7 +805,7 @@ pub fn item_action_for(item_id: u16) -> u8 {
             item_action::EXTINGUISH
         }
         // damaged god books (#108): left-click checks the pages
-        3839 | 3841 | 3843 => item_action::CHECK,
+        3839 | 3841 | 3843 | 4155 => item_action::CHECK,
         // filled god books (#108): left-click preaches
         3840 | 3842 | 3844 => item_action::PREACH,
         _ => item_action::EQUIP,
@@ -1278,6 +1345,7 @@ pub struct GameState {
     pub equipment_open: bool,
     pub(crate) extra_tab: Option<u8>,
     pub(crate) run_enabled: bool,
+    pub combat_settings: rs2009_protocol::packets::CombatSettings,
     pub price_open: bool,
     pub notes_open: bool,
     /// Client-side notepad text.
@@ -1319,6 +1387,7 @@ pub struct GameState {
     pub music_open: bool,
     others: std::collections::BTreeMap<String, OtherPlayer>,
     speech: HashMap<String, (String, f32)>,
+    pub(crate) exchange: exchange::Panel,
     social: social::Panel,
     pub chat: VecDeque<String>,
     pub chat_input: String,
@@ -1363,6 +1432,7 @@ impl GameState {
             equipment_open: false,
             extra_tab: None,
             run_enabled: false,
+            combat_settings: Default::default(),
             price_open: false,
             notes_open: false,
             notes: String::new(),
@@ -1387,6 +1457,7 @@ impl GameState {
             music_open: false,
             others: Default::default(),
             speech: HashMap::new(),
+            exchange: Default::default(),
             social: Default::default(),
             chat: VecDeque::new(),
             chat_input: String::new(),
@@ -1404,6 +1475,7 @@ impl GameState {
     /// Applies a network event to the state.
     pub fn handle_event(&mut self, event: SessionEvent) {
         match event {
+            SessionEvent::Exchange(event) => self.exchange_event(event),
             SessionEvent::Social(event) => self.social_event(event),
             SessionEvent::Nearby(players) => {
                 let mut previous = std::mem::take(&mut self.others);
@@ -1433,6 +1505,7 @@ impl GameState {
             }
             SessionEvent::Message(text) => self.push_chat(&text),
             SessionEvent::RunEnergy(e) => self.run_energy = e,
+            SessionEvent::CombatSettings(settings) => self.combat_settings = settings,
             SessionEvent::Overlay(id) => self.overlay = id,
             SessionEvent::Skill { skill, level, xp } => {
                 if let Some(state) = self.skills.get_mut(skill as usize) {
@@ -2252,6 +2325,10 @@ impl GameState {
                 self.tutorial_step
                     .map(|_| Command::TutorialInput(TutorialInput::Emote))
             }
+            tab::COMBAT if choice(0) => Some(Command::Chat("::stance accurate".into())),
+            tab::COMBAT if choice(1) => Some(Command::Chat("::stance rapid".into())),
+            tab::COMBAT if choice(2) => Some(Command::Chat("::stance longrange".into())),
+            tab::COMBAT if choice(4) => Some(Command::Chat("::special".into())),
             tab::MAGIC if choice(0) => Some(Command::Chat("::spell wind".to_string())),
             tab::OPTIONS if choice(0) => {
                 self.run_enabled = !self.run_enabled;
@@ -2292,7 +2369,40 @@ impl GameState {
             ),
             tab::EMOTES => ("Emotes", &["Wave", "Dance", "Bow"]),
             tab::MAGIC => ("Magic Spellbook", &["Wind Strike"]),
-            tab::COMBAT => ("Combat Styles", &[]),
+            tab::COMBAT => {
+                let state = self.combat_settings;
+                let by = y + 33 + 4 * 26;
+                let bar = if state.armed {
+                    pack(14, 126, 45)
+                } else {
+                    pack(36, 82, 36)
+                };
+                screen.fill_rect(x + 8, by, w - 16, 22, pack(66, 30, 24));
+                screen.fill_rect(x + 8, by, (w - 16) * i32::from(state.energy) / 100, 22, bar);
+                screen.rect_outline(x + 8, by, w - 16, 22, if state.armed { GOLD } else { GRAY });
+                let label = if state.armed {
+                    "Armed"
+                } else {
+                    "Special Attack"
+                };
+                crate::app::draw_centered(
+                    screen,
+                    font,
+                    x + w / 2,
+                    by + 2,
+                    13,
+                    WHITE,
+                    &format!("{label} ({}%)", state.energy),
+                );
+                screen.fill_rect(
+                    x + 8,
+                    y + 33 + state.stance as i32 * 26,
+                    w - 16,
+                    22,
+                    pack(120, 55, 28),
+                );
+                ("Ranged style", &["Accurate", "Rapid", "Long range"])
+            }
             tab::PRAYER => ("Prayer List", &[]),
             48 => ("Follower Details", &[]),
             _ => return,
@@ -3780,6 +3890,7 @@ impl GameState {
                     .draw(screen, font, &mut self.sprites, &mut self.models);
             }
         }
+        self.draw_exchange(screen, font);
         self.draw_menu(screen, font);
     }
 
@@ -4318,6 +4429,44 @@ mod tests {
 
     fn state() -> GameState {
         GameState::new(None, "Test".into(), "tester".into())
+    }
+
+    #[test]
+    fn ranged_combat_panel_uses_authoritative_energy_and_stance() {
+        let mut game = state();
+        game.extra_tab = Some(rs2009_protocol::tutorial::tab::COMBAT);
+        let [x, y, _, _] = GameState::extra_tab_rect(765, 503);
+        for (row, command) in [
+            (0, "::stance accurate"),
+            (1, "::stance rapid"),
+            (2, "::stance longrange"),
+            (4, "::special"),
+        ] {
+            assert_eq!(
+                game.click_extra_tab(765, 503, ((x + 13) as f32, (y + 41 + 26 * row) as f32)),
+                (true, Some(Command::Chat(command.into())))
+            );
+        }
+        assert!(!game.combat_settings.armed);
+        let mut screen = Screen::new(765, 503);
+        let mut font = Font::embedded();
+        game.handle_event(SessionEvent::CombatSettings(
+            rs2009_protocol::packets::CombatSettings {
+                energy: 45,
+                armed: true,
+                stance: rs2009_protocol::packets::Stance::Rapid,
+            },
+        ));
+        game.draw_extra_tab(&mut screen, &mut font);
+        assert_eq!(
+            screen.buf[(y as usize + 139) * 765 + x as usize + 10],
+            pack(14, 126, 45)
+        );
+        assert_eq!(
+            screen.buf[(y as usize + 139) * 765 + x as usize + 180],
+            pack(66, 30, 24)
+        );
+        assert_eq!(WornBonuses::sum([9185, 9144]).ranged_strength, 115);
     }
 
     #[test]
@@ -5532,6 +5681,17 @@ mod tests {
         let c = cam.clamped();
         assert!((c.pitch - 1.5).abs() < 1e-5);
         assert_eq!(c.dist, 40.0);
+    }
+
+    #[test]
+    fn slayer_master_monsters_gem_and_passages_have_labels() {
+        assert_eq!(npc_name(8273), "Turael");
+        assert_eq!(npc_name(1615), "Abyssal demon");
+        assert_eq!(npc_name(1624), "Dust devil");
+        assert_eq!(item_action_for(4155), item_action::CHECK);
+        assert_eq!(item_name(13263), "Slayer helmet");
+        assert_eq!(object_verb(36002), "Climb-down");
+        assert_eq!(object_verb(6439), "Climb-up");
     }
 
     #[test]

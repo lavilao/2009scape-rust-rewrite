@@ -315,6 +315,9 @@ where
 /// Maps a wire frame to a UI event (None = ignored opcode).
 fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
     match opcode {
+        rs2009_protocol::exchange::OPCODE_EXCHANGE => serde_json::from_slice(payload)
+            .ok()
+            .map(SessionEvent::Exchange),
         rs2009_protocol::social::OPCODE_SOCIAL => {
             rs2009_protocol::social::SocialEvent::decode(payload).map(SessionEvent::Social)
         }
@@ -325,6 +328,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
         packets::OPCODE_MESSAGE => {
             let mut r = PacketReader::new(payload);
             r.read_jagstr10().ok().map(SessionEvent::Message)
+        }
+        packets::OPCODE_COMBAT_SETTINGS => {
+            packets::CombatSettings::decode(payload).map(SessionEvent::CombatSettings)
         }
         packets::OPCODE_RUN_ENERGY => payload.first().map(|&e| SessionEvent::RunEnergy(e)),
         packets::OPCODE_OVERLAY => packets::decode_overlay(payload)

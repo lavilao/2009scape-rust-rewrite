@@ -9,7 +9,7 @@
 //!
 //! Bonus array layout in the upstream file (15 entries, pinned by known
 //! items): `0..=4` attack (stab/slash/crush/magic/range), `5..=9` defence
-//! (same order), `10` ranged strength, **`11` melee strength**, `12` prayer.
+//! (same order), `11` melee strength, `12` prayer, `14` ranged strength.
 
 use rs2009_db::saves::ItemStack;
 use serde_json::Value;
@@ -31,7 +31,7 @@ pub mod slot {
     pub const HANDS: u8 = 7;
     pub const FEET: u8 = 8;
     pub const RING: u8 = 9;
-    pub const AMMO: u8 = 10;
+    pub const AMMO: u8 = 13;
 }
 
 /// One item definition.
@@ -86,11 +86,23 @@ impl ItemDef {
     }
 }
 
+/// Weapon timings, animation and attack bonuses from item_configs.json.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct AttackStats {
+    pub speed: u8,
+    pub sequence: u16,
+    pub stab: i32,
+    pub crush: i32,
+    pub ranged: i32,
+    pub ranged_strength: i32,
+}
+
 /// The item table. Unknown ids answer [`ItemDefs::get`] with None and
 /// [`ItemDefs::name`] with a generic label.
 #[derive(Debug, Clone, Default)]
 pub struct ItemDefs {
     defs: HashMap<u16, ItemDef>,
+    attacks: HashMap<u16, AttackStats>,
 }
 
 impl ItemDefs {
@@ -118,7 +130,11 @@ impl ItemDefs {
             // the rune scimitar (melee strength 44 from the upstream
             // bonuses table) — the strongest F2P weapon
             ItemDef::weapon(1333, "Rune scimitar", 44, false),
-            ItemDef::plain(882, "Bronze arrows"),
+            ItemDef {
+                equipable: true,
+                equipment_slot: slot::AMMO,
+                ..ItemDef::plain(882, "Bronze arrows")
+            },
             ItemDef::plain(590, "Tinderbox"),
             ItemDef::plain(303, "Small fishing net"),
             ItemDef::plain(526, "Bones"),
@@ -133,7 +149,27 @@ impl ItemDefs {
         ] {
             defs.defs.insert(def.id, def);
         }
+        defs.attacks.insert(
+            841,
+            AttackStats {
+                speed: 4,
+                sequence: 426,
+                ranged: 8,
+                ..Default::default()
+            },
+        );
+        defs.attacks.insert(
+            882,
+            AttackStats {
+                ranged_strength: 7,
+                ..Default::default()
+            },
+        );
         defs
+    }
+
+    pub(crate) fn attack_stats(&self, id: u16) -> AttackStats {
+        self.attacks.get(&id).copied().unwrap_or_default()
     }
 
     /// Loads the upstream `item_configs.json` (array of stringly-typed
@@ -144,6 +180,24 @@ impl ItemDefs {
         let mut defs = Self::empty();
         for entry in &raw {
             if let Some(def) = parse_entry(entry) {
+                if def.equipable {
+                    let bonuses = str_field(entry, "bonuses").unwrap_or_default();
+                    defs.attacks.insert(
+                        def.id,
+                        AttackStats {
+                            speed: str_field(entry, "attack_speed")
+                                .and_then(|s| s.parse().ok())
+                                .unwrap_or_default(),
+                            sequence: str_field(entry, "attack_anims")
+                                .and_then(|s| s.split(',').next()?.parse().ok())
+                                .unwrap_or_default(),
+                            stab: parse_bonus(bonuses, 0).unwrap_or_default(),
+                            crush: parse_bonus(bonuses, 2).unwrap_or_default(),
+                            ranged: parse_bonus(bonuses, 4).unwrap_or_default(),
+                            ranged_strength: parse_bonus(bonuses, 14).unwrap_or_default(),
+                        },
+                    );
+                }
                 defs.defs.insert(def.id, def);
             }
         }
@@ -240,18 +294,20 @@ fn parse_bonus(list: &str, idx: usize) -> Option<i32> {
 /// Parses the requirements field, e.g. `"{13,35}"` or `"{0,40,2,40}"`:
 /// brace-wrapped (skill, level) pairs.
 fn parse_requirements(raw: &str) -> Vec<(u8, u8)> {
-    let inner = raw.trim().trim_start_matches('{').trim_end_matches('}');
-    let nums: Vec<i64> = inner
-        .split(',')
-        .filter_map(|n| n.trim().parse().ok())
-        .collect();
-    let mut pairs = Vec::new();
-    let mut i = 0;
-    while i + 1 < nums.len() {
-        pairs.push((nums[i] as u8, nums[i + 1] as u8));
-        i += 2;
-    }
-    pairs
+    // The shipped file also uses "{18,55}-{4,50}" for broad arrows.
+    raw.split('-')
+        .flat_map(|group| {
+            let fields: Vec<_> = group.trim().trim_matches(['{', '}']).split(',').collect();
+            fields
+                .chunks_exact(2)
+                .filter_map(|pair| {
+                    let skill: u8 = pair[0].trim().parse().ok()?;
+                    let level = pair[1].trim().parse().ok()?;
+                    (skill < 24).then_some((skill, level))
+                })
+                .collect::<Vec<_>>()
+        })
+        .collect()
 }
 
 #[cfg(test)]

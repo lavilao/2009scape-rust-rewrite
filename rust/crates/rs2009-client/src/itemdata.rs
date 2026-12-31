@@ -2,7 +2,7 @@
 //! `item_configs.json` into the compact `game/data/item_stats.json`.
 //!
 //! Bonus array layout (same as the server's parser): `0..=4` attack
-//! (stab/slash/crush/magic/range), `5..=9` defence, `10` ranged strength,
+//! (stab/slash/crush/magic/range), `5..=9` defence, `14` ranged strength,
 //! `11` melee strength, `12` prayer.
 
 use serde_json::Value;
@@ -91,7 +91,7 @@ impl WornBonuses {
                 out.attack[i] += b[i];
                 out.defence[i] += b[i + 5];
             }
-            out.ranged_strength += b[10];
+            out.ranged_strength += b[14];
             out.strength += b[11];
             out.prayer += b[12];
         }

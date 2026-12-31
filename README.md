@@ -117,6 +117,15 @@ The chat commands also work directly. For example, use "::friend Alex", "::pm Al
 "::private friends", "::split on", "::ignore Sam", "::create Owls", "::join Alex",
 "::rank Captain Sam", "::talkrank Recruit", "::kickrank General", "::kick Sam" or "::leave".
 
+### Grand Exchange
+
+Talk to a clerk at the central desk northwest of Varrock. Pick **Buy** or
+**Sell** in a free slot and search by name or item ID. Select the quantity or
+price field to replace its value. The guide button resets the price, and the
+percentage buttons adjust it. Confirm the offer to reserve coins or items.
+Use **View / collect** to collect proceeds, recover a price difference or cancel
+the unfilled part. If your pack fills up, the remainder stays in the slot.
+
 ## What works
 
 | Piece | State | Issue |
@@ -125,11 +134,12 @@ The chat commands also work directly. For example, use "::friend Alex", "::pm Al
 | Ground items | NPC drop tables, loot on the ground, click to pick up, 5-minute despawn | [#31](https://github.com/lavilao/2009scape-rust-rewrite/issues/31) |
 | Item system | 11,958 definitions from the upstream `item_configs.json`, inventory + equipment on the wire, equip/unequip/drop, level requirements, strength bonuses feeding maxHit | [#32](https://github.com/lavilao/2009scape-rust-rewrite/issues/32) |
 | Trainable skills | Woodcutting (tree/oak), mining (copper/tin/iron/clay), fishing (net), cooking (burn curve, fire or range), firemaking (fires burn out), smithing (smelt + anvil), crafting (spin wool) — tools, level gates, depletion/regrow, food heals, level-up messages | [#33](https://github.com/lavilao/2009scape-rust-rewrite/issues/33), [#44](https://github.com/lavilao/2009scape-rust-rewrite/issues/44) |
+| [Slayer](docs/slayer.md) | Six masters, 48 task families, combat requirements, streak rewards, Slayer helmet and dungeon access | [#68](https://github.com/lavilao/2009scape-rust-rewrite/issues/68) |
 | Bank | 250 slots, stack merging, deposit/withdraw (click 1, right-click all), persisted in SQLite | [#43](https://github.com/lavilao/2009scape-rust-rewrite/issues/43) |
 | Shops | Lumbridge General Store + Bob's Brilliant Axes (real NPC ids): buy with coins, sell at 60%, stock restocks | [#46](https://github.com/lavilao/2009scape-rust-rewrite/issues/46) |
 | Quests | **19 F2P quests** with dialogue trees, journal and rewards, all persisted. Batch 1-2 around Lumbridge: Cook's Assistant, Sheep Shearer, Romeo & Juliet, The Restless Ghost, Doric's Quest, Rune Mysteries (research relay with stage items), Imp Catcher (875 Magic XP + amulet of accuracy), Goblin Diplomacy (5 QP + gold bar; kill goblins, buy Aggie's dyes, dye the mail), Witch's Potion (325 Magic XP), Ernest the Chicken (4 QP + 300 coins), Pirate's Treasure (2 QP + the 450-coin treasure). Batch 3 (#58) at the real world locations: Myths of the White Lands (the yeti's antique lamp — rub it for 500 XP), Black Knights' Fortress (**12 QP gate**; spoil the cauldron with a cabbage), Vampire Slayer (beer → stake → Count Draynor), Shield of Arrav (Baraek's fee, the Black Arms' shield half, the museum's 1200 coins), Demon Slayer (Traiborn's 25 bones, Rovin's key, Silverlight — Delrith is immune without it), The Knight's Sword (**10 Mining gate**; blurite rock, Thurgo's sword, 12,725 Smithing XP), Prince Ali Rescue (Ned's wig and rope, 3 beers for Joe, tie up Keli, the bone key), Dragon Slayer (**33 QP gate** for the Champions' Guild; the Duke's anti-dragon shield, the Oracle's riddle, Melzar's map part, Wormbrain's 10,000-coin fee, Klarense's ship — Elvarg refuses combat without the shield equipped; 18,650 Strength + 18,650 Defence XP). The Blood Pact is 2010 content (Xenia and the Catacombs are post-530), so it is not part of this port — same as the Java 2009Scape | [#47](https://github.com/lavilao/2009scape-rust-rewrite/issues/47), [#53](https://github.com/lavilao/2009scape-rust-rewrite/issues/53), [#58](https://github.com/lavilao/2009scape-rust-rewrite/issues/58) |
 | Doors | Real Door/Gate locs from the cache l-files toggle open/closed (collision follows); you can walk into the castle | [#45](https://github.com/lavilao/2009scape-rust-rewrite/issues/45) |
-| Combat styles | Melee, ranged (bow + bronze arrows, 8-tile reach) and magic (Wind/Water/Earth/Fire strike via `::spell`, runes consumed) — XP routes per style | [#48](https://github.com/lavilao/2009scape-rust-rewrite/issues/48) |
+| Combat styles | Melee, elemental strikes and ranged combat with tiered arrows, crossbow bolts, thrown weapons and Ava’s devices. Use **Combat** to choose Accurate, Rapid or Long range. Click the energy bar or type `::special` to activate the dragon dagger, magic shortbow or granite maul special. Quick Smash requires an active target. | [#48](https://github.com/lavilao/2009scape-rust-rewrite/issues/48), [#73](https://github.com/lavilao/2009scape-rust-rewrite/issues/73) |
 | Prayer | Bury bones for XP; `::pray` attack/strength/defence boosts (+15%) drain prayer points | [#49](https://github.com/lavilao/2009scape-rust-rewrite/issues/49) |
 | Minimap | Real terrain colours + player/NPC/loot dots, click-to-walk | [#50](https://github.com/lavilao/2009scape-rust-rewrite/issues/50) |
 | Real map + pathfinding | XTEA-decrypted 530 cache: terrain **and** `l`-file walls/corners; A* with corner clipping — you cannot walk through the Lumbridge castle | [#34](https://github.com/lavilao/2009scape-rust-rewrite/issues/34) |
@@ -140,7 +150,7 @@ The chat commands also work directly. For example, use "::friend Alex", "::pm Al
 | Native client | winit window, wgpu GPU renderer with software fallback, login screen, world render from cache with procedural fallback, HUD (chat, position, energy, FPS), NPC/ground-item/object overlays + labels, inventory panel | [#24](https://github.com/lavilao/2009scape-rust-rewrite/issues/24)–[#28](https://github.com/lavilao/2009scape-rust-rewrite/issues/28) |
 | Launcher | `run / init-db / reset-db / grant-admin / validate-config / sync-cache / fetch-cache`; boots the native client (the legacy `client.jar` launch option does not imply wire compatibility) | [#35](https://github.com/lavilao/2009scape-rust-rewrite/issues/35) |
 | Database | SQLite port of the MariaDB `global.sql`: bcrypt accounts, saves, 24-skill highscores, GE offers, world rows — no mysqld | [#3](https://github.com/lavilao/2009scape-rust-rewrite/issues/3) |
-| Grand Exchange | Order book (price-time priority, autostock for singleplayer) | [#4](https://github.com/lavilao/2009scape-rust-rewrite/issues/4) |
+| Grand Exchange | Six persistent offer slots, price-time matching, singleplayer autostock and partial collection | [#4](https://github.com/lavilao/2009scape-rust-rewrite/issues/4) |
 | Music | A GeneralUser GS SoundFont is included in the release packages, and the real 530 soundtrack plays: the packed-MIDI tracks of cache index 6 (668/668 decode — RuneLite TrackLoader format ported to Rust) synthesized through GeneralUser GS (SoundFont) and streamed via cpal; the login screen plays *Scape Main*, `--mute` disables it; `fetch-cache` downloads the soundfont (~31 MB) | [#54](https://github.com/lavilao/2009scape-rust-rewrite/issues/54) |
 | Area music + jukebox | Music follows the region (Lumbridge = *Newbie Melody*, the swamp = *Troubled*, the wizards' tower = *The Tower*, east of the river = *Al Kharid*) and swaps as you walk; **J** opens the jukebox (25 named tracks), **M** mutes; the level-up jingle plays from cache index 11 and the area theme resumes after | [#55](https://github.com/lavilao/2009scape-rust-rewrite/issues/55) |
 
@@ -176,7 +186,7 @@ JS5 **43593** (the real singleplayer defaults).
 
 ```bash
 cd rust
-cargo test --workspace        # 295 tests incl. live client↔server e2e:
+cargo test --workspace        # Includes live client↔server tests
                               # login → walk → ::pos → kill a Man → loot →
                               # equip → chop a tree for logs + XP → logout,
                               # plus: a full Romeo & Juliet quest run,

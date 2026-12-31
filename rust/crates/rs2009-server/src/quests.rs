@@ -60,6 +60,19 @@ pub mod quest_id {
     pub const PRINCE_ALI_RESCUE: u8 = 17;
     pub const DRAGON_SLAYER: u8 = 18;
     pub const COUNT: usize = 19;
+
+    // Stable save keys for gated travel. Add the quest rows when their
+    // regional packages land. A missing stage never grants travel access.
+    pub const THE_GRAND_TREE: u8 = 200;
+    pub const TREE_GNOME_VILLAGE: u8 = 201;
+    pub const ONE_SMALL_FAVOUR: u8 = 202;
+    pub const CABIN_FEVER: u8 = 203;
+    pub const PRIEST_IN_PERIL: u8 = 204;
+    pub const REGICIDE: u8 = 205;
+    pub const LUNAR_DIPLOMACY: u8 = 206;
+    pub const THE_GOLEM: u8 = 207;
+    pub const THE_TOURIST_TRAP: u8 = 208;
+    pub const ICTHLARINS_LITTLE_HELPER: u8 = 209;
 }
 
 /// Quest stage sentinels.

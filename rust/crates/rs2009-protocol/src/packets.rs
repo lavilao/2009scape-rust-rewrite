@@ -371,6 +371,77 @@ fn tutorial_controls_do_not_share_the_logout_opcode() {
     assert_eq!(decode_tutorial_input(&frame[1..]), Ok(action));
 }
 
+/// Native combat panel. The server owns energy, activation and stance.
+pub const OPCODE_COMBAT_SETTINGS: u8 = 113;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Stance {
+    #[default]
+    Accurate,
+    Rapid,
+    LongRange,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CombatSettings {
+    pub energy: u8,
+    pub armed: bool,
+    pub stance: Stance,
+}
+
+impl Default for CombatSettings {
+    fn default() -> Self {
+        Self {
+            energy: 100,
+            armed: false,
+            stance: Stance::Accurate,
+        }
+    }
+}
+
+impl CombatSettings {
+    pub fn frame(self) -> [u8; 4] {
+        [
+            OPCODE_COMBAT_SETTINGS,
+            self.energy,
+            self.armed as u8,
+            self.stance as u8,
+        ]
+    }
+
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        let &[energy @ 0..=100, armed @ 0..=1, stance] = payload else {
+            return None;
+        };
+        let stance = match stance {
+            0 => Stance::Accurate,
+            1 => Stance::Rapid,
+            2 => Stance::LongRange,
+            _ => return None,
+        };
+        Some(Self {
+            energy,
+            armed: armed == 1,
+            stance,
+        })
+    }
+}
+
+#[test]
+fn ranged_combat_settings_round_trip() {
+    for stance in [Stance::Accurate, Stance::Rapid, Stance::LongRange] {
+        let view = CombatSettings {
+            energy: 45,
+            armed: true,
+            stance,
+        };
+        assert_eq!(CombatSettings::decode(&view.frame()[1..]), Some(view));
+    }
+    for bad in [&[45, 1][..], &[101, 1, 0], &[0, 2, 0], &[0, 0, 3]] {
+        assert_eq!(CombatSettings::decode(bad), None);
+    }
+}
+
 /// Local player sequence played when the server performs an action.
 pub const OPCODE_PLAYER_SEQUENCE: u8 = 105;
 
