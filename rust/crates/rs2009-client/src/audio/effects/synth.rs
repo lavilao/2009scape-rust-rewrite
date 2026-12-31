@@ -1,7 +1,7 @@
-//! One-shot sounds in the local cache's effects index. All envelopes run at
-//! the source sample rate. The device rate is handled after voices are mixed.
+//! Decode local effects into the source's signed 8-bit, 22050 Hz mix. Preserve
+//! fixed-point rounding through the mix, then convert to the device worker's f32.
 use rs2009_protocol::buffer::PacketReader as Reader;
-use std::f32::consts::TAU;
+use std::sync::LazyLock;
 
 pub(super) const HZ: usize = 22_050;
 const LIMIT: usize = HZ * 6;
@@ -15,18 +15,23 @@ fn lerp([a, b]: [f32; 2], t: f32) -> f32 {
 #[derive(Default)]
 struct Envelope {
     wave: u8,
-    range: [f32; 2],
-    points: Vec<(u16, f32)>,
+    base: i32,
+    span: i32,
+    points: Vec<(u16, i32)>,
     segment: usize,
-    phase: f32,
+    end: usize,
+    level: i32,
+    slope: i32,
 }
 impl Envelope {
     fn read(r: &mut Reader<'_>) -> Option<Self> {
         let wave = r.read_u8().ok()?;
-        let range = [r.read_i32().ok()? as f32, r.read_i32().ok()? as f32];
+        let base = r.read_i32().ok()?;
+        let span = r.read_i32().ok()?.wrapping_sub(base);
         let mut env = Self {
             wave,
-            range,
+            base,
+            span,
             ..Self::default()
         };
         env.points(r)?;
@@ -34,28 +39,32 @@ impl Envelope {
     }
     fn points(&mut self, r: &mut Reader<'_>) -> Option<()> {
         let n = r.read_u8().ok()?;
+        if n == 0 {
+            return None;
+        }
         for _ in 0..n {
             self.points
-                .push((r.read_u16().ok()?, f32::from(r.read_u16().ok()?) / 65536.));
+                .push((r.read_u16().ok()?, i32::from(r.read_u16().ok()?) << 15));
         }
         Some(())
     }
-    fn at(&mut self, i: usize, len: usize) -> f32 {
-        let t = i as f32 / len as f32 * 65536.;
-        while let Some(&(end, b)) = self.points.get(self.segment + 1) {
-            let (start, a) = self.points[self.segment];
-            if end > start && t < f32::from(end) {
-                return lerp(
-                    [a, b],
-                    ((t - f32::from(start)) / f32::from(end - start)).max(0.),
-                );
-            }
-            self.segment += 1;
+    // Advance both sides of a gate even while one side is inaudible. Each
+    // stage has an integer sample deadline and a truncated Q15 slope.
+    fn next(&mut self, i: usize, len: usize) -> i32 {
+        if i >= self.end {
+            self.level = self.points[self.segment].1;
+            self.segment = (self.segment + 1).min(self.points.len() - 1);
+            let (time, target) = self.points[self.segment];
+            self.end = ((u64::from(time) * len as u64) >> 16) as usize;
+            self.slope = if self.end > i {
+                (target - self.level) / (self.end - i) as i32
+            } else {
+                0
+            };
         }
-        self.points.last().map_or(0., |p| p.1)
-    }
-    fn frequency(&mut self, i: usize, len: usize) -> f32 {
-        lerp(self.range, self.at(i, len))
+        let value = self.level >> 15;
+        self.level = self.level.wrapping_add(self.slope);
+        value
     }
 }
 
@@ -75,57 +84,112 @@ fn pair(r: &mut Reader<'_>) -> Option<Option<(Envelope, Envelope)>> {
     })
 }
 
-fn wave(shape: u8, phase: f32) -> f32 {
+fn wave(shape: u8, phase: i32, gain: i32) -> i32 {
+    let offset = phase & 32767;
     match shape {
-        1 => {
-            if phase.rem_euclid(1.) < 0.5 {
-                1.
-            } else {
-                -1.
-            }
+        1 if offset < 16384 => gain,
+        1 => -gain,
+        2 => {
+            static SINE: LazyLock<Vec<i32>> = LazyLock::new(|| {
+                (0..32768)
+                    .map(|i| ((f64::from(i) / 5215.1903).sin() * 16384.) as i32)
+                    .collect()
+            });
+            SINE[offset as usize].wrapping_mul(gain) >> 14
         }
-        2 => (phase * TAU).sin(),
-        3 => phase.rem_euclid(1.) * 2. - 1.,
+        3 => (offset.wrapping_mul(gain) >> 14) - gain,
         4 => {
-            // RT4 noise uses the second bit from java.util.Random(0). Each
-            // step lasts 2607 phase units within a 32768-unit cycle.
-            static NOISE: std::sync::LazyLock<[i8; 32768]> = std::sync::LazyLock::new(|| {
+            // The second bit from java.util.Random(0), held for 2607 phase units.
+            static NOISE: LazyLock<[i8; 32768]> = LazyLock::new(|| {
                 let mut seed = 0x5DEECE66Du64;
                 std::array::from_fn(|_| {
                     seed = seed.wrapping_mul(0x5DEECE66D).wrapping_add(11) & ((1 << 48) - 1);
                     ((seed >> 16) & 2) as i8 - 1
                 })
             });
-            let step = (phase * 32768.) as i32 / 2607;
-            f32::from(NOISE[(step & 32767) as usize])
+            i32::from(NOISE[((phase / 2607) & 32767) as usize]) * gain
         }
-        _ => 0.,
+        _ => 0,
     }
 }
 
-fn modulation(pair: &mut Option<(Envelope, Envelope)>, i: usize, len: usize) -> f32 {
-    let Some((speed, depth)) = pair else {
-        return 0.;
-    };
-    let value = wave(speed.wave, speed.phase) * depth.at(i, len);
-    speed.phase += speed.frequency(i, len) / HZ as f32;
-    value
+struct Phase {
+    value: i32,
+    base: i32,
+    span: i32,
+}
+impl Phase {
+    fn new(env: &Envelope, rate: f64, detune: i32) -> Self {
+        // Detune is measured in tenths of a semitone. Apply it to the
+        // variable span before truncation, leaving the base unchanged.
+        let scale = 1.0057929410678534_f64.powf(f64::from(detune));
+        Self {
+            value: 0,
+            base: (f64::from(env.base) * 32.768 / rate) as i32,
+            span: (f64::from(env.span) * 32.768 * scale / rate) as i32,
+        }
+    }
+    fn advance(&mut self, level: i32) -> i32 {
+        let phase = self.value;
+        self.value = phase
+            .wrapping_add(self.base)
+            .wrapping_add(level.wrapping_mul(self.span) >> 16);
+        phase
+    }
 }
 
-// A filter is a cascade of conjugate zero and pole pairs. The optional
-// envelope sweeps between two sets of frequency and attenuation values.
+struct Modulator {
+    speed: Envelope,
+    depth: Envelope,
+    phase: Phase,
+}
+impl Modulator {
+    fn new((speed, depth): (Envelope, Envelope), rate: f64) -> Self {
+        let phase = Phase::new(&speed, rate, 0);
+        Self {
+            speed,
+            depth,
+            phase,
+        }
+    }
+    fn next(&mut self, i: usize, len: usize) -> i32 {
+        let phase = self.phase.advance(self.speed.next(i, len));
+        wave(self.speed.wave, phase, self.depth.next(i, len)) >> 1
+    }
+}
+
 #[derive(Default, Copy, Clone)]
 struct Section {
     pitch: [f32; 2],
     db: [f32; 2],
-    delay: [f32; 2],
 }
-fn filter(r: &mut Reader<'_>, pcm: &mut [f32]) -> Option<()> {
+
+// Multiply second-order factors into a single polynomial. Applying the factors
+// separately rounds at different points and gives different feedback samples.
+fn coefficients(sections: &[Section], t: f32, gain: f32) -> [i32; 9] {
+    let mut poly = [0f32; 9];
+    poly[0] = 1.;
+    for (i, section) in sections.iter().enumerate() {
+        let db = lerp(section.db, t) * 0.0015258789;
+        let radius = 1. - 10f64.powf(f64::from(-db / 20.)) as f32;
+        let hz = 2f64.powf(f64::from(lerp(section.pitch, t) / 8192.)) as f32 * 32.703197;
+        let angle = hz * std::f32::consts::PI / 11025.;
+        let a = -2. * radius * f64::from(angle).cos() as f32;
+        let b = radius * radius;
+        for k in (2..=2 * i + 2).rev() {
+            poly[k] += poly[k - 1] * a + poly[k - 2] * b;
+        }
+        poly[1] += a;
+    }
+    poly.map(|x| (x * gain * 65536.) as i32)
+}
+
+fn filter(r: &mut Reader<'_>, pcm: &mut [i32]) -> Option<()> {
     let mask = r.read_u8().ok()?;
     if mask == 0 {
         return Some(());
     }
-    let counts = [mask >> 4, mask & 15];
+    let counts = [usize::from(mask >> 4), usize::from(mask & 15)];
     if counts.iter().any(|&n| n > 4) {
         return None;
     }
@@ -134,7 +198,7 @@ fn filter(r: &mut Reader<'_>, pcm: &mut [f32]) -> Option<()> {
     let mut sections = [[Section::default(); 4]; 2];
     for pass in 0..2 {
         for (side, row) in sections.iter_mut().enumerate() {
-            for (k, section) in row.iter_mut().take(counts[side] as usize).enumerate() {
+            for (k, section) in row.iter_mut().take(counts[side]).enumerate() {
                 if pass == 0 || sweep & (1 << (side * 4 + k)) != 0 {
                     section.pitch[pass] = r.read_u16().ok()? as f32;
                     section.db[pass] = r.read_u16().ok()? as f32;
@@ -149,112 +213,145 @@ fn filter(r: &mut Reader<'_>, pcm: &mut [f32]) -> Option<()> {
     if sweep != 0 || gain[0] != gain[1] {
         envelope.points(r)?;
     }
+    let [ahead, behind] = counts.map(|n| 2 * n);
     let len = pcm.len();
-    for (block, chunk) in pcm.chunks_mut(128).enumerate() {
-        let t = envelope.at(block * 128, len);
-        // The global filter gain is in 20/6553.6 dB units.
-        let volume = 0.1f32.powf(lerp(gain, t) / 6553.6);
-        for x in chunk.iter_mut() {
-            *x *= volume;
+    if len < ahead + behind {
+        return Some(());
+    }
+    let product = |sample: i32, weight: i32| ((i64::from(sample) * i64::from(weight)) >> 16) as i32;
+    let mut feed = [0; 9];
+    let mut feedback = [0; 9];
+    for i in 0..len {
+        let level = if envelope.points.is_empty() {
+            0
+        } else {
+            envelope.next(i, len + 1)
+        };
+        // Use the last full block's coefficients when flushing the filter tail.
+        if i % 128 == 0 && i + ahead < len {
+            let t = level as f32 / 65536.;
+            let db = lerp(gain, t) * 0.0030517578;
+            let volume = 0.1f64.powf(f64::from(db / 20.)) as f32;
+            feed = coefficients(&sections[0][..counts[0]], t, volume);
+            feedback = coefficients(&sections[1][..counts[1]], t, 1.);
         }
-        for (side, row) in sections.iter_mut().enumerate() {
-            for section in row.iter_mut().take(counts[side] as usize) {
-                let radius = 1. - 0.1f32.powf(lerp(section.db, t) / 13107.2);
-                let hz = 32.7032 * (lerp(section.pitch, t) / 8192.).exp2();
-                let a = -2. * radius * (TAU * hz / HZ as f32).cos();
-                let b = radius * radius;
-                for x in chunk.iter_mut() {
-                    let diff = a * section.delay[0] + b * section.delay[1];
-                    let input = *x;
-                    *x += if side == 0 { diff } else { -diff };
-                    section.delay = [if side == 0 { input } else { *x }, section.delay[0]];
-                }
-            }
+        // Input is read ahead by the numerator order. Future samples past the
+        // end are zero. The feedback taps only use already processed samples.
+        let mut y = 0i32;
+        for (x, weight) in pcm[i..].iter().zip(feed[..=ahead].iter().rev()) {
+            y = y.wrapping_add(product(*x, *weight));
         }
+        for (x, weight) in pcm[..i].iter().rev().zip(&feedback[1..=behind]) {
+            y = y.wrapping_sub(product(*x, *weight));
+        }
+        pcm[i] = y;
     }
     Some(())
 }
 
 struct Oscillator {
-    gain: f32,
-    detune: f32,
+    gain: i32,
+    detune: i32,
     delay: usize,
-    phase: f32,
 }
-fn tone(r: &mut Reader<'_>, out: &mut Vec<f32>) -> Option<()> {
+fn tone(r: &mut Reader<'_>, out: &mut Vec<i8>) -> Option<()> {
     let mut pitch = Envelope::read(r)?;
     let mut volume = Envelope::read(r)?;
-    let mut vibrato = pair(r)?;
-    let mut tremolo = pair(r)?;
+    let vibrato = pair(r)?;
+    let tremolo = pair(r)?;
     let mut gate = pair(r)?;
     let mut voices = Vec::new();
-    for _ in 0..10 {
+    loop {
         let strength = r.read_smart().ok()?;
         if strength == 0 {
             break;
         }
-        // Tone detuning uses a biased signed smart, unlike packet deltas.
+        if voices.len() >= 5 {
+            return None;
+        }
         let wide = r.clone().read_u8().ok()? >= 128;
-        let tenths = f32::from(r.read_smart().ok()?) - if wide { 16384. } else { 64. };
+        let detune = i32::from(r.read_smart().ok()?) - if wide { 16384 } else { 64 };
         voices.push(Oscillator {
-            gain: f32::from(strength) / 100.,
-            detune: (tenths / 120.).exp2(),
-            delay: samples(r.read_smart().ok()?),
-            phase: 0.,
+            gain: (i32::from(strength) << 14) / 100,
+            detune,
+            delay: usize::from(r.read_smart().ok()?),
         });
     }
-    let echo = samples(r.read_smart().ok()?);
-    let feedback = f32::from(r.read_smart().ok()?) / 100.;
-    let len = samples(r.read_u16().ok()?);
-    let start = samples(r.read_u16().ok()?);
-    if start + len > LIMIT || feedback > 1. {
+    let echo_ms = r.read_smart().ok()?;
+    let feedback = i32::from(r.read_smart().ok()?);
+    let duration = r.read_u16().ok()?;
+    let offset = r.read_u16().ok()?;
+    let end = samples(offset.checked_add(duration)?);
+    if end > LIMIT {
         return None;
     }
-    let mut pcm = vec![0.; len];
+    out.resize(out.len().max(end), 0);
+    if duration < 10 {
+        // Consume the filter definition even when this instrument is silent.
+        return filter(r, &mut []);
+    }
+    let len = samples(duration);
+    // The integer sample count is divided back by the duration. Rounding at
+    // this point also affects the delays and oscillator phase increments.
+    let rate = len as f64 / f64::from(duration);
+    let mut vibrato = vibrato.map(|env| Modulator::new(env, rate));
+    let mut tremolo = tremolo.map(|env| Modulator::new(env, rate));
+    let mut oscillators: Vec<_> = voices
+        .into_iter()
+        .map(|voice| {
+            let phase = Phase::new(&pitch, rate, voice.detune);
+            let delay = (voice.delay as f64 * rate) as usize;
+            (voice.gain, delay, phase)
+        })
+        .collect();
+    let mut pcm = vec![0i32; len];
     for i in 0..len {
-        let freq = pitch.frequency(i, len)
-            + 0.5 * modulation(&mut vibrato, i, len) * (pitch.range[1] - pitch.range[0]);
-        let gain = volume.at(i, len) * (1. + modulation(&mut tremolo, i, len));
-        for v in &mut voices {
-            if let Some(x) = pcm.get_mut(i + v.delay) {
-                *x += wave(pitch.wave, v.phase) * v.gain * gain;
-                v.phase += (pitch.range[0] + (freq - pitch.range[0]) * v.detune) / HZ as f32;
+        let mut freq = pitch.next(i, len);
+        let mut level = volume.next(i, len);
+        if let Some(m) = &mut vibrato {
+            freq += m.next(i, len);
+        }
+        if let Some(m) = &mut tremolo {
+            level = level.wrapping_mul(32768 + m.next(i, len)) >> 15;
+        }
+        for (gain, delay, phase) in &mut oscillators {
+            if let Some(x) = pcm.get_mut(i + *delay) {
+                *x += wave(
+                    pitch.wave,
+                    phase.advance(freq),
+                    level.wrapping_mul(*gain) >> 15,
+                );
             }
         }
     }
     if let Some((quiet, loud)) = &mut gate {
         let mut muted = true;
-        let mut elapsed = 0.;
+        let mut elapsed = 0;
         for (i, x) in pcm.iter_mut().enumerate() {
-            let t = if muted {
-                quiet.at(i, len)
-            } else {
-                loud.at(i, len)
-            };
-            // Gate intervals use 8 fractional bits. Only the envelope value
-            // is scaled by 256, while the minimum interval is already fixed-point.
-            elapsed += 256.;
-            if elapsed >= quiet.range[0] + ((quiet.range[1] - quiet.range[0]) * t * 256.).floor() {
-                elapsed = 0.;
+            let closed = quiet.next(i, len);
+            let open = loud.next(i, len);
+            let level = if muted { closed } else { open };
+            let interval = quiet.base.wrapping_add(quiet.span.wrapping_mul(level) >> 8);
+            elapsed += 256;
+            if elapsed >= interval {
+                elapsed = 0;
                 muted = !muted;
             }
             if muted {
-                *x = 0.;
+                *x = 0;
             }
         }
     }
-    if echo > 0 {
+    let echo = (f64::from(echo_ms) * rate) as usize;
+    if echo > 0 && feedback > 0 {
         for i in echo..len {
-            pcm[i] += pcm[i - echo] * feedback;
+            pcm[i] = pcm[i].wrapping_add(pcm[i - echo].wrapping_mul(feedback) / 100);
         }
     }
     filter(r, &mut pcm)?;
-    out.resize(out.len().max(start + len), 0.);
-    for (dst, x) in out[start..].iter_mut().zip(pcm) {
-        if !x.is_finite() {
-            return None;
-        }
-        *dst = (*dst + x.clamp(-1., 1.)).clamp(-1., 1.);
+    for (dst, x) in out[samples(offset)..].iter_mut().zip(pcm) {
+        let sample = (x.clamp(-32768, 32767) >> 8) as i8;
+        *dst = dst.saturating_add(sample);
     }
     Some(())
 }
@@ -279,7 +376,7 @@ pub(super) fn decode(data: &[u8], loops: u8) -> Option<Vec<f32>> {
         }
         pcm.extend(tail);
     }
-    (!pcm.is_empty()).then_some(pcm)
+    (!pcm.is_empty()).then(|| pcm.into_iter().map(|x| f32::from(x) / 128.).collect())
 }
 
 #[cfg(test)]
@@ -288,22 +385,56 @@ mod tests {
 
     #[test]
     fn noise_changes_at_reference_phase_boundaries() {
-        // First 12 signs from the second output bit of java.util.Random(0).
         let signs = [-1, -1, 1, 1, 1, 1, 1, 1, 1, -1, 1, 1];
         for (i, sign) in signs.into_iter().enumerate() {
             for phase in [i * 2607, (i + 1) * 2607 - 1] {
-                assert_eq!(wave(4, phase as f32 / 32768.), sign as f32);
+                assert_eq!(wave(4, phase as i32, 1), sign);
             }
         }
     }
 
     #[test]
     fn filter_master_gain_matches_decibel_scale() {
-        // Zero attenuation on the sole section leaves only the master gain.
         let mut stream = Reader::new(&[0x10, 0x10, 0, 0x10, 0, 0, 0, 0, 0, 0]);
-        let mut input = [1.; 256];
+        let mut input = [65536; 256];
         filter(&mut stream, &mut input).unwrap();
-        let gain = 10f32.powf(-12.5 / 20.);
-        assert!(input.iter().all(|sample| (*sample - gain).abs() < 1e-6));
+        let gain = (10f32.powf(-12.5 / 20.) * 65536.) as i32;
+        assert_eq!(input[..254], [gain; 254]);
+        assert_eq!(input[254..], [0; 2]);
+    }
+
+    #[test]
+    fn envelope_rounds_stage_deadlines_and_slope() {
+        let mut env = Envelope::default();
+        env.points(&mut Reader::new(&[2, 0, 0, 0, 0, 255, 255, 0, 9]))
+            .unwrap();
+        assert_eq!(
+            (0..6).map(|i| env.next(i, 6)).collect::<Vec<_>>(),
+            [0, 1, 3, 5, 7, 9]
+        );
+        assert!(Envelope::default().points(&mut Reader::new(&[0])).is_none());
+    }
+
+    #[test]
+    #[ignore = "run python3 tests/synth-diff.py with a local RT4 source tree"]
+    fn java_samples() {
+        use std::{env, fs, path::PathBuf};
+        let dir = PathBuf::from(env::var_os("RS2009_SYNTH_FIXTURES").unwrap());
+        let mut total = 0;
+        for item in fs::read_dir(&dir).unwrap() {
+            let path = item.unwrap().path();
+            if !path.extension().is_some_and(|ext| ext == "sfx") {
+                continue;
+            }
+            let expected = fs::read(path.with_extension("sfx.pcm")).unwrap();
+            let actual = decode(&fs::read(&path).unwrap(), 1).unwrap();
+            assert_eq!(expected.len(), actual.len(), "{path:?}");
+            for (i, (x, y)) in expected.iter().zip(&actual).enumerate() {
+                assert_eq!(f32::from(*x as i8) / 128., *y, "{path:?} at sample {i}");
+            }
+            total += actual.len();
+        }
+        assert!(total > 0);
+        fs::write(dir.join("matched"), total.to_string()).unwrap();
     }
 }

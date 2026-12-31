@@ -110,6 +110,10 @@ headless machines use).
 
 ### Friends, private messages and clans
 
+Use **All**, **Game**, **Public**, **Private**, **Clan** or **Trade** below the chat
+box to filter recent messages. Switching filters keeps the same history and
+privacy settings. Assist and reporting are unavailable in the local world.
+
 In the native client, open **Friends** to add a name, check the player's world or
 send a private message by clicking a row. The private mode controls both presence
 and incoming messages. **Split** shows whispers above the chatbox. **Ignore**

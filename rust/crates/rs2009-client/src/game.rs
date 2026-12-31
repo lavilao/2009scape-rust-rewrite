@@ -6,6 +6,8 @@ mod arenas;
 mod atlas;
 mod bank;
 pub(crate) mod capes;
+pub(crate) mod chat;
+pub use chat::ChatHistory;
 mod competition;
 mod construction;
 mod diary;
@@ -1605,6 +1607,8 @@ pub struct GameState {
     pub player: LocalPlayer,
     /// The 24-skill book, kept live from the server's skill packets.
     pub skills: [SkillState; 24],
+    /// The first packet for each skill establishes the saved baseline.
+    skill_received: [bool; 24],
     /// Open panels for the #90 tabs (skills, equipment stats, price, notes).
     pub skills_open: bool,
     pub equipment_open: bool,
@@ -1657,7 +1661,7 @@ pub struct GameState {
     speech: HashMap<String, (String, f32)>,
     pub(crate) exchange: exchange::Panel,
     social: social::Panel,
-    pub chat: VecDeque<String>,
+    pub chat: ChatHistory,
     pub chat_input: String,
     pub chat_open: bool,
     pub run_energy: u8,
@@ -1700,6 +1704,7 @@ impl GameState {
             atlas: None,
             player: LocalPlayer::default(),
             skills: crate::skills::default_skills(),
+            skill_received: [false; 24],
             skills_open: false,
             equipment_open: false,
             extra_tab: None,
@@ -1737,7 +1742,7 @@ impl GameState {
             speech: HashMap::new(),
             exchange: Default::default(),
             social: Default::default(),
-            chat: VecDeque::new(),
+            chat: ChatHistory::default(),
             chat_input: String::new(),
             chat_open: false,
             run_energy: 100,
@@ -1748,6 +1753,20 @@ impl GameState {
             world_name,
             username,
         }
+    }
+
+    /// The banner and both audio paths share the same login and XP checks.
+    pub(crate) fn level_gain(&self, event: &SessionEvent) -> Option<(u8, u8)> {
+        let SessionEvent::Skill { skill, xp, .. } = *event else {
+            return None;
+        };
+        let index = usize::from(skill);
+        if !*self.skill_received.get(index)? {
+            return None;
+        }
+        self.skills[index]
+            .gained_level(xp)
+            .map(|level| (skill, level))
     }
 
     /// Applies a network event to the state.
@@ -1771,6 +1790,14 @@ impl GameState {
                 }
             }
             SessionEvent::Speech(name, text) => {
+                self.chat.speech(
+                    if name.is_empty() {
+                        &self.username
+                    } else {
+                        &name
+                    },
+                    &text,
+                );
                 self.speech.insert(name, (strip_colour_tags(&text), 3000.0));
             }
             SessionEvent::PlayerSequence(sequence) => self.player_anim.play_action(sequence),
@@ -1786,18 +1813,19 @@ impl GameState {
             SessionEvent::LoginOk { message, .. } => {
                 self.push_chat(&message);
             }
-            SessionEvent::Message(text) => self.push_chat(&text),
+            SessionEvent::Message(text) => self.chat.message(&text),
             SessionEvent::RunEnergy(e) => self.run_energy = e,
             SessionEvent::Spellbook(book) => self.magic = magic::Panel::new(book),
             SessionEvent::CombatSettings(settings) => self.combat_settings = settings,
             SessionEvent::Overlay(id) => self.overlay = id,
             SessionEvent::Skill { skill, level, xp } => {
+                let milestone = self.level_gain(&event);
                 if let Some(state) = self.skills.get_mut(skill as usize) {
-                    let gained = state.gained_level(level, xp);
+                    self.skill_received[skill as usize] = true;
                     state.level = level;
                     state.xp = xp;
-                    if gained {
-                        self.level_up = Some((skill, level));
+                    if milestone.is_some() {
+                        self.level_up = milestone;
                         self.level_up_ms = 3500.0;
                     }
                 }
@@ -1949,10 +1977,7 @@ impl GameState {
     }
 
     pub fn push_chat(&mut self, line: &str) {
-        if self.chat.len() >= 10 {
-            self.chat.pop_front();
-        }
-        self.chat.push_back(strip_colour_tags(line));
+        self.chat.push(chat::Channel::Game, line);
     }
 
     /// Types one character into the chat input (when open).
@@ -4585,13 +4610,12 @@ impl GameState {
         }
         let chat_rect = self.chat_rect(w, h);
         self.draw_whispers(screen, font, chat_rect);
-        hud_icons::draw_chatbox(&mut self.sprites, screen, font, chat_rect);
+        hud_icons::draw_chatbox(&mut self.sprites, screen, font, chat_rect, self.chat.filter);
         let [chat_x, chat_y, chat_w, _] = hud_icons::chat_content_rect(chat_rect);
-        let mut y = chat_y + 112 - self.chat.len().min(8) as i32 * 14;
-        for line in self.chat.iter().rev().take(8).rev() {
+        for (row, line) in self.chat.visible().rev().take(8).enumerate() {
+            let y = chat_y + 98 - row as i32 * 14;
             let line = font.fit_prefix(13, false, line, (chat_w - 22).max(0));
             font.draw(screen, chat_x + 3, y, 13, BLACK, false, line);
-            y += 14;
         }
 
         let prompt = if self.chat_open {
@@ -5596,8 +5620,38 @@ mod tests {
     }
 
     #[test]
+    fn login_and_restoration_do_not_trigger_a_level_up() {
+        let mut s = state();
+        for (skill, level, xp) in [
+            (0, 80, 1_986_068),
+            (5, 3, 388),
+            (5, 5, 388),
+            (255, 99, 20_000_000),
+        ] {
+            let packet = SessionEvent::Skill { skill, level, xp };
+            assert_eq!(s.level_gain(&packet), None);
+            s.handle_event(packet);
+            assert_eq!(s.level_up, None);
+        }
+        let drained = SessionEvent::Skill {
+            skill: 5,
+            level: 2,
+            xp: 512,
+        };
+        assert_eq!(s.level_gain(&drained), Some((5, 6)));
+        s.handle_event(drained);
+        assert_eq!(s.level_up, Some((5, 6)));
+        assert_eq!(s.skills[5].level, 2);
+    }
+
+    #[test]
     fn level_up_sets_the_banner() {
         let mut s = state();
+        s.handle_event(SessionEvent::Skill {
+            skill: 0,
+            level: 1,
+            xp: 0,
+        });
         assert!(s.level_up.is_none());
         s.handle_event(SessionEvent::Skill {
             skill: 0,

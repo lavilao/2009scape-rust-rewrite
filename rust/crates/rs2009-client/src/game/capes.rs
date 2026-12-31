@@ -218,6 +218,15 @@ mod tests {
     #[test]
     fn cape_boost_is_visible_without_a_level_up_or_extra_total_level() {
         let mut game = GameState::new(None, "test".into(), "user".into());
+        // Load the saved book first. The next real XP award reaches 99.
+        for skill in 0..24 {
+            game.handle_event(super::super::SessionEvent::Skill {
+                skill,
+                level: 98,
+                xp: 13_034_430,
+            });
+        }
+        assert_eq!(game.level_up, None);
         for level in [99, 100] {
             game.level_up = None;
             for skill in 0..24 {

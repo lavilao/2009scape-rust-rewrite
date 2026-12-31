@@ -25,4 +25,10 @@ Run these commands from the Rust workspace.
     cargo test -p rs2009-client --lib audio::effects
     cargo test -p rs2009-protocol --lib -- sequence_sounds sound_header
 
-The tests use generated oscillator definitions and a synthetic cache. They verify event selection, missing-file fallback, timing, noise, filter gain, gate intervals, loops, resampling and volume. The worker rotates through sound variants and uses floating-point mixing. Bitwise equivalence to Java output has not been established.
+The tests use generated oscillator definitions and a synthetic cache. They verify event selection, missing-file fallback, timing, noise, filter gain, gate intervals, loops, resampling and volume.
+
+For a sample-by-sample comparison, install a JDK and use a trusted checkout of the revision above. The script runs the four Java synthesizer classes from that checkout in a temporary directory. It needs no installed cache or audio device.
+
+    python3 tests/synth-diff.py /path/to/2009scape
+
+The Rust decoder matches the Java decoder on 22,439 signed 8-bit PCM samples across 12 generated effects. The cases cover four waveforms, pitch and volume modulation, gates, delayed oscillators, echoes, overlapping instruments, clipping, short durations, fixed filters and swept filters. This comparison ends before device resampling, variant selection and mixing multiple effects. It does not verify the contents of an installed cache. The Rust worker limits a decoded effect to six seconds.

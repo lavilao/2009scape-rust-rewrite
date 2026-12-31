@@ -58,7 +58,10 @@ impl GameState {
                 }
                 whispers.push_back((strip_colour_tags(&event.line().unwrap()), 10_000.0));
             }
-            _ => self.push_chat(&event.line().unwrap()),
+            SocialEvent::Private { .. } => self
+                .chat
+                .push(chat::Channel::Private, &event.line().unwrap()),
+            SocialEvent::Clan { .. } => self.chat.push(chat::Channel::Clan, &event.line().unwrap()),
         }
     }
     pub(super) fn draw_whispers(

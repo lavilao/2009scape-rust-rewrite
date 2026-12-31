@@ -132,8 +132,6 @@ pub struct App {
     pub sprites: crate::sprites::SpriteCache,
     /// Last requested track (change detection), independent of decoder success.
     music_area: u16,
-    /// Last seen skill levels (level-up jingle detection).
-    skill_levels: std::collections::HashMap<u8, u8>,
     /// Master volume (0 is muted).
     volume: u32,
     start_muted: bool,
@@ -217,7 +215,6 @@ impl App {
             effects,
             sprites,
             music_area: u16::MAX,
-            skill_levels: Default::default(),
             start_muted: mute,
             volume: if mute { 0 } else { 70 },
             title_scene: None,
@@ -271,7 +268,6 @@ impl App {
             self.login.menu.options = game.options;
             self.music.play_jukebox(crate::audio::track::SCAPE_MAIN);
         }
-        self.skill_levels.clear();
         self.keys_held.clear();
         self.login.back();
         self.state = ClientState::Login;
@@ -367,23 +363,12 @@ impl App {
                     break;
                 }
                 other => {
-                    let mut level_up = false;
-                    // level-up jingle: skill packets carry the new level
-                    if let SessionEvent::Skill { skill, level, xp } = &other {
-                        let previous = self.skill_levels.insert(*skill, *level);
-                        if previous.is_some()
-                            && self
-                                .game
-                                .as_ref()
-                                .and_then(|g| g.skills.get(usize::from(*skill)))
-                                .is_some_and(|state| state.gained_level(*level, *xp))
-                        {
-                            level_up = true;
-                            if self.game.as_ref().is_some_and(|game| {
-                                game.jukebox.mode != crate::game::jukebox::Mode::Stopped
-                            }) {
-                                self.music.play_level_up(*skill, *level);
-                            }
+                    let milestone = self.game.as_ref().and_then(|g| g.level_gain(&other));
+                    if let Some((skill, level)) = milestone {
+                        if self.game.as_ref().is_some_and(|game| {
+                            game.jukebox.mode != crate::game::jukebox::Mode::Stopped
+                        }) {
+                            self.music.play_level_up(skill, level);
                         }
                     }
                     // crossing into a new area swaps the music
@@ -393,7 +378,7 @@ impl App {
                     );
                     if let Some(game) = &mut self.game {
                         if let Some(effects) = &self.effects {
-                            effects.on_event(game, &other, level_up);
+                            effects.on_event(game, &other, milestone.is_some());
                         }
                         game.handle_event(other);
                     }
@@ -1096,6 +1081,13 @@ impl ApplicationHandler for App {
                         // Empty chat paper and footer clicks stop here before
                         // either one-button menus or world interaction.
                         if cmd.is_none() && game.hud_contains(w as i32, h as i32, self.mouse) {
+                            if button == MouseButton::Left
+                                && game.dialogue.is_none()
+                                && game.trade.is_none()
+                                && game.trade_request.is_none()
+                            {
+                                game.chat_filter_click(w as i32, h as i32, self.mouse);
+                            }
                             return;
                         }
                         if cmd.is_none()

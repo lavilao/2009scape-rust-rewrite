@@ -144,23 +144,30 @@ pub struct SkillState {
 }
 
 impl SkillState {
-    /// A restored prayer point or a stat boost is not an XP milestone.
-    pub(crate) fn gained_level(&self, level: u8, xp: i32) -> bool {
-        if !(2..=99).contains(&level) || self.level >= level || self.xp >= xp {
-            return false;
+    /// Temporary boosts and drains change the displayed level. Use XP to
+    /// find the highest permanent threshold crossed by this packet.
+    pub(crate) fn gained_level(&self, xp: i32) -> Option<u8> {
+        if self.xp < 0 || self.xp >= xp {
+            return None;
         }
-        let threshold = xp_for_level(level) as i32;
-        self.xp < threshold && xp >= threshold
+        static THRESHOLDS: std::sync::OnceLock<[i32; 99]> = std::sync::OnceLock::new();
+        let thresholds =
+            THRESHOLDS.get_or_init(|| std::array::from_fn(|i| xp_for_level(i as u8 + 1) as i32));
+        let level = thresholds.partition_point(|&minimum| minimum <= xp);
+        (self.xp < thresholds[level - 1]).then_some(level as u8)
     }
 }
 
 #[test]
 fn recovery_and_boosts_do_not_announce_levels() {
     let drained = SkillState { level: 3, xp: 388 };
-    assert!(!drained.gained_level(5, 388));
-    assert!(!drained.gained_level(5, 389));
-    assert!(!drained.gained_level(6, 390));
-    assert!(drained.gained_level(6, 512));
+    assert_eq!(drained.gained_level(388), None);
+    assert_eq!(drained.gained_level(389), None);
+    assert_eq!(drained.gained_level(390), None);
+    assert_eq!(drained.gained_level(512), Some(6));
+    assert_eq!(drained.gained_level(1154), Some(10));
+    assert_eq!(drained.gained_level(i32::MAX), Some(99));
+    assert_eq!(drained.gained_level(-1), None);
 }
 
 impl Default for SkillState {

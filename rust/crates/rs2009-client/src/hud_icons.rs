@@ -1,6 +1,7 @@
 //! Cache-backed artwork shared by fixed (548) and resizable (746) frames.
 
 use crate::app::{draw_centered, draw_stone_panel};
+use crate::game::chat::{Channel, FILTERS};
 use crate::render::{pack, Font, Screen, BLACK, WHITE};
 use crate::sprites::SpriteCache;
 
@@ -21,11 +22,23 @@ pub(crate) fn chat_content_rect([x, y, w, _]: [i32; 4]) -> [i32; 4] {
     [x + 6 * w / 519, y + 7, 507 * w / 519, 130]
 }
 
+pub(crate) fn channel_rect([x, y, w, _]: [i32; 4], i: usize) -> [i32; 4] {
+    let left = 5 + i as i32 * 57;
+    let right = if i == 7 { 515 } else { left + 56 };
+    [
+        x + left * w / 519,
+        y + 143,
+        right * w / 519 - left * w / 519,
+        22,
+    ]
+}
+
 pub(crate) fn draw_chatbox(
     sprites: &mut SpriteCache,
     screen: &mut Screen,
     font: &mut Font,
     rect @ [x, y, w, _]: [i32; 4],
+    active: Option<Channel>,
 ) {
     if w <= 0 {
         return;
@@ -48,8 +61,7 @@ pub(crate) fn draw_chatbox(
         pack(128, 118, 96),
     );
 
-    // Channel filtering and reporting are not wired yet. Keep the original
-    // footer artwork and labels muted, without selected or On indicators.
+    // Assist and reporting have no local service. Keep both muted.
     for (i, label) in [
         "All",
         "Game",
@@ -63,14 +75,15 @@ pub(crate) fn draw_chatbox(
     .into_iter()
     .enumerate()
     {
-        let left = 5 + i as i32 * 57;
-        let right = if i == 7 { 515 } else { left + 56 };
-        let bx = x + left * w / 519;
-        let bw = right * w / 519 - left * w / 519;
-        let button = [bx, y + 143, bw, 22];
+        let button @ [bx, by, bw, bh] = channel_rect(rect, i);
+        let selected = FILTERS.get(i) == Some(&active);
         let art = if i == 7 { 1024 } else { 1019 };
         if !draw_chat_art(sprites, screen, art, button) {
             screen.rect_outline(bx, y + 143, bw, 22, pack(85, 75, 55));
+        }
+        if selected {
+            screen.blend_rect(bx, by, bw, bh, pack(165, 114, 43), 90);
+            screen.rect_outline(bx, by, bw, bh, pack(215, 173, 94));
         }
         let text = font.fit_prefix(10, false, label, (bw - 4).max(0));
         draw_centered(
@@ -79,7 +92,13 @@ pub(crate) fn draw_chatbox(
             bx + bw / 2,
             y + 149,
             10,
-            pack(180, 174, 159),
+            if selected {
+                pack(255, 223, 143)
+            } else if i < FILTERS.len() {
+                WHITE
+            } else {
+                pack(180, 174, 159)
+            },
             text,
         );
     }
@@ -272,7 +291,7 @@ mod tests {
             let mut screen = Screen::new(width as usize, height as usize);
             let mut font = Font::embedded();
             let rect @ [x, y, w, h] = chatbox_rect(width, height, 36);
-            draw_chatbox(&mut sprites, &mut screen, &mut font, rect);
+            draw_chatbox(&mut sprites, &mut screen, &mut font, rect, None);
             assert_eq!(y + h, height - 36);
             assert!(x + w < width - 200, "leaves room for the sidebar");
             assert_ne!(screen.buf[(y as usize + 10) * screen.width + 10], 0);
@@ -303,7 +322,7 @@ mod tests {
         for (width, height) in [(640, 480), (1024, 768)] {
             let mut screen = Screen::new(width as usize, height as usize);
             let rect @ [_, y, w, _] = chatbox_rect(width, height, 36);
-            draw_chatbox(&mut sprites, &mut screen, &mut font, rect);
+            draw_chatbox(&mut sprites, &mut screen, &mut font, rect, None);
             let mut paper_colors = std::collections::HashSet::new();
             for py in y + 10..y + 100 {
                 for px in 10..w - 10 {
