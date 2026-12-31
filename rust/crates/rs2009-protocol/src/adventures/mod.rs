@@ -168,6 +168,7 @@ mod desert;
 mod islands;
 mod kandarin;
 mod misthalin;
+pub mod recruitment_drive;
 pub mod witch_house;
 pub fn all() -> impl Iterator<Item = &'static Adventure> {
     [
@@ -199,6 +200,13 @@ fn index(objects: bool) -> SiteIndex {
                 .chain(witch_house::OBJECTS)
                 .map(|(s, _)| s),
         )
+        .chain(
+            recruitment_drive::ACTORS
+                .iter()
+                .chain(recruitment_drive::OBJECTS)
+                .map(|(s, _)| s),
+        )
+        .chain(recruitment_drive::EXTRA_OBJECTS.iter())
         .filter(|s| (s.kind == Kind::Inspect) == objects)
         .map(|s| (s.id, s))
         .collect()

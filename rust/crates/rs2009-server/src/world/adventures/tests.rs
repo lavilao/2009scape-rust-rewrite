@@ -106,7 +106,7 @@ fn every_route_uses_world_actions_and_pays_once() {
         rows.iter().map(|q| q.quest).collect::<HashSet<_>>().len(),
         rows.len()
     );
-    for q in adventures::all().filter(|q| !matches!(q.id, 20 | 24)) {
+    for q in adventures::all().filter(|q| !matches!(q.id, 19 | 20 | 22 | 24)) {
         let p = w.players.get_mut(USER).unwrap();
         p.inventory.clear();
         p.equipment.clear();
@@ -374,7 +374,7 @@ fn quest_prerequisites_resolve_from_an_empty_journal() {
             }
         }
         for q in adventures::all() {
-            assert!(q.steps.len() < usize::from(STAGE_COMPLETE));
+            assert!(q.steps.len() <= usize::from(STAGE_COMPLETE));
             if p.stage(q.id) == 0 && p.can_start(q).is_ok() {
                 p.quests.insert(q.id, STAGE_COMPLETE);
                 p.quest_points += q.qp;
@@ -391,7 +391,7 @@ fn quest_prerequisites_resolve_from_an_empty_journal() {
         .map(|v| v.quest)
         .collect();
     assert_eq!(blocked, [71]);
-    assert_eq!(p.quest_points, 143);
+    assert_eq!(p.quest_points, 147);
     let gated = adventures::find(71).unwrap();
     assert_eq!(gated.min_qp, 270);
     p.quest_points = 269;

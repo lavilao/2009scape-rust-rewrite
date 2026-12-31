@@ -94,6 +94,28 @@ impl GameState {
             }
             return rows;
         };
+        if matches!(view.quest, 19 | 22) && view.stage != 100 {
+            let step = &q.steps[usize::from(view.stage).min(q.steps.len() - 1)];
+            let mut notes = vec![
+                (CYAN, format!("{} ({}, {})", step.label, step.x, step.y)),
+                (WHITE, step.text.into()),
+            ];
+            if view.quest == 22 {
+                notes.push((
+                    GOLD,
+                    "Requirements: Black Knights' Fortress and Druidic Ritual.".into(),
+                ));
+                notes.push((WHITE,"Trials require empty inventory and equipment. The Makeover Mage southwest of Falador can help with Sir Leye (3,000 coins).".into()));
+                notes.push((WHITE,"Speak to each examiner; solve the trial and open the exit door. Quitting or logging out resets all five rooms.".into()));
+                notes.push((GOLD,"Reward: 1 QP, 1,000 Prayer, Herblore and Agility XP, Initiate sallet, Gaze of Saradomin.".into()));
+            } else {
+                notes.push((
+                    GOLD,
+                    "Reward: 4 QP, 250 Herblore XP and knowledge of Herblore.".into(),
+                ));
+            }
+            return notes;
+        }
         if view.quest == 24 && view.stage != 100 {
             return vec![
                 (CYAN, "Witch's House: retrieve the boy's ball".into()),
@@ -425,6 +447,26 @@ mod tests {
         let trials = rewards(44);
         assert!(trials.contains("2812.4 Strength XP"));
         assert!(trials.contains("2812.4 Woodcutting XP"));
+    }
+
+    #[test]
+    fn recruitment_source_journal_and_alchemical_notes_are_playable() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        for stage in [0, 1, 2, 3] {
+            let notes = game.notes(&QuestView {
+                quest: 22,
+                stage,
+                name: "Recruitment Drive".into(),
+            });
+            assert!(notes.iter().any(|(_, s)| s.contains("Druidic Ritual")));
+            assert!(notes.iter().any(|(_, s)| s.contains("five")));
+            assert!(notes.iter().any(|(_, s)| s.contains("1,000")));
+        }
+        assert_eq!(
+            super::super::item_action_for(5588),
+            rs2009_protocol::packets::item_action::CHECK
+        );
+        assert_eq!(super::super::item_action_label(5588), "Read");
     }
 
     #[test]
