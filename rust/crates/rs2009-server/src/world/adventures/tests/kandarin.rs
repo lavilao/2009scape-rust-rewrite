@@ -11,6 +11,113 @@ fn inventory(w: &WorldState) -> BTreeMap<u16, u32> {
 }
 
 #[test]
+fn zogre_admission_supplies_retry_atomically_and_never_repeat_after_relogin() {
+    let mut w = world();
+    let q = adventures::find(67).unwrap();
+    let first = &q.steps[0];
+    let p = w.players.get_mut(USER).unwrap();
+    p.inventory.clear();
+    p.skills = SkillSet::from_xp([14_000_000; 24]);
+    let xp = p.skills.xp;
+    // Admission still requires the quest prerequisites before any supplies.
+    interact(&mut w, first, 0);
+    assert_eq!(w.players[USER].stage(q.id), 0);
+    assert!(w.players[USER].inventory.is_empty());
+    let p = w.players.get_mut(USER).unwrap();
+    for id in [69, 38] {
+        p.quests.insert(id, STAGE_COMPLETE);
+    }
+    for reply in [1, 254] {
+        interact(&mut w, first, reply);
+        assert_eq!(w.players[USER].stage(q.id), 0);
+        assert!(w.players[USER].inventory.is_empty());
+    }
+    for _ in 0..28 {
+        assert!(w.players.get_mut(USER).unwrap().add_item(526, 1));
+    }
+    // Four free slots admit all food and one potion, then must roll back
+    // the entire transaction when the second potion has no slot.
+    for occupied in [28, 24] {
+        w.players
+            .get_mut(USER)
+            .unwrap()
+            .inventory
+            .truncate(occupied);
+        let before = w.players[USER].inventory.clone();
+        interact(&mut w, first, 0);
+        assert_eq!(w.players[USER].inventory, before);
+        assert_eq!(w.players[USER].stage(q.id), 0);
+        assert_eq!(w.players[USER].quest_points, 0);
+        assert_eq!(w.players[USER].skills.xp, xp);
+    }
+    let before = w.players[USER].inventory.clone();
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    assert_eq!(w.players[USER].inventory, before);
+    assert_eq!(w.players[USER].stage(q.id), 0);
+    w.players.get_mut(USER).unwrap().inventory.truncate(23);
+    interact(&mut w, first, 0);
+    let expected: BTreeMap<_, _> = [(526, 23), (2878, 3), (3026, 2)].into_iter().collect();
+    assert_eq!(inventory(&w), expected);
+    assert_eq!(w.players[USER].inventory.len(), 28);
+    assert_eq!(w.players[USER].stage(q.id), 1);
+    assert_eq!(w.players[USER].quest_points, 0);
+    assert_eq!(w.players[USER].skills.xp, xp);
+    w.dialogue_choice(USER, 0);
+    interact(&mut w, first, 0);
+    assert_eq!(inventory(&w), expected);
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    assert_eq!(inventory(&w), expected);
+    assert_eq!(w.players[USER].stage(q.id), 1);
+    // Discarded or consumed admission supplies are not recoverable quest props.
+    w.players.get_mut(USER).unwrap().inventory.clear();
+    interact(&mut w, first, 0);
+    assert!(w.players[USER].inventory.is_empty());
+    assert_eq!(w.players[USER].stage(q.id), 1);
+    assert_eq!(w.players[USER].quest_points, 0);
+    assert_eq!(w.players[USER].skills.xp, xp);
+}
+
+#[test]
+fn zogre_completion_pays_only_points_and_xp_once_even_with_a_full_pack() {
+    use packets::skill_id::{FLETCHING, HERBLORE, RANGED};
+    let mut w = world();
+    w.props.xp_rates_enabled = false;
+    w.props.default_xp_rate = 1.0;
+    let q = adventures::find(67).unwrap();
+    let last = q.steps.last().unwrap();
+    let p = w.players.get_mut(USER).unwrap();
+    p.inventory.clear();
+    p.skills = SkillSet::from_xp([0; 24]);
+    p.quests.insert(q.id, (q.steps.len() - 1) as u8);
+    for _ in 0..28 {
+        assert!(p.add_item(526, 1));
+    }
+    let before = p.inventory.clone();
+    let mut xp = p.skills.xp;
+    for skill in [FLETCHING, RANGED, HERBLORE] {
+        xp[skill] += 2000;
+    }
+    interact(&mut w, last, 0);
+    assert_eq!(w.players[USER].stage(q.id), STAGE_COMPLETE);
+    assert_eq!(w.players[USER].inventory, before);
+    assert_eq!(w.players[USER].skills.xp, xp);
+    assert_eq!(w.players[USER].quest_points, 1);
+    w.dialogue_choice(USER, 0);
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    interact(&mut w, last, 0);
+    assert_eq!(w.players[USER].stage(q.id), STAGE_COMPLETE);
+    assert_eq!(w.players[USER].inventory, before);
+    assert_eq!(w.players[USER].skills.xp, xp);
+    assert_eq!(w.players[USER].quest_points, 1);
+    for id in [4844, 2878, 3026] {
+        assert_eq!(w.players[USER].count_item(id), 0);
+    }
+}
+
+#[test]
 fn corrected_rewards_retry_with_space_and_survive_relogin_without_duplicates() {
     let mut w = world();
     w.props.xp_rates_enabled = false;
