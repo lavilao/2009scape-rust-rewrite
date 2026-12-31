@@ -67,8 +67,24 @@ impl SkillSet {
         &self.levels
     }
 
+    pub(crate) fn boost_mastery(&mut self, skill: usize) -> bool {
+        if self.levels[skill] != 99 {
+            return false;
+        }
+        self.levels[skill] = 100;
+        true
+    }
+
+    pub(crate) fn expire_mastery(&mut self, skill: usize) -> bool {
+        if self.levels[skill] != 100 {
+            return false;
+        }
+        self.levels[skill] = 99;
+        true
+    }
+
     pub fn total_level(&self) -> u32 {
-        self.levels.iter().map(|&l| l as u32).sum()
+        self.levels.iter().map(|&l| l.min(99) as u32).sum()
     }
 
     pub fn total_xp(&self) -> u64 {
@@ -95,7 +111,11 @@ impl SkillSet {
         let before = self.xp[skill];
         let after = before.saturating_add(gained).min(MAX_SKILL_XP);
         self.xp[skill] = after;
-        let new_level = level_for_xp(after);
+        let new_level = if old_level == 100 {
+            100
+        } else {
+            level_for_xp(after)
+        };
         self.levels[skill] = new_level;
         SkillGain {
             skill,

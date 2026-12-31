@@ -3,7 +3,9 @@
 
 mod atlas;
 mod bank;
+pub(crate) mod capes;
 mod construction;
+mod diary;
 mod exchange;
 mod fixed;
 mod magic;
@@ -65,9 +67,11 @@ fn loc_origin(
 /// Commands the UI wants the session to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    ClaimDiary(u8),
     Options(rs2009_protocol::options::Options),
     CharacterDesign(CharacterDesign),
     TutorialInput(rs2009_protocol::packets::TutorialInput),
+    Emote(u16),
     Walk {
         x: u16,
         y: u16,
@@ -76,6 +80,7 @@ pub enum Command {
     Chat(String),
     AttackNpc(u16),
     NpcTalk(u16),
+    CapeShop(u16),
     Pickpocket(u16),
     Pickup {
         x: u16,
@@ -181,6 +186,7 @@ pub enum SessionEvent {
     Trade(TradeView),
     TradeClose,
     QuestList(Vec<QuestView>),
+    Diaries(Vec<rs2009_protocol::diary::Area>),
     ObjectList(Vec<ObjectView>),
     ObjectUpdate(ObjectView),
     Disconnected(String),
@@ -188,6 +194,15 @@ pub enum SessionEvent {
 
 /// Classic NPC id → display name (client-side mirror of the server table).
 pub fn npc_name(npc_id: u16) -> &'static str {
+    if npc_id == 61400 {
+        return "Village merchant";
+    }
+    if let Some(cape) = rs2009_protocol::capes::master(npc_id) {
+        return cape.seller;
+    }
+    if let Some(name) = rs2009_protocol::trails::npc_label(npc_id) {
+        return name;
+    }
     if let Some(name) = rs2009_protocol::summoning::npc_label(npc_id) {
         return name;
     }
@@ -324,6 +339,15 @@ pub fn npc_name(npc_id: u16) -> &'static str {
 
 /// Classic item id → label (client-side mirror of the server names).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(name) = rs2009_protocol::capes::item(id).and_then(|c| c.label(id)) {
+        return name;
+    }
+    if let Some(name) = rs2009_protocol::diary::item_label(id) {
+        return name;
+    }
+    if let Some(name) = rs2009_protocol::trails::item_label(id) {
+        return name;
+    }
     if let Some(name) = rs2009_protocol::construction::item(id) {
         return name;
     }
@@ -611,8 +635,9 @@ pub fn object_verb(obj_id: u16) -> &'static str {
         2452..=2457 => "Enter",        // mysterious ruins
         2465..=2470 | 2492 => "Enter", // exit / essence portals
         2478..=2483 => "Craft-rune",   // the altars
-        11009 | 3044 => "Smelt",       // furnace
-        2782 | 2783 => "Smith",        // anvil
+        409 => "Pray at",
+        11009 | 3044 => "Smelt", // furnace
+        2782 | 2783 => "Smith",  // anvil
         9682 | 3039 => "Cook",
         3014..=3026 => "Open",
         4499 | 4500 => "Enter",
@@ -771,6 +796,7 @@ pub fn object_name(obj_id: u16) -> &'static str {
         2452..=2457 => "Mysterious ruins",
         2465..=2470 | 2492 => "Portal",
         2478..=2483 => "Altar",
+        409 => "Prayer altar",
         11009 | 3044 => "Furnace",
         2782 | 2783 => "Anvil",
         9682 | 3039 => "Cooking range",
@@ -830,6 +856,7 @@ pub fn object_examine(obj_id: u16) -> &'static str {
         2452..=2457 => "There's something behind these roots.",
         2465..=2470 | 2492 => "A portal from this mystical place.",
         2478..=2483 => "A mysterious altar.",
+        409 => "Pray here to restore Prayer points.",
         11009 => "A hot furnace.",
         2782 => "An anvil.",
         9682 => "Ideal for cooking.",
@@ -907,6 +934,8 @@ pub fn depleted_object_id(obj_id: u16) -> Option<u16> {
 /// bones buried, logs lit, raw food cooked, everything else equips.
 pub fn item_action_for(item_id: u16) -> u8 {
     match item_id {
+        _ if rs2009_protocol::trails::action(item_id).is_some() => item_action::TRAIL,
+        6961 | 6962 | 6965 | 1971 => item_action::EAT,
         _ if rs2009_protocol::summoning::action(item_id).is_some() => item_action::SUMMON,
         10006 | 10008 => item_action::LAY_TRAP,
         _ if rs2009_protocol::hunter::filled_jar(item_id).is_some() => item_action::RELEASE,
@@ -964,6 +993,7 @@ pub fn item_action_label(item_id: u16) -> &'static str {
         item_action::LOCATE => "Locate",
         item_action::CLEAN => "Clean",
         item_action::EXTINGUISH => "Extinguish",
+        item_action::TRAIL => rs2009_protocol::trails::action(item_id).unwrap_or("Use"),
         item_action::SUMMON => rs2009_protocol::summoning::action(item_id).unwrap_or("Use"),
         item_action::LAY_TRAP => "Lay",
         item_action::RELEASE => "Release",
@@ -1300,6 +1330,7 @@ pub enum MenuAction {
     Walk(u16, u16),
     Attack(u16),
     Talk(u16),
+    CapeShop(u16),
     Pickpocket(u16),
     Pickup(u16, u16, u16),
     Examine(String),
@@ -1485,6 +1516,7 @@ pub struct GameState {
     pub npc_anims: HashMap<u16, EntityAnim>,
     /// The local player's animation player.
     pub player_anim: EntityAnim,
+    cape_emote: Option<capes::Emote>,
     pub map: WorldMap,
     pub(crate) atlas: Option<atlas::Atlas>,
     pub player: LocalPlayer,
@@ -1526,7 +1558,7 @@ pub struct GameState {
     pub trade_request: Option<String>,
     /// The open trade screen.
     pub trade: Option<TradeView>,
-    /// Quest journal rows.
+    quests_diary: diary::Panel,
     pub quests: Vec<QuestView>,
     /// Whether the inventory panel is visible (I toggles).
     pub inv_open: bool,
@@ -1579,6 +1611,7 @@ impl GameState {
             frame_delta_ms: 16.0,
             npc_anims: HashMap::new(),
             player_anim: EntityAnim::player(),
+            cape_emote: None,
             map: WorldMap::open(cache_dir),
             atlas: None,
             player: LocalPlayer::default(),
@@ -1607,6 +1640,7 @@ impl GameState {
             trade_request: None,
             trade: None,
             quests: Vec::new(),
+            quests_diary: Default::default(),
             inv_open: true,
             options: Default::default(),
             emote_page: 0,
@@ -1676,7 +1710,7 @@ impl GameState {
                     let previous = state.level;
                     state.level = level;
                     state.xp = xp;
-                    if previous > 0 && level > previous {
+                    if previous > 0 && level > previous && level <= 99 {
                         self.level_up = Some((skill, level));
                         self.level_up_ms = 3500.0;
                     }
@@ -1792,6 +1826,7 @@ impl GameState {
             SessionEvent::TradeClose => {
                 self.trade = None;
             }
+            SessionEvent::Diaries(areas) => self.quests_diary.areas = areas,
             SessionEvent::QuestList(quests) => {
                 self.quests = quests;
             }
@@ -2112,14 +2147,7 @@ impl GameState {
                 return Some(cmd);
             }
         }
-        // 4) the quest journal (display only)
-        if self.quest_open {
-            let (qx, qy, qw, qh) = Self::quest_rect(screen_w as i32);
-            let (sx, sy) = (sx as i32, sy as i32);
-            if (qx..qx + qw).contains(&sx) && (qy..qy + qh).contains(&sy) {
-                return None;
-            }
-        }
+        // The journal consumes both navigation and claim clicks in app.rs.
         // 4b) the #90 panels: clicks stay in the panel, not the world
         let panels = [
             (self.skills_open, Self::skills_rect(screen_w as i32)),
@@ -2294,6 +2322,13 @@ impl GameState {
                         action: MenuAction::Talk(index),
                     });
                 }
+                if rs2009_protocol::capes::master(view.npc_id).is_some() {
+                    entries.push(MenuEntry {
+                        action_label: "Cape shop",
+                        target: name.clone(),
+                        action: MenuAction::CapeShop(index),
+                    });
+                }
                 if is_pickpocketable(view.npc_id) {
                     entries.push(MenuEntry {
                         action_label: "Pickpocket",
@@ -2402,6 +2437,7 @@ impl GameState {
                 Some(Command::AttackNpc(index))
             }
             MenuAction::Talk(index) => Some(Command::NpcTalk(index)),
+            MenuAction::CapeShop(index) => Some(Command::CapeShop(index)),
             MenuAction::Pickpocket(index) => Some(Command::Pickpocket(index)),
             MenuAction::Pickup(x, y, item) => Some(Command::Pickup {
                 x,
@@ -2885,6 +2921,9 @@ impl GameState {
         let Some((npc_index, entries)) = self.shop.clone() else {
             return None;
         };
+        if self.cape_offer().is_some() {
+            return self.click_cape(screen_w as i32, sx, sy);
+        }
         // rows start under the caption, 22 px apart
         let row = ((sy - y - 26) / 22) as usize;
         let Some(entry) = entries.get(row) else {
@@ -2995,9 +3034,9 @@ impl GameState {
         self.skills.get(id).copied().unwrap_or_default()
     }
 
-    /// Sum of every skill level (the stats-tab total).
+    /// Temporary cape boosts above 99 don't count towards the stats-tab total.
     pub fn total_level(&self) -> u32 {
-        self.skills.iter().map(|s| s.level as u32).sum()
+        self.skills.iter().map(|s| s.level.min(99) as u32).sum()
     }
 
     pub fn total_xp(&self) -> u64 {
@@ -3670,6 +3709,16 @@ impl GameState {
                 );
                 (sx as i32, sy as i32 - rad - 20)
             };
+            if actor.is_none() {
+                if let Some(emote) = &self.cape_emote {
+                    let top = if self.speech.contains_key(who) {
+                        sy - 18
+                    } else {
+                        sy
+                    };
+                    emote.draw(screen, sx, top);
+                }
+            }
             let tw = font.width(11, name);
             labels.push((sx - tw / 2, sy, color, name));
             if let Some((text, _)) = self.speech.get(who) {
@@ -3697,6 +3746,11 @@ impl GameState {
 
     /// Draws the full playing screen.
     pub fn draw(&mut self, screen: &mut Screen, font: &mut Font) {
+        if let Some(emote) = &mut self.cape_emote {
+            if emote.finished(self.frame_delta_ms) {
+                self.cape_emote = None;
+            }
+        }
         self.speech.retain(|_, (_, remaining)| {
             *remaining -= self.frame_delta_ms.max(0.0);
             *remaining > 0.0
@@ -4123,42 +4177,46 @@ impl GameState {
                 screen.blend_rect(x, y, bw, 300, BLACK, 220);
                 screen.rect_outline(x, y, bw, 300, GOLD);
             }
-            let title_y = if real_frame { y + 6 } else { y + 6 };
-            font.draw(screen, x + 10, title_y, 14, GOLD, true, "Shop");
-            font.draw(
-                screen,
-                x + 10,
-                y + 296 - 14,
-                11,
-                GRAY,
-                false,
-                "click buy 1 | right side x10 | click pack to sell",
-            );
-            let mut ry = y + 26;
-            for entry in entries.iter().take(12) {
-                self.item_icons.draw(
+            if self.cape_offer().is_some() {
+                self.draw_cape_shop(screen, font, &entries[0], x, y, bw);
+            } else {
+                let title_y = if real_frame { y + 6 } else { y + 6 };
+                font.draw(screen, x + 10, title_y, 14, GOLD, true, "Shop");
+                font.draw(
                     screen,
-                    font,
-                    entry.item_id,
-                    entry.amount,
-                    &entry.name,
-                    [x + 8, ry - 3, 24, 22],
+                    x + 10,
+                    y + 296 - 14,
+                    11,
+                    GRAY,
                     false,
+                    "click buy 1 | right side x10 | click pack to sell",
                 );
-                let label = format!(
-                    "{} x{} — {}gp",
-                    first_word(&entry.name),
-                    entry.amount,
-                    entry.price
-                );
-                let out = if entry.amount == 0 {
-                    (DARK, format!("{} (sold out)", label))
-                } else {
-                    (WHITE, label)
-                };
-                let label = font.fit_prefix(13, false, &out.1, bw - 44);
-                font.draw(screen, x + 36, ry, 13, out.0, false, label);
-                ry += 22;
+                let mut ry = y + 26;
+                for entry in entries.iter().take(12) {
+                    self.item_icons.draw(
+                        screen,
+                        font,
+                        entry.item_id,
+                        entry.amount,
+                        &entry.name,
+                        [x + 8, ry - 3, 24, 22],
+                        false,
+                    );
+                    let label = format!(
+                        "{} x{} — {}gp",
+                        first_word(&entry.name),
+                        entry.amount,
+                        entry.price
+                    );
+                    let out = if entry.amount == 0 {
+                        (DARK, format!("{} (sold out)", label))
+                    } else {
+                        (WHITE, label)
+                    };
+                    let label = font.fit_prefix(13, false, &out.1, bw - 44);
+                    font.draw(screen, x + 36, ry, 13, out.0, false, label);
+                    ry += 22;
+                }
             }
         }
         // incoming trade request prompt
@@ -4279,11 +4337,16 @@ impl GameState {
             );
         }
         // quest journal
-        if self.quest_open {
+        if self.quest_open && self.quests_diary.open {
+            self.draw_diaries(screen, font);
+        } else if self.quest_open {
             let (x, y, qw, qh) = Self::quest_rect(w);
             screen.blend_rect(x, y, qw, qh, BLACK, 220);
             screen.rect_outline(x, y, qw, qh, GOLD);
             font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Quest Journal");
+            if !self.quests_diary.areas.is_empty() {
+                font.draw(screen, x + qw - 80, y + 6, 13, CYAN, true, "Diaries >");
+            }
             let mut ry = y + 26;
             // newest quests first when the list overflows the panel
             let quests: Vec<&QuestView> = if self.quests.len() > Self::QUEST_PANEL_ROWS {

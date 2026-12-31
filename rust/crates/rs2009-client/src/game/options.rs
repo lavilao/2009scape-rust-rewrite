@@ -187,7 +187,8 @@ impl GameState {
             return self
                 .equipment
                 .iter()
-                .find_map(|item| cape_emote(item.item_id));
+                .find_map(|item| rs2009_protocol::capes::worn(item.item_id))
+                .map(|cape| cape.sequence);
         }
         None
     }
@@ -208,8 +209,17 @@ impl GameState {
             return None;
         };
         self.player_anim.play_action(sequence);
-        self.tutorial_step
-            .map(|_| Command::TutorialInput(TutorialInput::Emote))
+        if label == "Skillcape" {
+            self.cape_emote = self
+                .equipment
+                .iter()
+                .find_map(|item| capes::Emote::new(item.item_id));
+        }
+        Some(if self.tutorial_step.is_some() {
+            Command::TutorialInput(TutorialInput::Emote)
+        } else {
+            Command::Emote(sequence)
+        })
     }
     pub(super) fn draw_emotes(&self, rect: [i32; 4], screen: &mut Screen, font: &mut Font) {
         draw_centered(
@@ -244,24 +254,83 @@ impl GameState {
         button(screen, font, emote(rect, PAGE + 1), "Next", GOLD);
     }
 }
-fn cape_emote(id: u16) -> Option<u16> {
-    const SEQS: [u16; 22] = [
-        4959, 4981, 4961, 4973, 4979, 4939, 4947, 4971, 4977, 4969, 4975, 4949, 4937, 4965, 4941,
-        4943, 4951, 4953, 4945, 4957, 4963, 4967,
-    ];
-    match id {
-        9747..=9812 if (id - 9747) % 3 != 2 => Some(SEQS[((id - 9747) / 3) as usize]),
-        9813 => Some(4945),
-        9948 | 9949 => Some(5158),
-        12169 | 12170 => Some(8525),
-        _ => None,
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use rs2009_protocol::tutorial::tab;
+    #[test]
+    fn capes_click_the_actual_skillcape_button_for_each_variant() {
+        let mut g = GameState::new(None, "test".into(), "user".into());
+        g.extra_tab = Some(tab::EMOTES);
+        let i = EMOTES.iter().position(|e| e.0 == "Skillcape").unwrap();
+        g.emote_page = i / PAGE;
+        let rect = GameState::extra_tab_rect(765, 503);
+        let [x, y, _, _] = emote(rect, i % PAGE);
+        let mouse = ((x + 4) as f32, (y + 4) as f32);
+        for cape in rs2009_protocol::capes::CAPES {
+            for id in cape.base..=cape.hood() {
+                g.equipment = vec![InvItemView {
+                    slot: 0,
+                    item_id: id,
+                    amount: 1,
+                    name: item_name(id).into(),
+                }];
+                let action = g.click_emotes(rect, mouse);
+                if id == cape.hood() {
+                    assert_eq!(action, None);
+                } else {
+                    assert_eq!(action, Some(Command::Emote(cape.sequence)));
+                    assert_eq!(g.player_anim.seq_id, Some(cape.sequence));
+                    assert!(g.cape_emote.is_some());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn capes_context_menu_keeps_normal_talk_and_buys_one_bundle() {
+        let mut g = GameState::new(None, "test".into(), "user".into());
+        g.npcs.insert(
+            4,
+            NpcView {
+                index: 4,
+                npc_id: 8275,
+                x: 3222,
+                y: 3218,
+                plane: 0,
+                hp_pct: 0,
+                talkable: 1,
+            },
+        );
+        let (x, y) = g.camera.world_to_screen(640.0, 480.0, 3222, 3218);
+        g.build_menu(640.0, 480.0, x, y);
+        let menu = g.menu.as_ref().unwrap();
+        assert_eq!(menu.entries[0].action, MenuAction::Talk(4));
+        assert_eq!(menu.entries[1].action, MenuAction::CapeShop(4));
+        assert_eq!(
+            g.menu_pick(640, 480, x, y + 30.0 + ContextMenu::ROW as f32),
+            Some(Command::CapeShop(4))
+        );
+        g.shop = Some((
+            4,
+            vec![ShopEntryView {
+                item_id: 9786,
+                amount: 1,
+                price: 99000,
+                name: "Slayer cape".into(),
+            }],
+        ));
+        let (x, y, w, _) = GameState::bank_rect(765);
+        assert_eq!(
+            g.click_shop(765., (x + w - 10) as f32, (y + 30) as f32),
+            Some(Command::ShopAction {
+                npc_index: 4,
+                item: 9786,
+                amount: 1,
+                buy: true
+            })
+        );
+    }
     #[test]
     fn settings_hit_boxes_control_volume_brightness_and_display() {
         let mut g = GameState::new(None, "test".into(), "user".into());
@@ -304,6 +373,8 @@ mod tests {
             Some(Command::TutorialInput(TutorialInput::Emote))
         );
         assert_eq!(g.player_anim.seq_id, Some(863));
+        g.tutorial_step = None;
+        assert_eq!(click(&mut g, 5), Some(Command::Emote(863)));
         click(&mut g, PAGE + 1);
         assert_eq!(click(&mut g, 8), None);
         assert_eq!(g.player_anim.seq_id, Some(863));

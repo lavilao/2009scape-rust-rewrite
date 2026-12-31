@@ -25,14 +25,18 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 mod bank;
+pub(crate) mod capes;
 pub(crate) mod construction;
+pub(crate) mod diary;
 mod exchange;
 pub(crate) mod farming;
 pub(crate) mod hunter;
 mod magic;
+mod region;
 mod slayer;
 mod social;
 pub(crate) mod summoning;
+mod trails;
 pub(crate) mod travel;
 mod tutorial;
 
@@ -166,6 +170,18 @@ pub struct NpcDef {
 }
 
 pub fn npc_def(npc_id: u16) -> NpcDef {
+    if let Some(cape) = rs2009_protocol::capes::master(npc_id) {
+        return NpcDef {
+            name: cape.seller,
+            max_hp: 0,
+            max_hit: 0,
+            xp: 0.0,
+            retaliates: false,
+        };
+    }
+    if let Some(def) = trails::actor_def(npc_id) {
+        return def;
+    }
     // npc ids verified against the real 530 cache definitions
     // (rs2009-protocol reads them from index 18)
     if let Some(name) = rs2009_protocol::hunter::npc_label(npc_id) {
@@ -446,8 +462,12 @@ impl LiveNpc {
 /// attacking. Sheep/cows count too: the server converts their attack click
 /// into shearing / milking when the player carries the tool.
 pub fn is_talkable(npc_id: u16) -> bool {
+    if let Some(def) = trails::actor_def(npc_id) {
+        return !def.retaliates;
+    }
     rs2009_protocol::exchange::is_clerk(npc_id)
         || tutorial::tutor_name(npc_id).is_some()
+        || rs2009_protocol::capes::master(npc_id).is_some()
         || hunter::handler(npc_id)
         || slayer::master(npc_id).is_some()
         || farming::worker(npc_id)
@@ -517,6 +537,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .into_iter()
         .chain(slayer::CAVERN)
         .chain(hunter::spawns())
+        .chain(capes::SPAWNS)
     {
         let key = (npc_id, position.x, position.y, position.plane);
         if !seen.insert(key) {
@@ -567,6 +588,9 @@ pub const ITEM_COINS: u16 = 995;
 /// Rolls the drop table for a dying NPC (classic Lumbridge area loot).
 /// Every seeded NPC always drops bones; humans carry some coins.
 pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
+    if trails::actor_def(npc_id).is_some() {
+        return Vec::new();
+    }
     use rand::Rng;
     let mut rng = rand::thread_rng();
     let mut drops = vec![(ITEM_BONES, 1)];
@@ -624,11 +648,20 @@ pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
         }
     }
     summoning::drops(npc_id, rng.gen_range(0..100), &mut drops);
+    if let Some(scroll) = trails::drop_for(npc_id, rng.gen_range(0..128)) {
+        drops.push((scroll, 1));
+    }
     drops
 }
 
 /// Classic item names for server messages (mirrored client-side for labels).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(name) = rs2009_protocol::capes::item(id).and_then(|c| c.label(id)) {
+        return name;
+    }
+    if let Some(label) = rs2009_protocol::trails::item_label(id) {
+        return label;
+    }
     if let Some(label) = rs2009_protocol::construction::item(id) {
         return label;
     }
@@ -942,6 +975,7 @@ impl WorldState {
                     .chain(construction::scenery())
                     .chain(hunter::scenery())
                     .chain(magic::scenery())
+                    .chain(region::scenery())
                     .map(|(obj_id, position)| LiveObject {
                         obj_id,
                         position,
@@ -1199,8 +1233,10 @@ impl WorldState {
         self.tick_hunter();
         self.tick_skilling();
         self.tick_farming();
+        self.tick_trails();
         self.tick_fires();
         self.tick_shops();
+        self.tick_capes();
         self.tick_trades();
         self.tick_prayers();
         self.tick_quest_ground_items();
@@ -1377,6 +1413,7 @@ impl WorldState {
                 }
                 continue;
             }
+            trails::skill_tick(player);
             // roll on the cooldown
             if player.skilling_cooldown > 0 {
                 player.skilling_cooldown -= 1;
@@ -2111,6 +2148,9 @@ impl WorldState {
                 self.send_to(username, &[packets::OPCODE_OPEN_BANK]);
                 return true;
             }
+            if self.town_service(username, obj_id, pos) {
+                return true;
+            }
             if self.magic_scenery(username, obj_id) {
                 return true;
             }
@@ -2201,6 +2241,8 @@ impl WorldState {
                         self.message(username, &msg);
                         self.send_item_panels(username);
                         self.add_player_xp(username, skill_id::SMITHING, 6.5);
+                    } else {
+                        self.message(username, "You have no eligible ores to smelt.");
                     }
                     let _ = plane;
                     return true;
@@ -2210,12 +2252,16 @@ impl WorldState {
                         let Some(player) = self.players.get_mut(username) else {
                             return false;
                         };
-                        smith_backpack(player)
+                        let bars = player.count_item(ITEM_BRONZE_BAR);
+                        let msg = smith_backpack(player);
+                        (msg, player.count_item(ITEM_BRONZE_BAR) < bars)
                     };
-                    if let Some(msg) = outcome {
+                    if let (Some(msg), made) = outcome {
                         self.message(username, &msg);
                         self.send_item_panels(username);
-                        self.add_player_xp(username, skill_id::SMITHING, 12.5);
+                        if made {
+                            self.add_player_xp(username, skill_id::SMITHING, 12.5);
+                        }
                     }
                     return true;
                 }
@@ -2240,10 +2286,12 @@ impl WorldState {
                         };
                         cook_backpack(player, obj_id == OBJECT_RANGE)
                     };
-                    if let Some((msg, xp)) = outcome {
-                        self.message(username, &msg);
-                        self.send_item_panels(username);
-                        self.add_player_xp(username, skill_id::COOKING, xp);
+                    let (msg, xp, cooked) = outcome;
+                    self.message(username, &msg);
+                    self.send_item_panels(username);
+                    self.add_player_xp(username, skill_id::COOKING, xp);
+                    if cooked {
+                        self.diary_event(username, diary::Event::Cook);
                     }
                     return true;
                 }
@@ -2427,7 +2475,12 @@ impl WorldState {
                 energy_frames.push((name.clone(), player.run_energy));
             }
             if tick % 30 == 0 && player.current_hp < player.max_hp() {
-                player.current_hp += 1;
+                let heal = if capes::grants(&player.equipment, skill_id::HITPOINTS) {
+                    2
+                } else {
+                    1
+                };
+                player.current_hp = (player.current_hp + heal).min(player.max_hp());
             }
             if player.combat_cooldown > 0 {
                 player.combat_cooldown -= 1;
@@ -2570,11 +2623,13 @@ impl WorldState {
             }
         }
         for (name, pos) in moved {
+            self.diary_event(&name, diary::Event::Walk(pos));
             self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
         }
         for (name, action) in arrivals {
             match action {
                 Interaction::Talk(index) => self.talk_to(&name, index),
+                Interaction::CapeShop(index) => self.cape_shop(&name, index),
                 Interaction::Object(x, y) => self.object_action(&name, x, y),
             };
         }
@@ -3311,6 +3366,14 @@ impl WorldState {
         let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
             return false;
         };
+        if trails::actor_def(npc.npc_id).is_some()
+            && !self
+                .players
+                .get(username)
+                .is_some_and(|p| p.encounter_index == Some(index))
+        {
+            return false;
+        }
         // attack clicks on talkables that aren't combat targets (cows with a
         // bucket, sheep with shears during the quest) convert to interactions
         if hunter::handler(npc.npc_id)
@@ -3579,6 +3642,15 @@ impl WorldState {
                 None => return,
             }
         };
+        let limit = region::jewellery_limit(family.name);
+        let p = &self.players[username];
+        if p.tutorial_step.is_some() || p.teleblock_ticks > 0 || region::level(p.position) > limit {
+            self.message(
+                username,
+                "You cannot teleport from here. Your jewellery keeps its charge.",
+            );
+            return;
+        }
         let mut depleted_msg: Option<String> = None;
         {
             let Some(player) = self.players.get_mut(username) else {
@@ -3774,6 +3846,7 @@ impl WorldState {
             let _ = bank_open;
         }
         match action {
+            packets::item_action::TRAIL => self.trail_item(username, slot),
             packets::item_action::LAY_TRAP => self.lay_trap(username, slot),
             packets::item_action::RELEASE => self.release_jar(username, slot),
             packets::item_action::SUMMON => self.summon_item(username, slot),
@@ -3956,6 +4029,7 @@ impl WorldState {
             return false;
         };
         stack_decrement(player, slot);
+        self.diary_event(username, diary::Event::Bury);
         self.message(username, "You dig a hole in the ground and bury the bones.");
         self.send_item_panels(username);
         self.add_player_xp(username, skill_id::PRAYER, xp);
@@ -4352,6 +4426,7 @@ impl WorldState {
             );
         }
         self.send_item_panels(username);
+        self.diary_event(username, diary::Event::Carve(product));
         self.award_xp(username, skill_id::FLETCHING, xp);
         true
     }
@@ -4941,6 +5016,7 @@ impl WorldState {
         self.add_player_xp(username, skill_id::FIREMAKING, 40.0);
         // schedule burnout
         self.fires_started.push((fire_at, self.tick_count + 100));
+        self.diary_event(username, diary::Event::Fire);
         self.tutorial_event(username, tutorial::Action::FinishingFire);
         true
     }
@@ -4986,7 +5062,7 @@ impl WorldState {
         }
         // burn chance: stops burning at (req + 33) cooking
         let stop_at = req + 33;
-        let burn = if level >= stop_at {
+        let burn = if level >= stop_at || capes::grants(&player.equipment, skill_id::COOKING) {
             0.0
         } else {
             ((stop_at - level) as f64 / 33.0 * 0.55).clamp(0.02, 0.55)
@@ -5008,6 +5084,9 @@ impl WorldState {
         self.play_sequence(username, 897);
         self.message(username, &msg);
         self.send_item_panels(username);
+        if !burns {
+            self.diary_event(username, diary::Event::Cook);
+        }
         if !burns || !tutorial_shrimp {
             self.award_xp(username, skill_id::COOKING, xp);
         }
@@ -5030,6 +5109,10 @@ impl WorldState {
                 self.message(username, "You can't wear that.");
                 return false;
             };
+            if !player.can_wear_cape(stack.id) {
+                self.message(username, "You haven't earned the right to wear that yet.");
+                return false;
+            }
             if !def.equipable {
                 self.message(username, "You can't wear that.");
                 return false;
@@ -5231,7 +5314,10 @@ impl WorldState {
                 player.dialogue,
                 Some((
                     _,
-                    slayer::DIALOGUE | summoning::DIALOGUE | construction::DIALOGUE,
+                    slayer::DIALOGUE
+                        | summoning::DIALOGUE
+                        | construction::DIALOGUE
+                        | trails::DIALOGUE,
                     _
                 ))
             ) {
@@ -5288,6 +5374,9 @@ impl WorldState {
         if travel::is_operator(npc_id) && self.start_travel(username, index, npc_pos) {
             return true;
         }
+        if self.trail_talk(username, index, npc_id) {
+            return true;
+        }
         if self.hunter_npc(username, index, npc_id) {
             return true;
         }
@@ -5312,6 +5401,9 @@ impl WorldState {
                 self.open_shop(username, shop, index);
                 return true;
             }
+        }
+        if !quest_pending && rs2009_protocol::capes::master(npc_id).is_some() {
+            return self.cape_shop(username, index);
         }
         // sheep shearing (Sheep Shearer active and shears carried)
         if matches!(npc_id, 42 | 43 | 5148..=5165) {
@@ -5495,6 +5587,14 @@ impl WorldState {
         }
     }
 
+    /// A blank dialogue dismisses the client's modal option list.
+    fn close_dialogue(&self, username: &str) {
+        self.send_to(
+            username,
+            &packets::encode_dialogue(&packets::DialogueView::npc(0, "", "")),
+        );
+    }
+
     /// Advances the open dialogue by a chosen option (or click-to-continue).
     pub fn dialogue_choice(&mut self, username: &str, option: u8) {
         if self.tutorial_choice(username, option) || self.tutorial_smith_choice(username, option) {
@@ -5531,10 +5631,12 @@ impl WorldState {
                             player.pending_lamp = Some((slot, Some(option)));
                         }
                         self.send_lamp_skills(username, option);
+                        return;
                     }
                 }
                 Some(chosen) => self.award_lamp(username, slot, chosen, option),
             }
+            self.close_dialogue(username);
             return;
         }
         // enchanted jewellery destination menu (#107)
@@ -5573,6 +5675,10 @@ impl WorldState {
         let Some((index, quest, node_id)) = state else {
             return;
         };
+        if quest == trails::DIALOGUE {
+            self.trail_choice(username, index, node_id, option);
+            return;
+        }
         if quest == slayer::DIALOGUE {
             self.slayer_choice(username, index, node_id, option);
             return;
@@ -5842,6 +5948,7 @@ impl WorldState {
         if def.points >= 5 {
             // quest-point coins reward for the classic 5-pointers
         }
+        self.diary_event(username, diary::Event::Quest(quest));
         self.message(username, &reward_text);
         self.send_item_panels(username);
         self.send_quest_list(username);
@@ -6056,6 +6163,13 @@ impl WorldState {
             };
             let slot = slot as usize;
             if slot >= player.inventory.len() {
+                return false;
+            }
+            if rs2009_protocol::capes::item(player.inventory[slot].id).is_some() {
+                self.message(
+                    username,
+                    "Capes of accomplishment and their hoods cannot be traded.",
+                );
                 return false;
             }
             let take = amount.max(1).min(player.inventory[slot].amount);
@@ -6376,7 +6490,7 @@ impl WorldState {
         entries
     }
 
-    /// Buys or sells from the open shop. `npc_index` is informational.
+    /// Buys or sells from the open shop. Personal cape shops also check the NPC index.
     pub fn shop_action(
         &mut self,
         username: &str,
@@ -6385,7 +6499,6 @@ impl WorldState {
         amount: u32,
         buy: bool,
     ) -> bool {
-        let _ = npc_index;
         let shop = {
             let Some(player) = self.players.get(username) else {
                 return false;
@@ -6396,6 +6509,16 @@ impl WorldState {
             self.message(username, "You are not talking to a shopkeeper.");
             return false;
         };
+        if shop >= crate::shops::shops().len() {
+            return buy && amount == 1 && self.buy_cape(username, npc_index, item);
+        }
+        if rs2009_protocol::capes::item(item).is_some() {
+            self.message(
+                username,
+                "You can only buy capes of accomplishment from their masters.",
+            );
+            return false;
+        }
         let def = &crate::shops::shops()[shop];
         let currency = def.currency;
         let currency_name = self.item_defs.name(currency).to_string();
@@ -6858,6 +6981,7 @@ impl WorldState {
                 ("trade", None) => {
                     self.message(username, "Use ::trade <player>.");
                 }
+                ("town", _) => self.town_guide(username),
                 ("pos", _) => {
                     let Some(player) = self.players.get(username) else {
                         return;
@@ -6885,6 +7009,14 @@ impl WorldState {
                     self.message(username, &format!("{alive} NPCs alive nearby."));
                 }
                 ("home", _) => {
+                    if self
+                        .players
+                        .get(username)
+                        .is_some_and(|p| region::level(p.position) > 20)
+                    {
+                        self.message(username, "You cannot go home above Wilderness level 20.");
+                        return;
+                    }
                     self.teleport_player_plane(
                         username,
                         SPAWN.x,
@@ -7066,6 +7198,7 @@ impl WorldState {
         // Make sure the spawn chunks are loaded for the fresh position.
         let (px, py) = (player.position.x, player.position.y);
         self.players.insert(display_name.clone(), player);
+        self.restore_encounter(&display_name);
         if let Some(map) = &mut self.terrain {
             map.ensure_chunk(px as i32 / 64, py as i32 / 64);
         }
@@ -7112,6 +7245,7 @@ impl WorldState {
         let uid = player.uid;
         rs2009_db::saves::store_save(&self.db, uid, &save).map_err(ServerError::Db)?;
         self.hunter_logout(username);
+        self.remove_encounter(username);
         self.players.remove(username);
         self.detach_session(username);
         Ok(true)
@@ -7139,7 +7273,7 @@ impl WorldState {
         } else {
             rate
         };
-        if skill == skill_id::SUMMONING && base_xp > 0.0 {
+        let gain = if skill == skill_id::SUMMONING && base_xp > 0.0 {
             let scaled = ((base_xp * rate * 10.0).round() as u64)
                 .saturating_add(u64::from(player.summoning.tenths));
             player.summoning.tenths = (scaled % 10) as u8;
@@ -7151,9 +7285,14 @@ impl WorldState {
                     new_level: player.skills.levels()[skill],
                 });
             }
-            return Some(player.skills.add_xp(skill, (scaled / 10) as f64, 1.0));
+            player.skills.add_xp(skill, (scaled / 10) as f64, 1.0)
+        } else {
+            player.skills.add_xp(skill, base_xp, rate)
+        };
+        if gain.level_up && gain.new_level == 99 {
+            self.mastery_gained(username, skill);
         }
-        Some(player.skills.add_xp(skill, base_xp, rate))
+        Some(gain)
     }
 
     // ---- persistence helpers ---------------------------------------------------
@@ -7303,6 +7442,8 @@ fn food_heal(id: u16) -> i32 {
         385 => 20, // shark
         1969 => 2, // cabbage
         2309 => 2, // bread
+        6961 | 6962 | 6965 => 6,
+        1971 => 5, // kebab
         _ => 0,
     }
 }
@@ -7357,10 +7498,6 @@ fn smelt_backpack(player: &mut Player) -> Option<String> {
             None => msg,
         });
     }
-    if made.is_none() {
-        made = Some("You have no ores to smelt.".to_string());
-        return None;
-    }
     made
 }
 
@@ -7387,17 +7524,21 @@ fn smith_backpack(player: &mut Player) -> Option<String> {
 }
 
 /// Cooks the first raw food in the pack on a range/fire. Returns
-/// (message, cooking XP) when something was cooked.
-fn cook_backpack(player: &mut Player, on_range: bool) -> Option<(String, f64)> {
+/// (message, cooking XP, success). Burnt food earns XP but no diary credit.
+fn cook_backpack(player: &mut Player, on_range: bool) -> (String, f64, bool) {
     let level = player.skills.levels()[skill_id::COOKING];
     for (slot, stack) in player.inventory.iter().enumerate() {
         if let Some((cooked, burnt, xp, req)) = raw_food(stack.id) {
             if level < req {
-                return Some((format!("You need Cooking level {req} to cook that."), 0.0));
+                return (
+                    format!("You need Cooking level {req} to cook that."),
+                    0.0,
+                    false,
+                );
             }
             // ranges burn less (classic bonus)
             let stop_at = req + if on_range { 27 } else { 33 };
-            let burn = if level >= stop_at {
+            let burn = if level >= stop_at || capes::grants(&player.equipment, skill_id::COOKING) {
                 0.0
             } else {
                 ((stop_at - level) as f64 / 33.0 * 0.55).clamp(0.02, 0.55)
@@ -7415,10 +7556,10 @@ fn cook_backpack(player: &mut Player, on_range: bool) -> Option<(String, f64)> {
             } else {
                 "You successfully cook the food.".to_string()
             };
-            return Some((msg, xp));
+            return (msg, xp, product == cooked);
         }
     }
-    Some(("You have nothing to cook.".to_string(), 0.0))
+    ("You have nothing to cook.".to_string(), 0.0, false)
 }
 
 /// Combat styles resolved from equipment and the selected spell (#48).

@@ -264,7 +264,7 @@ fn npc_routes(p: &Player, id: u16, spawn: Position) -> Option<(Service, Vec<Rout
     let charmed = wearing(p, CHARM);
     let fare = if charmed {
         0
-    } else if id != BARNABY && (11136..=11138).any(|id| wearing(p, id)) {
+    } else if id != BARNABY && [11136, 11138, 11140].into_iter().any(|id| wearing(p, id)) {
         15
     } else {
         30
@@ -561,6 +561,7 @@ impl WorldState {
             format!("You arrive at {}.", route.name)
         };
         self.teleport_player_plane(user, to.x, to.y, to.plane, &msg);
+        self.diary_event(user, super::diary::Event::Travel(route.name));
         Ok(())
     }
 }

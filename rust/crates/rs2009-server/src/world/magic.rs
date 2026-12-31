@@ -342,8 +342,7 @@ impl WorldState {
         if let Effect::Teleport(..) = spell.effect {
             if p.tutorial_step.is_some()
                 || p.teleblock_ticks > 0
-                || matches!(p.position.x, 2944..=3391)
-                    && matches!(p.position.y, 3680..=3967 | 10080..=10367)
+                || super::region::level(p.position) > 20
             {
                 return Err("A magical force prevents you from teleporting.");
             }
@@ -390,6 +389,7 @@ impl WorldState {
         if let Some((skill, xp)) = extra {
             self.award_xp(name, skill, xp);
         }
+        self.diary_event(name, super::diary::Event::Cast(spell.name));
         self.award_xp(name, skill_id::MAGIC, spell.xp);
         self.send_item_panels(name);
         Ok(())

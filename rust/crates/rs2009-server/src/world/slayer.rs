@@ -491,6 +491,9 @@ impl WorldState {
             (1, 1) => {
                 let gain = player.skills.add_xp(skill::SLAYER, 10000.0, 1.0);
                 let xp = player.skills.xp[skill::SLAYER];
+                if gain.level_up && gain.new_level == 99 {
+                    self.mastery_gained(name, skill::SLAYER);
+                }
                 self.send_to(
                     name,
                     &packets::encode_skill_update(skill::SLAYER, gain.new_level, xp as i32),

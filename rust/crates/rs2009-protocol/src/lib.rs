@@ -22,7 +22,9 @@ pub mod appearance;
 pub mod bank;
 pub mod buffer;
 pub mod cache;
+pub mod capes;
 pub mod construction;
+pub mod diary;
 pub mod exchange;
 pub mod hunter;
 pub mod interfaces;
@@ -38,6 +40,7 @@ pub mod packets;
 pub mod rt4;
 pub mod social;
 pub mod summoning;
+pub mod trails;
 pub mod worldlist;
 
 pub use buffer::{PacketReader, PacketWriter};

@@ -150,6 +150,38 @@ impl ItemDefs {
         ] {
             defs.defs.insert(def.id, def);
         }
+        defs.add_cape_defs();
+        // Keep casket prizes wearable on worlds without item_configs.json.
+        for (id, equipment_slot, requirement) in [
+            (2631, slot::HEAD, None),
+            (2633, slot::HEAD, None),
+            (2645, slot::HEAD, None),
+            (2639, slot::HEAD, None),
+            (2579, slot::FEET, Some((6, 20))),
+            (2577, slot::FEET, Some((4, 40))),
+            (2581, slot::HEAD, Some((4, 40))),
+            (2661, slot::CHEST, Some((1, 40))),
+            (2653, slot::CHEST, Some((1, 40))),
+        ] {
+            defs.insert(ItemDef {
+                equipment_slot,
+                equipable: true,
+                requirements: requirement.into_iter().collect(),
+                ..ItemDef::plain(id, rs2009_protocol::trails::item_label(id).unwrap())
+            });
+        }
+        for &(id, name, equipment_slot) in rs2009_protocol::diary::GEAR {
+            defs.insert(ItemDef {
+                equipment_slot,
+                equipable: true,
+                ..ItemDef::plain(id, name)
+            });
+        }
+        for lamp in crate::lamps::LAMPS {
+            if let Some(name) = rs2009_protocol::diary::item_label(lamp.item_id) {
+                defs.insert(ItemDef::plain(lamp.item_id, name));
+            }
+        }
         defs.alchemy.extend([
             (1171, [8, 12]),
             (1205, [4, 6]),
@@ -222,7 +254,26 @@ impl ItemDefs {
                 defs.defs.insert(def.id, def);
             }
         }
+        defs.add_cape_defs();
         Ok(defs)
+    }
+
+    fn add_cape_defs(&mut self) {
+        for cape in rs2009_protocol::capes::CAPES {
+            for id in cape.base..=cape.hood() {
+                let def = self
+                    .defs
+                    .entry(id)
+                    .or_insert_with(|| ItemDef::plain(id, cape.label(id).unwrap()));
+                def.equipable = true;
+                def.equipment_slot = if id == cape.hood() {
+                    slot::HEAD
+                } else {
+                    slot::CAPE
+                };
+                def.shop_price = cape.price();
+            }
+        }
     }
 
     pub(crate) fn alchemy_value(&self, id: u16, high: bool) -> Option<u32> {
@@ -251,6 +302,10 @@ impl ItemDefs {
 
     /// Display name for any id ("Item" when unknown).
     pub fn name(&self, id: u16) -> &str {
+        // The data file names every tier simply "Clue scroll" or "Casket".
+        if let Some(label) = rs2009_protocol::trails::item_label(id) {
+            return label;
+        }
         self.defs
             .get(&id)
             .map(|d| d.name.as_str())

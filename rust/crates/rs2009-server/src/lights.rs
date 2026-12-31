@@ -180,6 +180,9 @@ pub fn overlay(pos: Position, inventory: &[ItemStack], equipment: &[ItemStack]) 
     if !in_dark_zone(pos) {
         return 0;
     }
+    if crate::world::capes::grants(equipment, rs2009_protocol::packets::skill_id::FIREMAKING) {
+        return 0;
+    }
     match active(inventory, equipment) {
         None => DARKNESS,
         Some(light) => light.overlay,

@@ -42,7 +42,14 @@ const RAW: &str = include_str!("../../../game/data/shops.json");
 /// The real shop table, parsed once.
 pub fn shops() -> &'static [ShopDef] {
     static TABLE: OnceLock<Vec<ShopDef>> = OnceLock::new();
-    TABLE.get_or_init(|| parse_shops(RAW).unwrap_or_default())
+    TABLE.get_or_init(|| {
+        let mut stores = parse_shops(RAW).expect("bundled shop table");
+        // The bundled table has no provisions merchant at Seers' Village.
+        stores.push(ShopDef { id: 61400, npcs: vec![61400], name: "Seers' Village supplies".into(),
+            items: parse_stock("{946,10,50}-{1735,10,50}-{1755,10,50}-{1265,5,100}-{1351,5,100}-{303,5,100}-{2347,5,100}"),
+            general_store:true,currency:995 });
+        stores
+    })
 }
 
 /// Parses the upstream array (all fields are strings).
@@ -144,6 +151,14 @@ pub fn buy_price(base: u32, default_amount: u32, stock: u32) -> u32 {
 /// Other shopkeepers come from the real upstream spawn list.
 pub fn shop_npc_spawns() -> Vec<(u16, Position)> {
     vec![
+        (
+            61400,
+            Position {
+                x: 2691,
+                y: 3494,
+                plane: 0,
+            },
+        ),
         (
             520,
             Position {

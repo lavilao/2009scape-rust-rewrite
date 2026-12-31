@@ -17,6 +17,7 @@ pub struct SkillAction {
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Interaction {
     Talk(u16),
+    CapeShop(u16),
     Object(u16, u16),
 }
 
@@ -74,14 +75,19 @@ pub struct Player {
     pub last_sent_energy: u8,
     /// Open dialogue: (npc index, quest id, node id).
     pub dialogue: Option<(u16, u8, u8)>,
-    /// Open shop (index into `crate::shops::SHOPS`).
+    /// End tick of a temporary skillcape boost and perk cooldown.
+    pub(crate) cape_until: u64,
+    /// Shared shop index, or a personal offer after the fixed shop table.
     pub shop_open: Option<usize>,
     /// Quest stages by id (0 = not started, 100 = complete).
     pub quests: std::collections::HashMap<u8, u8>,
     /// Quest points earned.
     pub quest_points: u16,
+    pub diaries: rs2009_db::saves::Diaries,
     pub slayer: rs2009_db::saves::Slayer,
     pub(crate) hunt: crate::world::hunter::Hunt,
+    pub(crate) trails: rs2009_db::saves::Trails,
+    pub(crate) encounter_index: Option<u16>,
     pub house: Option<rs2009_db::construction::House>,
     pub(crate) house_visit: Option<crate::world::construction::Visit>,
     pub(crate) summoning: rs2009_db::saves::Summoning,
@@ -194,11 +200,15 @@ impl Player {
             npc_hit_cooldown: 0,
             last_sent_energy: 255,
             dialogue: None,
+            cape_until: 0,
             shop_open: None,
             quests: save.quests.iter().copied().collect(),
             quest_points: save.quest_points,
+            diaries: save.diaries.clone(),
             slayer: save.slayer,
             hunt: crate::world::hunter::Hunt::recover(&save.hunter_gear),
+            trails: save.trails.clone(),
+            encounter_index: None,
             house: save.house.clone(),
             house_visit: None,
             summoning: save.summoning.clone(),
@@ -241,6 +251,7 @@ impl Player {
             freeze_ticks: save.freeze_ticks,
             teleblock_ticks: save.teleblock_ticks,
         };
+        player.trim_capes();
         player.recover_traps();
         player.current_hp = player.max_hp();
         // prayer points track the prayer level (cap 99)
@@ -261,7 +272,8 @@ impl Player {
                 .map_or(self.position, |v| v.outside),
             appearance: self.appearance.clone(),
             tutorial_step: self.tutorial_step,
-            levels: *self.skills.levels(),
+            // Save earned levels for the highscores, excluding temporary cape boosts.
+            levels: self.skills.levels().map(|level| level.min(99)),
             xp: self.skills.xp.map(|x| x.min(i32::MAX as u32) as i32),
             inventory: self.inventory.clone(),
             equipment: self.equipment.clone(),
@@ -273,8 +285,10 @@ impl Player {
             spellbook: self.spellbook,
             quests: self.quests.iter().map(|(q, s)| (*q, *s)).collect(),
             quest_points: self.quest_points,
+            diaries: self.diaries.clone(),
             slayer: self.slayer,
             hunter_gear: self.hunt.returns(),
+            trails: self.trails.clone(),
             summoning: self.summoning.clone(),
             boss_kills: self
                 .boss_kills

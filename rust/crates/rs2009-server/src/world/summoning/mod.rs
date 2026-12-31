@@ -289,6 +289,18 @@ impl WorldState {
             .map(Follower::view)
     }
 
+    pub(super) fn free_npc_index(&self) -> Option<u16> {
+        // The static spawn table occupies low indices. Never alias another
+        // player's follower or an existing NPC, even after a logout.
+        (1..u16::MAX).rev().find(|&id| {
+            !self
+                .players
+                .values()
+                .any(|p| p.follower.as_ref().is_some_and(|f| f.index == id))
+                && !self.npcs.iter().any(|n| n.index == id)
+        })
+    }
+
     fn start_follower(&mut self, name: &str, kind: Kind) -> Result<(), &'static str> {
         let Some(owner) = self.players.get(name) else {
             return Err("Please log in.");
@@ -296,17 +308,8 @@ impl WorldState {
         if owner.follower.is_some() {
             return Err("Dismiss your current follower first.");
         }
-        // The static spawn table occupies low indices. Never alias another
-        // player's follower or an existing NPC, even after a logout.
-        let index = (1..u16::MAX)
-            .rev()
-            .find(|&id| {
-                !self
-                    .players
-                    .values()
-                    .any(|p| p.follower.as_ref().is_some_and(|f| f.index == id))
-                    && !self.npcs.iter().any(|n| n.index == id)
-            })
+        let index = self
+            .free_npc_index()
             .ok_or("There is no room for another follower.")?;
         let now = self.tick_count;
         let pos = follow(

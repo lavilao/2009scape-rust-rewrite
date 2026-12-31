@@ -20,7 +20,9 @@ pub fn catalogue() -> &'static BTreeMap<u16, Product> {
             .filter_map(|e| {
                 let id = e["id"].as_str()?.parse().ok()?;
                 let price = e["grand_exchange_price"].as_str()?.parse().ok()?;
-                if id == 995 || price == 0 || e["tradeable"] != "true" {
+                // Autostock must not mint reward caskets without a trail.
+                if id == 995 || crate::trails::casket(id) || price == 0 || e["tradeable"] != "true"
+                {
                     return None;
                 }
                 let limit = e["ge_buy_limit"]

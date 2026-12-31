@@ -4,6 +4,13 @@
 use super::{accounts::IronManMode, Db, DbError};
 use serde::{Deserialize, Serialize};
 
+/// Permanent achievement ids, independent of inventory and lamp consumption.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Diaries {
+    pub tasks: std::collections::BTreeSet<u8>,
+    pub claimed: std::collections::BTreeSet<u8>,
+}
+
 /// One inventory/bank slot: item id + amount.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ItemStack {
@@ -144,6 +151,27 @@ pub struct Summoning {
     pub tenths: u8,
 }
 
+/// Scroll items encode the route and step. Auxiliary progress belongs to the player.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Trails {
+    pub read: Option<u16>,
+    pub puzzle: Option<[u8; 9]>,
+    pub wizard_defeated: bool,
+    pub completed: [u32; 3],
+    pub skill_ticks_left: u16,
+    pub encounter: Option<Encounter>,
+}
+
+/// The world allocates a fresh NPC index each session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Encounter {
+    pub npc: u16,
+    pub position: Position,
+    pub hp: i16,
+    pub ticks: u16,
+    pub choice: u8,
+}
+
 /// The serializable player save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerSave {
@@ -184,10 +212,14 @@ pub struct PlayerSave {
     #[serde(default)]
     pub quest_points: u16,
     #[serde(default)]
+    pub diaries: Diaries,
+    #[serde(default)]
     pub slayer: Slayer,
     /// Reusable gear from active Hunter traps, returned when reconnecting.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hunter_gear: Vec<u16>,
+    #[serde(default)]
+    pub trails: Trails,
     #[serde(default)]
     pub summoning: Summoning,
     #[serde(default)]
@@ -306,8 +338,10 @@ impl Default for PlayerSave {
             spellbook: 0,
             quests: Vec::new(),
             quest_points: 0,
+            diaries: Diaries::default(),
             slayer: Slayer::default(),
             hunter_gear: Vec::new(),
+            trails: Trails::default(),
             summoning: Summoning::default(),
             house: None,
             boss_kills: Vec::new(),

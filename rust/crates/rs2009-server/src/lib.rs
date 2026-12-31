@@ -83,8 +83,8 @@ pub const SKILL_NAMES: [&str; SKILL_COUNT] = [
     "Slayer",
     "Farming",
     "Runecrafting",
-    "Hunter",
     "Construction",
+    "Hunter",
     "Summoning",
 ];
 

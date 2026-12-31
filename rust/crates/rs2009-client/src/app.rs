@@ -1022,6 +1022,13 @@ impl ApplicationHandler for App {
                                 return;
                             }
                         }
+                        let (hit, command) = game.journal_press(w as i32, self.mouse, right);
+                        if hit {
+                            if let Some(command) = command {
+                                session.send(command);
+                            }
+                            return;
+                        }
                         // the minimap walks on click (before other routing)
                         let mut cmd = None;
                         if !right {

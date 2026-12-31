@@ -403,6 +403,7 @@ pub async fn handle_game_connection(
             warn!(username = %session.username, "player vanished before session attach");
             return Ok(());
         }
+        w.send_diaries(&session.username);
     }
     let (read_half, write_half) = stream.into_split();
     let writer = tokio::spawn(async move {
@@ -460,10 +461,21 @@ async fn session_loop(
         }
 
         match opcode {
+            rs2009_protocol::diary::CLAIM => {
+                if let [tier] = payload.as_slice() {
+                    world.write().await.claim_diary(username, *tier);
+                }
+            }
             packets::OPCODE_LOGOUT => {
                 // the teardown in handle_game_connection saves the player
                 info!(username, "player logged out");
                 return Ok(());
+            }
+            rs2009_protocol::trails::OPCODE_EMOTE => {
+                match rs2009_protocol::trails::decode_emote(&payload) {
+                    Ok(sequence) => world.write().await.trail_emote(username, sequence),
+                    Err(err) => warn!(username, err, "bad emote"),
+                }
             }
             packets::OPCODE_TUTORIAL_INPUT => match packets::decode_tutorial_input(&payload) {
                 Ok(input) => world.write().await.tutorial_input(username, input),
@@ -500,6 +512,14 @@ async fn session_loop(
                 }
                 Err(err) => warn!(username, err, "bad attack payload"),
             },
+            rs2009_protocol::capes::OPEN_SHOP => {
+                if let Ok(bytes) = payload.as_slice().try_into() {
+                    world
+                        .write()
+                        .await
+                        .cape_shop(username, u16::from_be_bytes(bytes));
+                }
+            }
             packets::OPCODE_NPC_TALK => match packets::decode_npc_talk(&payload) {
                 Ok(index) => {
                     let mut w = world.write().await;

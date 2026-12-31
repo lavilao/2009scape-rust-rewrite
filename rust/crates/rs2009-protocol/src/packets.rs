@@ -113,6 +113,7 @@ pub mod item_action {
     pub const LAY_TRAP: u8 = 16;
     pub const RELEASE: u8 = 17;
     pub const SUMMON: u8 = 18;
+    pub const TRAIL: u8 = 19;
 }
 
 /// Server → client: darkness overlay in a dark zone (#110). Payload

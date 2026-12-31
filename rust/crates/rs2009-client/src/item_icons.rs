@@ -157,6 +157,8 @@ impl ItemIcons {
         let [x, y, w, h] = rect;
         if let Some(icon) = self.icon(id, amount, &mut Vec::new()) {
             blit(&icon, screen, rect);
+        } else if rs2009_protocol::capes::item(id).is_some() {
+            crate::game::capes::icon(screen, id, rect);
         } else {
             let label = font.fit_prefix(10, false, name, (w - 4).max(0));
             font.draw(screen, x + 2, y + 2, 10, WHITE, false, label);

@@ -191,6 +191,7 @@ async fn run_session(
                 Command::Chat(text) => packets::encode_chat(&text),
                 Command::AttackNpc(index) => packets::encode_attack_npc(index),
                 Command::NpcTalk(index) => packets::encode_npc_talk(index),
+                Command::CapeShop(index) => rs2009_protocol::capes::open_shop(index),
                 Command::Pickpocket(index) => packets::encode_pickpocket(index),
                 Command::Pickup { x, y, item_id } => packets::encode_pickup(x, y, item_id),
                 Command::ItemAction { slot, action } => packets::encode_item_action(slot, action),
@@ -203,6 +204,7 @@ async fn run_session(
                 Command::DialogueChoice(option) => packets::encode_dialogue_choice(option),
                 Command::CharacterDesign(design) => packets::encode_character_design(design),
                 Command::TutorialInput(input) => packets::encode_tutorial_input(input),
+                Command::Emote(sequence) => rs2009_protocol::trails::emote(sequence),
                 // client-side only: never reaches the wire
                 Command::PlayMusic(_) => continue,
                 Command::ShopAction {
@@ -218,6 +220,7 @@ async fn run_session(
                     amount,
                 } => packets::encode_trade_action(action, index, amount),
                 Command::ObjectAction { x, y } => packets::encode_object_action(x, y),
+                Command::ClaimDiary(id) => rs2009_protocol::diary::claim(id),
                 Command::Logout => packets::encode_logout(),
             };
             if writer_frame_tx.send(frame).is_err() {
@@ -420,6 +423,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             .ok()
             .map(SessionEvent::Trade),
         packets::OPCODE_TRADE_CLOSE => Some(SessionEvent::TradeClose),
+        rs2009_protocol::diary::JOURNAL => serde_json::from_slice(payload)
+            .ok()
+            .map(SessionEvent::Diaries),
         packets::OPCODE_QUEST_LIST => packets::decode_quest_list(payload)
             .ok()
             .map(SessionEvent::QuestList),

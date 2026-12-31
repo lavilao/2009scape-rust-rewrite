@@ -4,9 +4,6 @@
 //! `Pickpockets.kt` (NPC tables, success formula, stun damage),
 //! `Stall.java` / `StallThiefPulse.java` (market stalls) and
 //! `ThievableChestPlugin.java` (0776 chests, trap search).
-//!
-//! Gap: the easy-clue scroll entry inserted into the HAM tables upstream
-//! is not ported because treasure trails are not in this rewrite.
 
 use rand::Rng;
 use rs2009_db::saves::Position;
@@ -36,6 +33,12 @@ pub struct Pickpocket {
 }
 
 const HAM_LOOT: &[Loot] = &[
+    Loot {
+        id: rs2009_protocol::trails::EASY,
+        min: 1,
+        max: 1,
+        weight: 2.0,
+    },
     Loot {
         id: 995,
         min: 1,

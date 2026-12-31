@@ -1797,3 +1797,7 @@ fn client_preferences_survive_logout_over_tcp() {
     );
     peer.send(Command::Logout);
 }
+
+mod capes;
+mod diary;
+mod trails;
