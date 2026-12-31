@@ -732,6 +732,9 @@ pub fn object_verb(obj_id: u16) -> &'static str {
 /// True when the NPC has a "Pickpocket" option (#70), mirroring the
 /// upstream `Pickpockets.kt` id lists.
 pub fn is_pickpocketable(npc_id: u16) -> bool {
+    if matches!(npc_id, 1128 | 1129) {
+        return true;
+    }
     matches!(
         npc_id,
         1..=6
@@ -2523,7 +2526,7 @@ impl GameState {
             let view = self.npcs.get(&index).copied();
             if let Some(view) = view {
                 let name = npc_name(view.npc_id).to_string();
-                if view.talkable != 0 {
+                if view.talkable != 0 || matches!(view.npc_id, 1115..=1117 | 1125 | 1128 | 1129) {
                     entries.push(MenuEntry {
                         action_label: if rs2009_protocol::hunter::catchable(view.npc_id) {
                             "Catch"
@@ -5520,6 +5523,53 @@ mod tests {
     }
 
     #[test]
+    fn troll_stronghold_combat_npc_menus_send_talk_and_pickpocket_actions() {
+        for id in [1115, 1116, 1117, 1125, 1128, 1129] {
+            let mut s = state();
+            s.npcs.insert(
+                4,
+                NpcView {
+                    index: 4,
+                    npc_id: id,
+                    x: 3222,
+                    y: 3218,
+                    plane: 0,
+                    hp_pct: 100,
+                    talkable: 0,
+                },
+            );
+            let (x, y) = s.camera.world_to_screen(640.0, 480.0, 3222, 3218);
+            s.build_menu(640.0, 480.0, x, y);
+            assert!(s
+                .menu
+                .as_ref()
+                .unwrap()
+                .entries
+                .iter()
+                .any(|e| e.action_label == "Attack"));
+            assert_eq!(
+                s.menu_pick(640, 480, x, y + 30.0),
+                Some(Command::NpcTalk(4))
+            );
+            s.build_menu(640.0, 480.0, x, y);
+            let row = s
+                .menu
+                .as_ref()
+                .unwrap()
+                .entries
+                .iter()
+                .position(|e| e.action_label == "Pickpocket");
+            assert_eq!(row.is_some(), matches!(id, 1128 | 1129));
+            if let Some(row) = row {
+                assert_eq!(
+                    s.menu_pick(640, 480, x, y + 30.0 + row as f32 * 18.0),
+                    Some(Command::Pickpocket(4))
+                );
+            }
+        }
+    }
+
+    #[test]
     fn context_menu_cancel_and_outside_click() {
         let mut s = state();
         s.build_menu(640.0, 480.0, 320.0, 240.0); // empty area: Walk here + Cancel
@@ -5602,6 +5652,8 @@ mod tests {
         assert!(is_pickpocketable(1)); // Man
         assert!(is_pickpocketable(1714)); // male H.A.M. member
         assert!(is_pickpocketable(21)); // Hero
+        assert!(is_pickpocketable(1128)); // Twig
+        assert!(is_pickpocketable(1129)); // Berry
         assert!(!is_pickpocketable(0)); // Hans
         assert!(!is_pickpocketable(50)); // King Black Dragon
                                          // stalls use the "Steal-from" verb and their real names

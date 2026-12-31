@@ -271,6 +271,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub witch_house: WitchHouse,
     #[serde(default)]
+    pub troll_stronghold: TrollStronghold,
+    #[serde(default)]
     pub unlocked_music: std::collections::BTreeSet<u16>,
     #[serde(default)]
     pub diaries: Diaries,
@@ -340,6 +342,17 @@ pub struct WitchHouse {
     pub magnet_attached: bool,
     /// Next experiment form, 0..4; four means all defeated.
     pub form: u8,
+}
+
+/// Original Troll Stronghold stage marker and recoverable, privately earned loot.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TrollStronghold {
+    pub source_stages: bool,
+    /// Bits 0/1/2 certify an unclaimed prison/Twig/Berry key after a full pack.
+    pub keys_due: u8,
+    pub dad_surrender: bool,
+    pub ruthless: bool,
 }
 
 /// Persistent private puzzle placements and Harold's finite wager bankroll.
@@ -442,6 +455,7 @@ impl Default for PlayerSave {
             tears_at: 0,
             death_plateau: DeathPlateau::default(),
             witch_house: WitchHouse::default(),
+            troll_stronghold: TrollStronghold::default(),
             unlocked_music: Default::default(),
             diaries: Diaries::default(),
             slayer: Slayer::default(),

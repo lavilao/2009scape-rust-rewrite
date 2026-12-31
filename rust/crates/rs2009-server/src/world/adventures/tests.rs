@@ -106,7 +106,7 @@ fn every_route_uses_world_actions_and_pays_once() {
         rows.iter().map(|q| q.quest).collect::<HashSet<_>>().len(),
         rows.len()
     );
-    for q in adventures::all().filter(|q| !matches!(q.id, 20 | 24)) {
+    for q in adventures::all().filter(|q| !matches!(q.id, 20 | 23 | 24)) {
         let p = w.players.get_mut(USER).unwrap();
         p.inventory.clear();
         p.equipment.clear();
