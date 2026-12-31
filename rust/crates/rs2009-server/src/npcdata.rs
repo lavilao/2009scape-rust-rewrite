@@ -43,6 +43,15 @@ pub fn stats(npc_id: u16) -> Option<NpcStats> {
     // Pinned 88f3482 Server/data/configs/npc_configs.json: lifepoints,
     // defence_level and strength_level. Use the same native max-hit/XP rules
     // as the main extract below.
+    if npc_id == 2285 {
+        return Some(NpcStats {
+            name: "Sir Leye",
+            max_hp: 21,
+            max_hit: 2,
+            defence: 15,
+            xp: 0.0,
+        });
+    }
     if (897..=900).contains(&npc_id) {
         let form = npc_id - 897;
         let hp = 21 + 10 * form as i16;

@@ -26,7 +26,7 @@ use tokio::sync::mpsc;
 
 use rs2009_protocol::adventures::Kind;
 mod activities;
-mod adventures;
+pub(crate) mod adventures;
 mod arenas;
 mod bank;
 pub(crate) mod capes;
@@ -626,7 +626,7 @@ pub const ITEM_COINS: u16 = 995;
 /// Rolls the drop table for a dying NPC (classic Lumbridge area loot).
 /// Every seeded NPC always drops bones; humans carry some coins.
 pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
-    if trails::actor_def(npc_id).is_some() {
+    if npc_id == 2285 || trails::actor_def(npc_id).is_some() {
         return Vec::new();
     }
     use rand::Rng;
@@ -678,6 +678,9 @@ pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
         }
         // cows drop raw beef for the cooking burn (Witch's Potion)
         81 => drops.push((ITEM_RAW_BEEF, 1)),
+        41 => drops.push((2138, 1)),
+        86 | 87 => drops.push((2134, 1)),
+        105 | 106 => drops.push((2136, 1)),
         _ => {
             // goblins and the fallback table: small change
             if rng.gen_bool(0.6) {
@@ -950,7 +953,13 @@ impl WorldState {
                     npc_id: spawn.npc_id,
                     spawn: spawn.position,
                     position: spawn.position,
-                    wander_radius: spawn.wander_radius,
+                    wander_radius: if adventures::recruitment_drive::sites(false)
+                        .any(|s| s == (spawn.npc_id, spawn.position))
+                    {
+                        0
+                    } else {
+                        spawn.wander_radius
+                    },
                     hp: npc_def(spawn.npc_id).max_hp,
                     respawn_at: None,
                     wander_cooldown: rand::thread_rng().gen_range(3..10),
@@ -1314,6 +1323,7 @@ impl WorldState {
         self.tick_farming();
         self.tick_trails();
         self.witch_tick();
+        self.recruitment_tick();
         self.tick_music();
         self.tick_activities(activities::now());
         self.tick_competitions();
@@ -1735,7 +1745,17 @@ impl WorldState {
             return;
         };
         let death_pos = player.position;
-        let respawn = tutorial::respawn(player).unwrap_or(SPAWN);
+        let respawn = tutorial::respawn(player).unwrap_or_else(|| {
+            if player.recruitment_drive.falador_respawn && player.quests.get(&22) == Some(&100) {
+                Position {
+                    x: 2971,
+                    y: 3340,
+                    plane: 0,
+                }
+            } else {
+                SPAWN
+            }
+        });
         let inv_len = player.inventory.len();
         let combined: Vec<(u16, u32)> = player
             .inventory
@@ -2208,6 +2228,9 @@ impl WorldState {
             }
         }
         if let Some((obj_id, _)) = obj_here {
+            if self.recruitment_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if self.witch_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -3095,7 +3118,9 @@ impl WorldState {
                         match magic::combat(player, sp, npc_id, tick) {
                             Ok((spell, max)) => {
                                 spent_items.push(name.clone());
-                                xp_gains.push((name.clone(), skill_id::MAGIC, spell.xp));
+                                if npc_id != 2285 {
+                                    xp_gains.push((name.clone(), skill_id::MAGIC, spell.xp));
+                                }
                                 cast = Some(spell);
                                 (max, skill_id::MAGIC, spell.sequence, 5)
                             }
@@ -3165,7 +3190,7 @@ impl WorldState {
                 if let Some(spell) = cast {
                     // CombatPulse.addExperience runs at launch, before the delayed
                     // impact. Use the launch-time HP cap from MagicSwingHandler.
-                    if dmg > 0 {
+                    if dmg > 0 && npc_id != 2285 {
                         xp_gains.push((name.clone(), skill_id::MAGIC, f64::from(dmg) * 2.0));
                         xp_gains.push((
                             name.clone(),
@@ -3203,6 +3228,9 @@ impl WorldState {
                     .find(|n| n.index == target_idx)
                     .expect("npc exists");
                 npc.hp -= dmg as i16;
+                if npc_id == 2285 && player.appearance.gender == 0 && npc.hp <= 0 {
+                    npc.hp = 21;
+                }
                 if player.follower.is_some() {
                     if let Some(line) = summoning::assist(player, npc, tick, rand::random()) {
                         chat.push((name.clone(), line));
@@ -3233,21 +3261,23 @@ impl WorldState {
                     name.clone(),
                     format!("You {verb} the {} for {dmg} damage.", def.name),
                 ));
-                if cast.is_none()
-                    && style == CombatStyle::Ranged
-                    && player.combat_settings.stance == packets::Stance::LongRange
-                {
-                    xp_gains.push((name.clone(), skill_id::DEFENCE, dmg as f64 * 2.0));
-                    xp_gains.push((name.clone(), skill, dmg as f64 * 2.0));
-                } else if cast.is_none() {
-                    xp_gains.push((name.clone(), skill, dmg as f64 * 4.0));
-                }
-                if cast.is_none() {
-                    xp_gains.push((
-                        name.clone(),
-                        rs2009_protocol::packets::skill_id::HITPOINTS,
-                        (dmg as f64 * 4.0) / 3.0,
-                    ));
+                if npc_id != 2285 {
+                    if cast.is_none()
+                        && style == CombatStyle::Ranged
+                        && player.combat_settings.stance == packets::Stance::LongRange
+                    {
+                        xp_gains.push((name.clone(), skill_id::DEFENCE, dmg as f64 * 2.0));
+                        xp_gains.push((name.clone(), skill, dmg as f64 * 2.0));
+                    } else if cast.is_none() {
+                        xp_gains.push((name.clone(), skill, dmg as f64 * 4.0));
+                    }
+                    if cast.is_none() {
+                        xp_gains.push((
+                            name.clone(),
+                            rs2009_protocol::packets::skill_id::HITPOINTS,
+                            (dmg as f64 * 4.0) / 3.0,
+                        ));
+                    }
                 }
             } else if let Some(spell) = cast.filter(|_| player.spell == 255) {
                 chat.push((
@@ -3275,12 +3305,14 @@ impl WorldState {
                         def.xp as u32 * 4
                     ),
                 ));
-                xp_gains.push((name.clone(), skill, def.xp * 4.0));
-                xp_gains.push((
-                    name.clone(),
-                    rs2009_protocol::packets::skill_id::HITPOINTS,
-                    def.xp * 4.0 / 3.0,
-                ));
+                if npc_id != 2285 {
+                    xp_gains.push((name.clone(), skill, def.xp * 4.0));
+                    xp_gains.push((
+                        name.clone(),
+                        rs2009_protocol::packets::skill_id::HITPOINTS,
+                        def.xp * 4.0 / 3.0,
+                    ));
+                }
                 let mut npc = self
                     .npcs
                     .iter_mut()
@@ -3569,6 +3601,9 @@ impl WorldState {
 
     /// Starts a melee fight with an NPC (click-attack).
     pub fn attack_npc(&mut self, username: &str, index: u16) -> bool {
+        if !self.recruitment_can_attack(username, index) {
+            return false;
+        }
         if !self.witch_can_attack(username, index) {
             return false;
         }
@@ -4096,6 +4131,9 @@ impl WorldState {
             packets::item_action::LIGHT => self.light_item(username, slot),
             packets::item_action::EXTINGUISH => self.extinguish_source(username, slot),
             packets::item_action::CHECK => {
+                if self.recruitment_read(username, slot) {
+                    return true;
+                }
                 if self.witch_read(username, slot) {
                     return true;
                 }
@@ -4373,6 +4411,9 @@ impl WorldState {
                 player.skills.levels()[skill_id::HERBLORE],
             )
         };
+        if self.recruitment_items(username, a, b) {
+            return true;
+        }
         if self.farm_items(username, a, b) || self.slayer_craft(username, a, b) {
             return true;
         }
@@ -5935,6 +5976,10 @@ impl WorldState {
         let Some((index, quest, node_id)) = state else {
             return;
         };
+        if quest == 22 {
+            self.recruitment_reply(username, index, node_id, option);
+            return;
+        }
         if quest == 24 {
             self.witch_reply(username, index, node_id, option);
             return;
@@ -7525,9 +7570,8 @@ impl WorldState {
         // Return escrow items before the save is taken.
         self.cancel_trade_for(username, "The other player left the trade.");
         self.dismiss_follower(username);
-        let Some(player) = self.players.get(username) else {
-            return Ok(false);
-        };
+        self.recruitment_leave(username);
+        let player = &self.players[username];
         let save = player.to_save();
         let uid = player.uid;
         rs2009_db::saves::store_save(&self.db, uid, &save).map_err(ServerError::Db)?;

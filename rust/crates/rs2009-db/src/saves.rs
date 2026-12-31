@@ -271,6 +271,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub witch_house: WitchHouse,
     #[serde(default)]
+    pub recruitment_drive: RecruitmentDrive,
+    #[serde(default)]
     pub unlocked_music: std::collections::BTreeSet<u16>,
     #[serde(default)]
     pub diaries: Diaries,
@@ -325,6 +327,16 @@ pub struct PlayerSave {
     /// Remaining teleblock ticks (#75).
     #[serde(default)]
     pub teleblock_ticks: u16,
+}
+
+/// Durable Recruitment Drive unlocks; the five-room attempt resets on logout.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RecruitmentDrive {
+    pub source_stages: bool,
+    pub original_gender: Option<u8>,
+    pub gaze_of_saradomin: bool,
+    pub falador_respawn: bool,
 }
 
 /// Source quest stage stays 10 while its independent security/combat flags advance.
@@ -442,6 +454,7 @@ impl Default for PlayerSave {
             tears_at: 0,
             death_plateau: DeathPlateau::default(),
             witch_house: WitchHouse::default(),
+            recruitment_drive: RecruitmentDrive::default(),
             unlocked_music: Default::default(),
             diaries: Diaries::default(),
             slayer: Slayer::default(),
@@ -843,5 +856,27 @@ mod witch_house_tests {
         let partial: WitchHouse = serde_json::from_str(r#"{"diary_read":true}"#).unwrap();
         assert!(partial.diary_read);
         assert_eq!(partial.form, 0);
+    }
+}
+
+#[cfg(test)]
+mod recruitment_tests {
+    use super::*;
+    #[test]
+    fn recruitment_unlock_gender_and_respawn_roundtrip_and_old_save_defaults() {
+        let mut save = PlayerSave::default();
+        save.recruitment_drive = RecruitmentDrive {
+            source_stages: true,
+            original_gender: Some(0),
+            gaze_of_saradomin: true,
+            falador_respawn: true,
+        };
+        let json = serde_json::to_string(&save).unwrap();
+        let restored: PlayerSave = serde_json::from_str(&json).unwrap();
+        assert_eq!(restored.recruitment_drive, save.recruitment_drive);
+        let mut old: serde_json::Value = serde_json::from_str(&json).unwrap();
+        old.as_object_mut().unwrap().remove("recruitment_drive");
+        let restored: PlayerSave = serde_json::from_value(old).unwrap();
+        assert_eq!(restored.recruitment_drive, RecruitmentDrive::default());
     }
 }

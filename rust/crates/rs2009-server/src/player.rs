@@ -89,6 +89,8 @@ pub struct Player {
     pub tears_at: u64,
     pub(crate) death_plateau: rs2009_db::saves::DeathPlateau,
     pub(crate) witch_house: rs2009_db::saves::WitchHouse,
+    pub(crate) recruitment_drive: rs2009_db::saves::RecruitmentDrive,
+    pub(crate) recruitment: crate::world::adventures::recruitment_drive::Trial,
     pub(crate) witch_mouse_until: u64,
     pub(crate) witch_experiment: Option<u16>,
     pub unlocked_music: std::collections::BTreeSet<u16>,
@@ -179,6 +181,27 @@ impl Player {
             save.quests.retain(|&(id, stage)| id != 24 || stage == 100);
             save.witch_house.source_stages = true;
         }
+        if !save.recruitment_drive.source_stages {
+            save.quests.retain(|&(id, stage)| id != 22 || stage == 100);
+            save.recruitment_drive.source_stages = true;
+            if save.quests.contains(&(22, 100)) {
+                save.recruitment_drive.gaze_of_saradomin = true;
+            }
+        }
+        // A crash/autosave can bypass the normal logout cleanup in the trials.
+        if save.quests.contains(&(22, 2))
+            && save.position.plane == 0
+            && (2432..=2495).contains(&save.position.x)
+            && (4928..=4990).contains(&save.position.y)
+        {
+            save.position = rs2009_db::saves::Position {
+                x: 2996,
+                y: 3375,
+                plane: 0,
+            };
+            save.inventory.clear();
+            save.equipment.clear();
+        }
         let mut player = Self {
             uid,
             username: username.to_string(),
@@ -239,6 +262,8 @@ impl Player {
             tears_at: save.tears_at,
             death_plateau: save.death_plateau.clone(),
             witch_house: save.witch_house.clone(),
+            recruitment_drive: save.recruitment_drive.clone(),
+            recruitment: Default::default(),
             witch_mouse_until: 0,
             witch_experiment: None,
             unlocked_music: save.unlocked_music.clone(),
@@ -333,6 +358,7 @@ impl Player {
             tears_at: self.tears_at,
             death_plateau: self.death_plateau.clone(),
             witch_house: self.witch_house.clone(),
+            recruitment_drive: self.recruitment_drive.clone(),
             unlocked_music: self.unlocked_music.clone(),
             diaries: self.diaries.clone(),
             slayer: self.slayer,

@@ -12,9 +12,6 @@ const fn denulth(text: &'static str) -> Step {
 const fn achietties(text: &'static str) -> Step {
     talk(796, "Achietties", 2898, 3510, text)
 }
-const fn tiffy(text: &'static str) -> Step {
-    talk(2290, "Sir Tiffy Cashien", 2997, 3373, text)
-}
 pub(super) const QUESTS: &[Adventure] = &[
     super::death_plateau::QUEST,
     quest(
@@ -102,42 +99,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         &[14, 28, 52, 18],
         &[(HERBLORE, 25), (MINING, 50), (FISHING, 53), (COOKING, 53)],
     ),
-    quest(
-        22,
-        "Recruitment Drive",
-        1,
-        &[(PRAYER, 1000), (HERBLORE, 1000), (AGILITY, 1000)],
-        &[(5574, 1)],
-        &[
-            tiffy("A Black Knight slipped into our ranks. Check the roster and armour stand."),
-            inspect(
-                61510,
-                "Watch roster",
-                2989,
-                3369,
-                "Ash took the east gate. Birch took the west. Cedar guarded the well.",
-            ),
-            inspect(
-                61511,
-                "Armour stand",
-                2982,
-                3355,
-                "A black glove holds a key and wet paint. Only the west gate was painted.",
-            ),
-            tiffy("The Black Knight brushed the fresh paint while on duty. Who was it?")
-                .puzzle(&["Ash", "Birch", "Cedar"], 1),
-            inspect(
-                61512,
-                "Sealed dispatch",
-                2994,
-                3379,
-                "Report two hours after the third bell. The tower rings once per hour.",
-            ),
-            tiffy("Which bell should the patrol listen for?")
-                .puzzle(&["Third", "Fourth", "Fifth", "Sixth"], 2),
-            tiffy("We caught the messenger. Take your Initiate sallet, recruit!"),
-        ],
-    ),
+    super::recruitment_drive::QUEST,
     quest(
         23,
         "Troll Stronghold",
@@ -199,6 +161,7 @@ pub(super) const QUESTS: &[Adventure] = &[
     )
     .gates(0, &[DEATH_PLATEAU], &[(AGILITY, 15)]),
     super::witch_house::QUEST,
+    super::recruitment_drive::DRUIDIC,
 ];
 
 #[cfg(test)]
@@ -213,15 +176,15 @@ mod tests {
         let mut actors = BTreeMap::new();
         let mut points = 0;
         for (i, q) in QUESTS.iter().enumerate() {
-            assert_eq!(q.id, 20 + i as u8);
-            assert_eq!(q.qp, [1, 1, 1, 1, 4][i]);
+            assert_eq!(q.id, [20, 21, 22, 23, 24, 19][i]);
+            assert_eq!(q.qp, [1, 1, 1, 1, 4, 4][i]);
             assert!(q
                 .requires
                 .iter()
                 .all(|id| super::super::find(*id).is_some() || *id < 19));
             assert_eq!(q.steps[0].kind, Kind::Talk);
             assert_eq!(q.steps.last().unwrap().kind, Kind::Talk);
-            assert!(q.steps.len() < 100);
+            assert!(q.steps.len() <= 100);
             points += q.qp;
             if matches!(q.id, DEATH_PLATEAU | 24) {
                 continue;
@@ -244,7 +207,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(points, 8);
+        assert_eq!(points, 12);
         assert_eq!(QUESTS[0].xp, &[(ATTACK, 3_000)]);
         assert_eq!(QUESTS[0].items, &[(3097, 1)]);
         let dunstan = &super::super::death_plateau::DUNSTAN;
@@ -283,13 +246,8 @@ mod tests {
 
     #[test]
     fn asgarnia_recruitment_clues_and_combat_forms_stay_in_order() {
-        let answers: Vec<_> = QUESTS[2]
-            .steps
-            .iter()
-            .filter(|s| !s.answers.is_empty())
-            .map(|s| s.answers[s.correct])
-            .collect();
-        assert_eq!(answers, ["Birch", "Fifth"]);
+        assert_eq!(QUESTS[2].requires, &[12, 19]);
+        assert_eq!(QUESTS[2].steps.len(), 4);
         let fights = |q: &Adventure| {
             q.steps
                 .iter()
