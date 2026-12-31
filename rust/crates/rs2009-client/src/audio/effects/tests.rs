@@ -774,3 +774,534 @@ fn positional_events_queue_exactly_one_effect_and_spell_animation_is_silent() {
         }
     );
 }
+
+/// Device-free cache fixture: real JS5 sequence/index layout and synthetic
+/// index-4 effect bytes. No original sound or music assets are required.
+pub(crate) struct NpcCache {
+    pub dir: std::path::PathBuf,
+    pub cache: DiskCache,
+}
+impl Drop for NpcCache {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+impl NpcCache {
+    pub fn new(sequences: &[(u16, SeqDef)]) -> Self {
+        use std::collections::{BTreeMap, BTreeSet};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let dir = std::env::temp_dir().join(format!(
+            "rs2009-npc-cache-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let mut groups = BTreeMap::<u16, BTreeMap<u16, Vec<u8>>>::new();
+        let mut effects = BTreeSet::from([71]);
+        for (id, seq) in sequences {
+            groups
+                .entry(id >> 7)
+                .or_default()
+                .insert(id & 127, encode_test_sequence(seq));
+            effects.extend(
+                seq.sounds
+                    .iter()
+                    .flat_map(|sound| sound.effects.iter().copied()),
+            );
+        }
+        let mut table = PacketWriter::new();
+        table.write_bytes(&[6, 0, 0, 0, 1, 0]); // v6, revision one, unnamed
+        table.write_u16(groups.len() as u16);
+        let mut previous = 0;
+        for group in groups.keys() {
+            table.write_u16(*group - previous);
+            previous = *group;
+        }
+        for _ in &groups {
+            table.write_u32(0);
+        } // CRC
+        for _ in &groups {
+            table.write_u32(1);
+        } // revision
+        for files in groups.values() {
+            table.write_u16(files.len() as u16);
+        }
+        for files in groups.values() {
+            let mut previous = 0;
+            for id in files.keys() {
+                table.write_u16(*id - previous);
+                previous = *id;
+            }
+        }
+        let mut archives = vec![(255u8, 20u16, table.into_bytes())];
+        for (group, files) in groups {
+            let mut data: Vec<u8> = files.values().flatten().copied().collect();
+            if files.len() > 1 {
+                let mut previous = 0i32;
+                for file in files.values() {
+                    data.extend((file.len() as i32 - previous).to_be_bytes());
+                    previous = file.len() as i32;
+                }
+                data.push(1); // one stripe
+            }
+            archives.push((20, group, data));
+        }
+        for effect in effects {
+            archives.push((4, effect, synthetic_effect()));
+        }
+        let mut data = vec![0u8; 520];
+        let mut indexes = BTreeMap::<u8, Vec<u8>>::new();
+        for (index, group, payload) in archives {
+            let mut container = vec![0];
+            container.extend((payload.len() as u32).to_be_bytes());
+            container.extend(payload);
+            let first = data.len() / 520;
+            let chunks = container.len().div_ceil(512);
+            for (chunk, body) in container.chunks(512).enumerate() {
+                let sector = data.len() / 520;
+                let next = if chunk + 1 < chunks { sector + 1 } else { 0 };
+                let mut block = vec![0u8; 520];
+                block[0..2].copy_from_slice(&group.to_be_bytes());
+                block[2..4].copy_from_slice(&(chunk as u16).to_be_bytes());
+                block[4..7].copy_from_slice(&(next as u32).to_be_bytes()[1..]);
+                block[7] = index;
+                block[8..8 + body.len()].copy_from_slice(body);
+                data.extend(block);
+            }
+            let entries = indexes.entry(index).or_default();
+            entries.resize(entries.len().max((usize::from(group) + 1) * 6), 0);
+            let offset = usize::from(group) * 6;
+            entries[offset..offset + 3]
+                .copy_from_slice(&(container.len() as u32).to_be_bytes()[1..]);
+            entries[offset + 3..offset + 6].copy_from_slice(&(first as u32).to_be_bytes()[1..]);
+        }
+        std::fs::write(dir.join("main_file_cache.dat2"), data).unwrap();
+        for (index, data) in indexes {
+            std::fs::write(dir.join(format!("main_file_cache.idx{index}")), data).unwrap();
+        }
+        let cache = DiskCache::open(&dir).unwrap();
+        for (id, seq) in sequences {
+            assert_eq!(cache.seq_def(*id).unwrap().as_ref(), Some(seq));
+        }
+        Self { dir, cache }
+    }
+}
+
+fn encode_test_sequence(seq: &SeqDef) -> Vec<u8> {
+    let mut w = PacketWriter::new();
+    w.write_u8(1);
+    w.write_u16(seq.frame_ids.len() as u16);
+    for length in &seq.frame_lengths {
+        w.write_u16(*length as u16);
+    }
+    for id in &seq.frame_ids {
+        w.write_u16(*id as u16);
+    }
+    for id in &seq.frame_ids {
+        w.write_u16((id >> 16) as u16);
+    }
+    if let Some(offset) = seq.replay_offset {
+        w.write_u8(2);
+        w.write_u16(offset);
+    }
+    w.write_bytes(&[
+        5,
+        seq.priority,
+        8,
+        seq.max_loops,
+        9,
+        seq.queued_movement_mode,
+        10,
+        seq.new_movement_mode,
+        11,
+        seq.replay_mode,
+    ]);
+    w.write_u8(13);
+    let count = seq
+        .sounds
+        .iter()
+        .map(|sound| sound.frame + 1)
+        .max()
+        .unwrap_or(0);
+    w.write_u16(count);
+    for frame in 0..count {
+        if let Some(sound) = seq.sounds.iter().find(|sound| sound.frame == frame) {
+            w.write_u8(sound.effects.len() as u8);
+            w.write_u16(sound.effects[0]);
+            w.write_u8((sound.loops << 5) | sound.radius);
+            for id in sound.effects.iter().skip(1) {
+                w.write_u16(*id);
+            }
+        } else {
+            w.write_u8(0);
+        }
+    }
+    w.write_u8(0);
+    w.into_bytes()
+}
+
+// Source: npc-audio/dumps/530/config/dump.seq, SHA256
+// 45ed6848684f6c293ff27228292c0c864083664cc9e7ca7002f97dff68352f3e.
+// frame1/delay1 describe array slot zero; sound0 already describes slot zero.
+// The _f suffix is also one-based: anim_2160_f120 stores (2160<<16)|119.
+// The dump's loop display is stored packed loops+1, so its 2 encodes 1.
+// These conversions are independently checked against original index-20 bytes.
+// Sound suffixes must stay unchanged when encoding opcode 13, matching the
+// SeqType.decode loop i=0..count and SoundPlayer.playSeqSound(frameIndex).
+pub(crate) fn bork_sequence(id: u16) -> SeqDef {
+    let (frames, lengths, priority, sounds): (Vec<u32>, Vec<u32>, _, Vec<_>) = match id {
+        8754 => (
+            vec![
+                120, 144, 133, 104, 156, 179, 231, 81, 55, 13, 165, 264, 255, 193, 4, 299, 233, 120,
+            ],
+            vec![3; 18],
+            7,
+            vec![(8, 4527, 10), (10, 4528, 10)],
+        ),
+        8756 => (
+            vec![
+                281, 25, 84, 102, 69, 172, 12, 2, 148, 239, 277, 293, 235, 219, 41, 271, 294, 116,
+                279, 92, 256, 121, 192, 71, 189, 189, 229, 131, 297, 197, 115, 152, 94, 66, 16,
+                127, 48, 224, 246, 181, 149,
+            ],
+            [vec![3; 24], vec![25], vec![2; 15], vec![50]].concat(),
+            10,
+            vec![(9, 4520, 15), (16, 4515, 15)],
+        ),
+        _ => panic!("unknown Bork sequence"),
+    };
+    SeqDef {
+        frame_ids: frames
+            .into_iter()
+            .map(|frame| (2160 << 16) | (frame - 1))
+            .collect(),
+        frame_lengths: lengths,
+        priority,
+        sounds: sounds
+            .into_iter()
+            .map(|(frame, id, radius)| FrameSound {
+                frame,
+                effects: vec![id],
+                loops: 1,
+                radius,
+            })
+            .collect(),
+        ..Default::default()
+    }
+}
+
+pub(crate) fn npc_view() -> rs2009_protocol::packets::NpcView {
+    rs2009_protocol::packets::NpcView {
+        index: 7,
+        npc_id: 7133,
+        x: 100,
+        y: 100,
+        plane: 0,
+        hp_pct: 100,
+        talkable: 0,
+    }
+}
+pub(crate) fn npc_action(id: u16, death: bool) -> rs2009_protocol::packets::NpcSequence {
+    let npc = npc_view();
+    rs2009_protocol::packets::NpcSequence {
+        index: npc.index,
+        npc_id: npc.npc_id,
+        generation: 4,
+        sequence: id,
+        delay: 0,
+        x: npc.x,
+        y: npc.y,
+        plane: npc.plane,
+        death,
+    }
+}
+fn npc_command(runtime: &mut Runtime, cache: Option<&DiskCache>, command: Command) {
+    runtime.command(command, cache, &mut 0);
+}
+fn npc_pull(runtime: &mut Runtime, count: usize) -> Vec<f32> {
+    let mut pcm = vec![0.; count];
+    runtime.mix(&mut pcm, 1.);
+    pcm
+}
+
+#[test]
+fn npc_bork_original_metadata_uses_zero_based_frames_and_retains_death_tail() {
+    let attack = bork_sequence(8754);
+    let death = bork_sequence(8756);
+    assert_eq!(
+        attack.sounds.iter().map(|s| s.frame).collect::<Vec<_>>(),
+        [8, 10]
+    );
+    assert_eq!(
+        death.sounds.iter().map(|s| s.frame).collect::<Vec<_>>(),
+        [9, 16]
+    );
+    assert_eq!(attack.frame_ids[8], (2160 << 16) | 54); // dump frame9, sound8
+    assert_eq!(death.frame_ids[9], (2160 << 16) | 238); // dump frame10, sound9
+    let fixture = NpcCache::new(&[(8754, attack.clone()), (8756, death.clone())]);
+    for (id, seq, is_death, radius, first_tick) in
+        [(8754, attack, false, 10., 25), (8756, death, true, 15., 28)]
+    {
+        let mut runtime = Runtime::default();
+        npc_command(
+            &mut runtime,
+            Some(&fixture.cache),
+            Command::Listener(Position::new(102, 103, 0)),
+        );
+        npc_command(
+            &mut runtime,
+            Some(&fixture.cache),
+            Command::NpcList(vec![npc_view()]),
+        );
+        let mut action = npc_action(id, is_death);
+        action.delay = 7;
+        npc_command(
+            &mut runtime,
+            Some(&fixture.cache),
+            Command::NpcAction(action),
+        );
+        if is_death {
+            npc_command(&mut runtime, Some(&fixture.cache), Command::NpcRemove(7));
+        }
+        let expected = timeline_delayed(&seq, 0, 7, |_, loops| {
+            synth::decode(&synthetic_effect(), loops)
+        });
+        assert!(expected[..(first_tick + 7) * HZ / 50]
+            .iter()
+            .all(|sample| *sample == 0.));
+        let actual = npc_pull(&mut runtime, expected.len());
+        let gain = (radius - 4.) / radius;
+        let expected: Vec<_> = expected
+            .into_iter()
+            .map(|sample| sample * gain * 0.45)
+            .collect();
+        assert_eq!(actual, expected, "sequence {id}");
+        assert!(actual.iter().any(|sample| sample.abs() > 0.01));
+    }
+}
+
+#[test]
+fn npc_snapshots_are_silent_and_direct_effects_coexist_with_frame_effects() {
+    let seq = bork_sequence(8754);
+    let fixture = NpcCache::new(&[(8754, seq.clone())]);
+    let mut runtime = Runtime::default();
+    npc_command(
+        &mut runtime,
+        Some(&fixture.cache),
+        Command::Listener(Position::new(100, 100, 0)),
+    );
+    let mut view = npc_view();
+    npc_command(
+        &mut runtime,
+        Some(&fixture.cache),
+        Command::NpcList(vec![view]),
+    );
+    for hp in [99, 50, 0, 100] {
+        view.hp_pct = hp;
+        npc_command(&mut runtime, Some(&fixture.cache), Command::NpcUpdate(view));
+        assert!(!runtime.has_work());
+    }
+    let game = GameState::new(None, String::new(), String::new());
+    assert_eq!(cue(&game, &SessionEvent::NpcUpdate(view), false), None);
+    assert!(event_cues(&game, &SessionEvent::NpcUpdate(view), false).is_empty());
+    assert!(event_commands(
+        &game,
+        &SessionEvent::NpcSequence(npc_action(8754, false)),
+        false
+    )
+    .contains(&Command::NpcAction(npc_action(8754, false))));
+    npc_command(
+        &mut runtime,
+        Some(&fixture.cache),
+        Command::NpcAction(npc_action(8754, false)),
+    );
+    let effect = rs2009_protocol::packets::PositionalEffect {
+        sound: 71,
+        x: 100,
+        y: 100,
+        plane: 0,
+        radius: 8,
+        repeats: 1,
+        delay: 25,
+    };
+    npc_command(
+        &mut runtime,
+        Some(&fixture.cache),
+        Command::Positional(effect),
+    );
+    let mut expected = timeline(&seq, 0, |_, loops| {
+        synth::decode(&synthetic_effect(), loops)
+    });
+    let direct = synth::decode(&synthetic_effect(), 1).unwrap();
+    for (sample, add) in expected[25 * HZ / 50..].iter_mut().zip(direct) {
+        *sample += add;
+    }
+    let actual = npc_pull(&mut runtime, expected.len());
+    // Per-voice scaling occurs before addition in the mixer.
+    assert!(actual
+        .iter()
+        .zip(expected)
+        .all(|(actual, expected)| (*actual - expected * 0.45).abs() < 1e-6));
+}
+
+#[test]
+fn npc_missing_cache_metadata_effects_and_radius_zero_remain_silent() {
+    let mut seq = bork_sequence(8754);
+    for sound in &mut seq.sounds {
+        sound.radius = 0;
+    }
+    let fixture = NpcCache::new(&[(8754, seq), (8755, bork_sequence(8754))]);
+    for (cache, id) in [
+        (None, 422),
+        (Some(&fixture.cache), 9999),
+        (Some(&fixture.cache), 8754),
+    ] {
+        let mut runtime = Runtime::default();
+        npc_command(&mut runtime, cache, Command::NpcList(vec![npc_view()]));
+        npc_command(
+            &mut runtime,
+            cache,
+            Command::NpcAction(npc_action(id, false)),
+        );
+        assert!(npc_pull(&mut runtime, HZ * 2)
+            .iter()
+            .all(|sample| *sample == 0.));
+    }
+    // Preserve the sequence metadata but remove the index-4 definitions.
+    std::fs::remove_file(fixture.dir.join("main_file_cache.idx4")).unwrap();
+    let mut runtime = Runtime::default();
+    npc_command(
+        &mut runtime,
+        Some(&fixture.cache),
+        Command::NpcList(vec![npc_view()]),
+    );
+    npc_command(
+        &mut runtime,
+        Some(&fixture.cache),
+        Command::NpcAction(npc_action(8755, false)),
+    );
+    assert!(npc_pull(&mut runtime, HZ * 2)
+        .iter()
+        .all(|sample| *sample == 0.));
+}
+
+#[test]
+#[ignore = "requires the locally authorized original textual dump in RS2009_NPC_SEQ_DUMP"]
+fn npc_bork_fixture_matches_original_text_dump_and_frame_conversion() {
+    let path = std::env::var_os("RS2009_NPC_SEQ_DUMP").expect("set RS2009_NPC_SEQ_DUMP");
+    let dump = std::fs::read_to_string(path).unwrap();
+    assert!(dump.contains("\nsound0="));
+    assert!(!dump.contains("\nframe0="));
+    for id in [8754, 8756] {
+        let marker = format!("[seq_{id}]\n");
+        let stanza = dump
+            .split_once(&marker)
+            .unwrap()
+            .1
+            .split("\n[")
+            .next()
+            .unwrap();
+        let expected = bork_sequence(id);
+        for line in stanza.lines() {
+            let Some((key, value)) = line.split_once('=') else {
+                continue;
+            };
+            if let Some(index) = key.strip_prefix("frame") {
+                let index = index.parse::<usize>().unwrap() - 1;
+                let (group, frame) = value
+                    .strip_prefix("anim_")
+                    .unwrap()
+                    .split_once("_f")
+                    .unwrap();
+                assert_eq!(
+                    expected.frame_ids[index],
+                    (group.parse::<u32>().unwrap() << 16) | (frame.parse::<u32>().unwrap() - 1)
+                );
+            } else if let Some(index) = key.strip_prefix("delay") {
+                assert_eq!(
+                    expected.frame_lengths[index.parse::<usize>().unwrap() - 1],
+                    value.parse::<u32>().unwrap()
+                );
+            } else if let Some(index) = key.strip_prefix("sound") {
+                let frame = index.parse::<u16>().unwrap(); // already zero-based
+                let values: Vec<_> = value
+                    .strip_prefix("synth_")
+                    .unwrap()
+                    .split(',')
+                    .map(|n| n.parse::<u16>().unwrap())
+                    .collect();
+                let sound = expected
+                    .sounds
+                    .iter()
+                    .find(|sound| sound.frame == frame)
+                    .unwrap();
+                assert_eq!(sound.effects, [values[0]]);
+                assert_eq!(
+                    (sound.loops, sound.radius),
+                    ((values[1] - 1) as u8, values[2] as u8)
+                );
+            } else if key == "priority" {
+                assert_eq!(expected.priority, value.parse::<u8>().unwrap());
+            }
+        }
+        assert_eq!(
+            rs2009_protocol::model::decode_seq_def(&encode_test_sequence(&expected)).unwrap(),
+            expected
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires authorized original index-20 sequences and index-4 effects in RS2009_CACHE"]
+fn npc_bork_original_cache_matches_fixture_and_replays_real_frame_sounds() {
+    let path = std::env::var_os("RS2009_CACHE").expect("set RS2009_CACHE");
+    let cache = DiskCache::open(path).unwrap();
+    for (id, death) in [(8754, false), (8756, true)] {
+        let seq = cache.seq_def(id).unwrap().expect("original Bork sequence");
+        let fixture = bork_sequence(id);
+        assert_eq!(seq.frame_ids, fixture.frame_ids, "sequence {id} frame IDs");
+        assert_eq!(
+            seq.frame_lengths, fixture.frame_lengths,
+            "sequence {id} frame lengths"
+        );
+        assert_eq!(
+            seq.sounds, fixture.sounds,
+            "sequence {id} zero-based frame sounds"
+        );
+        assert_eq!(seq.priority, fixture.priority);
+        let mut runtime = Runtime::default();
+        npc_command(
+            &mut runtime,
+            Some(&cache),
+            Command::Listener(Position::new(100, 100, 0)),
+        );
+        npc_command(
+            &mut runtime,
+            Some(&cache),
+            Command::NpcList(vec![npc_view()]),
+        );
+        let mut action = npc_action(id, death);
+        action.delay = 3;
+        npc_command(&mut runtime, Some(&cache), Command::NpcAction(action));
+        if death {
+            npc_command(&mut runtime, Some(&cache), Command::NpcRemove(7));
+        }
+        let expected = timeline_delayed(&seq, 0, 3, |sound, loops| {
+            let data = cache
+                .read_data(4, sound)
+                .expect("original non-musical frame effect");
+            synth::decode(&data, loops)
+        });
+        assert!(expected.iter().any(|sample| sample.abs() > 0.01));
+        let actual = npc_pull(&mut runtime, expected.len());
+        let expected: Vec<_> = expected.into_iter().map(|sample| sample * 0.45).collect();
+        assert!(
+            actual
+                .iter()
+                .zip(&expected)
+                .all(|(a, b)| (a - b).abs() < 1e-6),
+            "sequence {id} PCM"
+        );
+    }
+}

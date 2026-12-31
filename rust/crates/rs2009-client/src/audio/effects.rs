@@ -4,7 +4,7 @@
 mod runtime;
 mod synth;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod weapons;
 use super::{output_stream, PcmQueue, Shared};
 use crate::game::{is_door, GameState, SessionEvent};
@@ -133,6 +133,10 @@ fn event_commands(game: &GameState, event: &SessionEvent, level_up: bool) -> Vec
             commands.push(action(Actor::Local, *id, delay, cue(game, event, level_up)));
         }
         SessionEvent::PositionalEffect(effect) => commands.push(Command::Positional(*effect)),
+        SessionEvent::NpcSequence(packet) => commands.push(Command::NpcAction(*packet)),
+        SessionEvent::NpcList(views) => commands.push(Command::NpcList(views.clone())),
+        SessionEvent::NpcUpdate(view) => commands.push(Command::NpcUpdate(*view)),
+        SessionEvent::NpcRemove(index) => commands.push(Command::NpcRemove(*index)),
         SessionEvent::SpellAnimation(sequence) => {
             commands.push(action(Actor::Local, *sequence, 0, None));
         }

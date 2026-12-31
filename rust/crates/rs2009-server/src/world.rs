@@ -38,6 +38,7 @@ pub(crate) mod farming;
 pub(crate) mod hunter;
 mod jukebox;
 mod magic;
+mod npc_audio;
 mod region;
 mod resources;
 pub(crate) mod skilling_games;
@@ -539,6 +540,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::heroes::sites(false))
         .chain(adventures::lost_city::sites(false))
         .chain(adventures::gertrude::sites(false))
+        .chain(adventures::priest_in_peril::sites(false))
         .collect();
     // curated actors (quest/shop/farm) are authoritative: drop every
     // upstream spawn that shares one of their ids, so tests and players
@@ -2243,6 +2245,9 @@ impl WorldState {
             }
         }
         if let Some((obj_id, _)) = obj_here {
+            if self.priest_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if self.recruitment_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -2832,6 +2837,7 @@ impl WorldState {
         let mut removals: Vec<u16> = Vec::new();
         self.hexes.retain(|_, hex| hex.active(tick));
         let mut poison_deaths = Vec::new();
+        let mut npc_events = Vec::new();
         for npc in self.npcs.iter_mut() {
             if let Some(at) = npc.respawn_at {
                 if tick >= at {
@@ -2869,6 +2875,11 @@ impl WorldState {
                         npc.poison_ticks = crate::conditions::POISON_INTERVAL;
                     }
                     if npc.hp <= 0 {
+                        npc_audio::death(
+                            &mut npc_events,
+                            npc,
+                            self.npc_generations.get(&npc.index).copied().unwrap_or(0),
+                        );
                         npc.hp = 0;
                         npc.respawn_at = Some(tick + 16);
                         *self.npc_generations.entry(npc.index).or_default() += 1;
@@ -2921,6 +2932,7 @@ impl WorldState {
                 updates.push((npc.view(),));
             }
         }
+        self.emit_npc_events(&mut npc_events);
         for (npc_id, pos, owner) in poison_deaths {
             if let Some(name) = owner.and_then(|id| {
                 self.players
@@ -2963,6 +2975,7 @@ impl WorldState {
 
         self.tick_spell_audio();
         let mut spell_audio = Vec::new();
+        let mut npc_events = Vec::new();
 
         // Due projectiles retain the original target even after movement or
         // a change to the caster's current combat selection.
@@ -3013,7 +3026,7 @@ impl WorldState {
                 }
                 continue;
             };
-            if !npc.alive() {
+            if !npc.alive() || npc.hp <= 0 {
                 if player.combat_target == Some(target_idx) {
                     player.combat_target = None;
                 }
@@ -3021,6 +3034,12 @@ impl WorldState {
             }
             let npc_pos = npc.position;
             let npc_id = npc.npc_id;
+            if npc_id == 7711
+                && !adventures::priest_in_peril::guardian_attack_allowed(player, npc_pos)
+            {
+                player.combat_target = None;
+                continue;
+            }
             let (style, skill, cast, dmg, weapon_poison) = if let Some(hit) = pending_hit {
                 (
                     CombatStyle::Magic(0),
@@ -3279,20 +3298,38 @@ impl WorldState {
                 (style, skill, cast, dmg, weapon_poison)
             };
             let def = npc_def(npc_id);
-            // land the hit on the NPC
+            // Land an explicit impact; snapshots never synthesize combat events.
+            let generation = self.npc_generations.get(&target_idx).copied().unwrap_or(0);
             let (npc_died, hp_after) = {
                 let mut npc = self
                     .npcs
                     .iter_mut()
                     .find(|n| n.index == target_idx)
                     .expect("npc exists");
+                npc_audio::impact(
+                    &mut npc_events,
+                    npc,
+                    generation,
+                    npc_audio::outcome(dmg, cast),
+                    cast.is_none(),
+                );
                 npc.hp -= dmg as i16;
                 if npc_id == 2285 && player.appearance.gender == 0 && npc.hp <= 0 {
                     npc.hp = 21;
                 }
                 if player.follower.is_some() {
-                    if let Some(line) = summoning::assist(player, npc, tick, rand::random()) {
-                        chat.push((name.clone(), line));
+                    if let Some(hit) = summoning::assist(player, npc, tick, rand::random()) {
+                        npc_audio::sound(&mut npc_events, hit.npc_id, hit.position, 0);
+                        npc_audio::impact(
+                            &mut npc_events,
+                            npc,
+                            generation,
+                            npc_audio::ImpactOutcome::Damage(hit.damage),
+                            true,
+                        );
+                        if let Some(line) = hit.message {
+                            chat.push((name.clone(), line));
+                        }
                     }
                 }
                 if def.retaliates {
@@ -3388,11 +3425,13 @@ impl WorldState {
                     .iter_mut()
                     .find(|n| n.index == target_idx)
                     .expect("npc exists");
+                npc_audio::death(&mut npc_events, npc, generation);
                 npc.hp = 0;
                 npc.respawn_at = Some(tick + 16);
                 *self.npc_generations.entry(target_idx).or_default() += 1;
                 npc.target = None;
                 removals.push(target_idx);
+                self.emit_npc_events(&mut npc_events);
                 self.slayer_kill(&name, npc_id);
                 self.adventure_event(&name, Kind::Defeat, npc_id, npc_pos, target_idx);
                 // loot: bones (+ sometimes coins) land on the corpse tile
@@ -3454,6 +3493,7 @@ impl WorldState {
             }
         }
 
+        self.emit_npc_events(&mut npc_events);
         for name in spent_items {
             self.send_item_panels(&name);
         }
@@ -3466,7 +3506,7 @@ impl WorldState {
             let Some(target) = npc.target.clone() else {
                 continue;
             };
-            if !npc.alive() {
+            if !npc.alive() || npc.hp <= 0 {
                 continue;
             }
             let Some(player) = self.players.get_mut(&target) else {
@@ -3493,6 +3533,11 @@ impl WorldState {
             if def.max_hit == 0 {
                 continue;
             }
+            npc_audio::attack(
+                &mut npc_events,
+                npc,
+                self.npc_generations.get(&npc.index).copied().unwrap_or(0),
+            );
             let mut rng = rand::thread_rng();
             let dmg = match self.hexes.get(&npc.index) {
                 Some(h) if rng.gen_ratio(u32::from(h.attack), 100) => 0,
@@ -3528,6 +3573,7 @@ impl WorldState {
             }
         }
 
+        self.emit_npc_events(&mut npc_events);
         for (name, pos) in player_moves {
             if let Some(player) = self.players.get_mut(&name) {
                 player.position = pos;
@@ -3546,7 +3592,7 @@ impl WorldState {
             }
         }
         for effect in spell_audio {
-            self.broadcast_spell_audio(effect);
+            self.broadcast_positional_effect(effect);
         }
         for (name, id, style) in tutorial_kills {
             self.tutorial_event(&name, tutorial::Action::Kill(id, style));
@@ -3674,6 +3720,9 @@ impl WorldState {
 
     /// Starts a melee fight with an NPC (click-attack).
     pub fn attack_npc(&mut self, username: &str, index: u16) -> bool {
+        if !self.priest_can_attack(username, index) {
+            return false;
+        }
         if !self.recruitment_can_attack(username, index) {
             return false;
         }
@@ -6078,6 +6127,10 @@ impl WorldState {
         let Some((index, quest, node_id)) = state else {
             return;
         };
+        if quest == 204 {
+            self.priest_reply(username, index, node_id, option);
+            return;
+        }
         if quest == 22 {
             self.recruitment_reply(username, index, node_id, option);
             return;
@@ -10355,7 +10408,7 @@ mod tests {
             spawn: pos,
             position: pos,
             wander_radius: 0,
-            hp: 0, // the next landed swing is lethal
+            hp: 1, // a deterministic queued impact kills a living NPC
             respawn_at: None,
             wander_cooldown: 0,
             target: None,
@@ -10367,7 +10420,7 @@ mod tests {
             {
                 let npc = world.npcs.iter_mut().find(|n| n.index == 60_000).unwrap();
                 npc.respawn_at = None;
-                npc.hp = 0;
+                npc.hp = 1;
                 npc.target = None;
             }
             {
@@ -10377,7 +10430,26 @@ mod tests {
                 player.combat_cooldown = 0;
             }
             assert!(world.attack_npc("bosser", 60_000));
+            world.spell_hits.push(magic::PendingHit {
+                caster: "bosser".into(),
+                caster_uid: world.players["bosser"].uid,
+                target: 60_000,
+                generation: world.npc_generations.get(&60_000).copied().unwrap_or(0),
+                spell: rs2009_protocol::magic::SPELLS
+                    .iter()
+                    .copied()
+                    .find(|s| s.name == "Wind Strike")
+                    .unwrap(),
+                damage: 1,
+                at: world.tick_count + 1,
+            });
             world.step_tick();
+            assert!(!world
+                .npcs
+                .iter()
+                .find(|n| n.index == 60_000)
+                .unwrap()
+                .alive());
             assert_eq!(
                 world.players.get("bosser").unwrap().boss_kills[0],
                 expected,
@@ -10420,7 +10492,7 @@ mod tests {
             spawn: pos,
             position: pos,
             wander_radius: 0,
-            hp: 0,
+            hp: 1,
             respawn_at: None,
             wander_cooldown: 0,
             target: None,
@@ -10429,7 +10501,26 @@ mod tests {
             poison_owner: None,
         });
         assert!(world.attack_npc("mankiller", 60_001));
+        world.spell_hits.push(magic::PendingHit {
+            caster: "mankiller".into(),
+            caster_uid: world.players["mankiller"].uid,
+            target: 60_001,
+            generation: world.npc_generations.get(&60_001).copied().unwrap_or(0),
+            spell: rs2009_protocol::magic::SPELLS
+                .iter()
+                .copied()
+                .find(|s| s.name == "Wind Strike")
+                .unwrap(),
+            damage: 1,
+            at: world.tick_count + 1,
+        });
         world.step_tick();
+        assert!(!world
+            .npcs
+            .iter()
+            .find(|n| n.index == 60_001)
+            .unwrap()
+            .alive());
         let player = world.players.get("mankiller").unwrap();
         assert!(
             player.boss_kills.iter().all(|k| *k == 0),

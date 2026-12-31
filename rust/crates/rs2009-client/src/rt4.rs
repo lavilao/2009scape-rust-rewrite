@@ -343,7 +343,7 @@ pub(crate) async fn run(
                 }
             }
         };
-        if matches!(op, 112 | 26 | 230 | 179 | 195 | 33 | 135 | 14 | 240) {
+        if matches!(op, 112 | 26 | 230 | 179 | 195 | 33 | 135 | 14 | 240 | 97) {
             for event in state.zones.receive(state.scene, op, &data)? {
                 if events.send(event).is_err() {
                     return Ok(());

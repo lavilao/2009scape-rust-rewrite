@@ -40,6 +40,7 @@ pub mod magic;
 pub mod model;
 pub mod music;
 pub mod music_tracks;
+pub mod npc_combat;
 pub mod options;
 pub mod packets;
 pub mod rt4;

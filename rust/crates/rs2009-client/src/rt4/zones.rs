@@ -69,6 +69,7 @@ impl Zones {
         self.origin = origin;
         let mut objects = false;
         let mut ground = false;
+        let mut events = Vec::new();
         if origin.0 >= 104 || origin.1 >= 104 {
             return Ok(Vec::new());
         }
@@ -86,7 +87,8 @@ impl Zones {
         }
         for record in records {
             let pos = match record {
-                Change::SetLoc { pos, .. }
+                Change::Sound { pos, .. }
+                | Change::SetLoc { pos, .. }
                 | Change::DelLoc { pos, .. }
                 | Change::Add { pos, .. }
                 | Change::Count { pos, .. }
@@ -99,6 +101,25 @@ impl Zones {
             }
             let (x, y) = (x0 + u16::from(dx), y0 + u16::from(dy));
             match record {
+                Change::Sound {
+                    id,
+                    radius,
+                    repeats,
+                    delay,
+                    ..
+                } => {
+                    events.push(SessionEvent::PositionalEffect(
+                        rs2009_protocol::packets::PositionalEffect {
+                            sound: id,
+                            x,
+                            y,
+                            plane,
+                            radius,
+                            repeats,
+                            delay: u16::from(delay),
+                        },
+                    ));
+                }
                 Change::SetLoc { .. } | Change::DelLoc { .. } => {
                     self.objects.retain(|o| o.x != x || o.y != y);
                     if let Change::SetLoc { id, .. } = record {
@@ -142,7 +163,6 @@ impl Zones {
                 }
             }
         }
-        let mut events = Vec::new();
         if objects {
             events.push(SessionEvent::ObjectList(self.objects.clone()));
         }
@@ -156,6 +176,53 @@ impl Zones {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn area_sound_emits_once_without_entering_world_snapshots() {
+        let mut zones = Zones::default();
+        let scene = Scene {
+            origin: (3152, 3152),
+            tile: scene::Tile {
+                x: 3200,
+                y: 3200,
+                plane: 2,
+            },
+        };
+        assert!(zones.receive(scene, 26, &[208, 48]).unwrap().is_empty());
+        let events = zones
+            .receive(scene, 97, &[0x35, 0x12, 0x34, 0x81, 20])
+            .unwrap();
+        assert!(
+            matches!(events.as_slice(), [SessionEvent::PositionalEffect(effect)]
+            if *effect == rs2009_protocol::packets::PositionalEffect {
+                sound: 0x1234, x: 3203, y: 3205, plane: 2, radius: 8, repeats: 1, delay: 20
+            })
+        );
+        assert!(zones.objects.is_empty() && zones.ground.is_empty());
+        assert!(zones.receive(scene, 26, &[208, 48]).unwrap().is_empty());
+        assert!(zones
+            .receive(scene, 97, &[0, 0xff, 0xff, 0x81, 0])
+            .unwrap()
+            .is_empty());
+        assert!(zones
+            .receive(scene, 97, &[0, 0, 1, 0x80, 0])
+            .unwrap()
+            .is_empty());
+        let old_origin = zones.origin;
+        assert!(zones.receive(scene, 230, &[184, 72, 97, 0, 1]).is_err());
+        assert_eq!(zones.origin, old_origin);
+        let enclosed = zones
+            .receive(scene, 230, &[176, 80, 97, 0x35, 0x12, 0x34, 0x81, 0])
+            .unwrap();
+        assert!(
+            matches!(enclosed.as_slice(), [SessionEvent::PositionalEffect(effect)] if effect.delay == 0)
+        );
+        assert!(zones.receive(scene, 26, &[153, 103]).unwrap().is_empty());
+        assert!(zones
+            .receive(scene, 97, &[0x11, 0, 1, 0x81, 0])
+            .unwrap()
+            .is_empty());
+    }
     #[test]
     fn enclosed_zone_supports_clicks_counts_and_removals() {
         let mut state = State::default();

@@ -12,18 +12,7 @@ pub(super) const QUESTS: &[Adventure] = &[
 
     super::lost_city::QUEST,
 
-    quest(204, "Priest in Peril", 1, &[(PRAYER, 1406)], &[(2952, 1)], &[
-        talk(648, "King Roald", 3222, 3473, "Ask King Roald why the temple bells have fallen silent."),
-        inspect(61605, "Temple door", 3406, 3488, "Listen at the door. A voice asks me to kill the dog."),
-        defeat(7711, "Temple guardian", 3405, 3484, "Kill the guardian by the temple well."),
-        talk(648, "King Roald", 3222, 3473, "Report the guardian's death. Whose side was it on?")
-            .puzzle(&["It protected the temple", "It served the invaders"], 0),
-        defeat(1045, "Monk of Zamorak", 3413, 3489, "Recover the prison key from a monk inside the temple."),
-        talk(7690, "Drezel", 3415, 3489, "Free Drezel and ask him to bless the well water."),
-        inspect(61606, "Sealed coffin", 3412, 3486, "Douse the coffin with holy water to silence the vampire."),
-        talk(7690, "Drezel", 3415, 3489, "Deliver 25 rune essence for the first half of the ward.").trade(&[(1436, 25)], &[]),
-        talk(7690, "Drezel", 3415, 3489, "Deliver 25 more rune essence to seal the river ward.").trade(&[(1436, 25)], &[]),
-    ]),
+    super::priest_in_peril::QUEST,
 
     quest(29, "The Digsite", 2, &[(MINING, 15300), (HERBLORE, 2000)], &[(2357, 2)], &[
         talk(618, "Examiner", 3362, 3344, "Ask the examiner how to qualify for a dig permit."),
@@ -173,23 +162,11 @@ mod tests {
                     assert!((2..=4).contains(&s.answers.len()));
                     assert!(s.correct < s.answers.len());
                 }
-                if s.kind == Kind::Inspect && !matches!(q.id, 27 | 28) {
+                if s.kind == Kind::Inspect && !matches!(q.id, 27 | 28 | 204) {
                     assert!((61600..61660).contains(&s.id));
                 }
             }
         }
-    }
-
-    #[test]
-    fn priest_in_peril_accepts_two_backpacks_of_essence() {
-        let q = get(204);
-        let batches: Vec<_> = q.steps.iter().filter(|s| !s.take.is_empty()).collect();
-        assert_eq!(batches.len(), 2);
-        for step in batches {
-            assert_eq!(step.id, 7690);
-            assert_eq!(step.take, [(1436, 25)]);
-        }
-        assert_eq!(q.items, [(2952, 1)]);
     }
 
     #[test]

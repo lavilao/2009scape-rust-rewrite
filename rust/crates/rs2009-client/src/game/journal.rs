@@ -149,6 +149,26 @@ impl GameState {
             ));
             return notes;
         }
+        if view.quest == adventures::priest_in_peril::ID {
+            let mut notes = if view.stage == 100 {
+                vec![(GREEN, "Quest complete. The Salve is protected; the holy barrier and route to Canifis are open.".into())]
+            } else {
+                let step = &q.steps[usize::from(view.stage).min(18)];
+                vec![
+                    (CYAN, format!("{} ({}, {})", step.label, step.x, step.y)),
+                    (WHITE, step.text.into()),
+                ]
+            };
+            notes.push((WHITE, "Mausoleum entrance: 3405,3506. Temple stairs: 3412,3489; Drezel's prison is on plane 2. Click the monument, well, cell door or coffin with the required item in your pack to offer it.".into()));
+            if view.stage == 18 {
+                notes.push((CYAN, "After Rune Mysteries, bring a pickaxe to Sedridor at 3209,3162 to reach the rune essence mine. Deliver 50 unnoted rune or pure essence in any batches; Drezel tells you the remaining amount.".into()));
+            }
+            notes.push((
+                GOLD,
+                "Reward: 1 QP, 1,406 Prayer XP, Wolfbane and passage to Canifis.".into(),
+            ));
+            return notes;
+        }
         if view.quest == adventures::lost_city::ID {
             let mut notes = if view.stage == 100 {
                 vec![(GREEN, "Quest complete. Zanaris is accessible through the swamp shed with a dramen staff equipped.".into())]
@@ -289,12 +309,6 @@ impl GameState {
             }
             if q.id == 31 && i == 0 {
                 notes.push((CYAN, "Enter the swamp cave at 3169, 3172.".into()));
-            }
-            if q.id == 204 && matches!(i, 7 | 8) {
-                notes.push((
-                    CYAN,
-                    "After Rune Mysteries, bring a pickaxe to Sedridor at 3209, 3162. Ask him to send you to the rune essence mine.".into(),
-                ));
             }
             if q.id == 48 && matches!(i, 7 | 8 | 22 | 25 | 30) {
                 notes.push((
@@ -671,19 +685,29 @@ mod tests {
     }
 
     #[test]
-    fn priest_in_peril_explains_both_essence_deliveries() {
+    fn priest_in_peril_explains_original_steps_and_partial_essence_batches() {
         let game = GameState::new(None, "World".into(), "player".into());
-        let quest = adventures::find(204).unwrap();
-        for (i, step) in quest.steps.iter().enumerate() {
+        for stage in [0, 10, 11, 12, 13, 14, 15, 16, 17, 18, 100] {
             let notes = game.notes(&QuestView {
-                quest: quest.id,
-                stage: i as u8,
-                name: quest.name.into(),
+                quest: 204,
+                stage,
+                name: "Priest in Peril".into(),
             });
-            let hint = notes.iter().any(|(_, s)| {
-                s.contains("Rune Mysteries") && s.contains("pickaxe") && s.contains("Sedridor")
-            });
-            assert_eq!(hint, step.take.contains(&(1436, 25)), "stage {i}");
+            assert!(notes.iter().any(|(_, s)| s.contains("1,406 Prayer XP")));
+            assert_eq!(
+                notes.iter().any(|(_, s)| s.contains("Sedridor")),
+                stage == 18
+            );
+            if stage == 14 {
+                assert!(notes
+                    .iter()
+                    .any(|(_, s)| s.contains("golden key") && s.contains("iron key")));
+            }
+            if stage == 15 {
+                assert!(notes
+                    .iter()
+                    .any(|(_, s)| s.contains("bless") && s.contains("coffin")));
+            }
         }
     }
 

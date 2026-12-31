@@ -201,6 +201,10 @@ pub async fn serve(
                             if let Ok(text) = packets::decode_chat(&frame[1..]) {
                                 chat(&mut out, &text)?;
                             }
+                        } else if frame.first() == Some(&packets::OPCODE_POSITIONAL_EFFECT) {
+                            if let Some(effect) = packets::PositionalEffect::decode(&frame[1..]) {
+                                zones::sound(state.scene, effect, &mut out)?;
+                            }
                         } else if frame.first() == Some(&packets::OPCODE_SPELL_SEQUENCE) {
                             if let Some(action) = packets::SpellSequence::decode(&frame[1..]) {
                                 send(&mut out,225,&state.players.local_sequence(action.sequence,0))?;

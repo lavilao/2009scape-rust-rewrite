@@ -1,7 +1,94 @@
 //! Action selection and client-cycle playback from RT4 Player.animate and
 //! NpcList.method879. Movement supplies the pose while an action is delayed.
 use rs2009_protocol::model::SeqDef;
+use rs2009_protocol::packets::{NpcSequence, NpcView};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
+
+/// A native NPC index can be reused, and morphs must not inherit old actions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct NpcLife {
+    pub index: u16,
+    pub npc_id: u16,
+    pub generation: u64,
+}
+impl From<NpcSequence> for NpcLife {
+    fn from(action: NpcSequence) -> Self {
+        Self {
+            index: action.index,
+            npc_id: action.npc_id,
+            generation: action.generation,
+        }
+    }
+}
+
+/// Shared identity checks for visual and audio consumers. HP never selects an
+/// action. A removed death life stays retired until the session resets.
+/// Visibility departures may re-enter with the same generation and fresh actions.
+#[derive(Debug, Default)]
+pub(crate) struct NpcActors {
+    pub views: BTreeMap<u16, NpcView>,
+    lives: BTreeMap<u16, NpcLife>,
+    retired: BTreeSet<NpcLife>,
+    deaths: BTreeSet<NpcLife>,
+    generations: BTreeMap<u16, u64>,
+}
+impl NpcActors {
+    pub fn observe(&mut self, view: NpcView) {
+        if self
+            .views
+            .get(&view.index)
+            .is_some_and(|old| old.npc_id != view.npc_id)
+        {
+            self.remove(view.index);
+        }
+        self.views.insert(view.index, view);
+    }
+
+    pub fn remove(&mut self, index: u16) {
+        self.views.remove(&index);
+        if let Some(life) = self.lives.remove(&index) {
+            if self.deaths.remove(&life) {
+                self.retired.insert(life);
+            }
+        }
+    }
+
+    pub fn death(&mut self, life: NpcLife, active: bool) {
+        if active {
+            self.deaths.insert(life);
+        } else {
+            self.deaths.remove(&life);
+        }
+    }
+
+    pub fn life(&self, index: u16) -> Option<NpcLife> {
+        self.lives.get(&index).copied()
+    }
+
+    pub fn request(&mut self, packet: NpcSequence) -> Option<NpcLife> {
+        let life = NpcLife::from(packet);
+        if self.views.get(&packet.index)?.npc_id != packet.npc_id
+            || self.retired.contains(&life)
+            || self
+                .generations
+                .get(&packet.index)
+                .is_some_and(|generation| packet.generation < *generation)
+        {
+            return None;
+        }
+        if let Some(old) = self.lives.insert(packet.index, life) {
+            if old != life {
+                self.deaths.remove(&old);
+            }
+        }
+        self.generations.insert(packet.index, packet.generation);
+        Some(life)
+    }
+}
+
+/// The reference server bounds a death animation to at most thirty 600 ms ticks.
+pub(crate) const NPC_DEATH_MAX_MS: f32 = 30. * 600.;
 
 #[derive(Debug)]
 struct Playing {
@@ -260,5 +347,49 @@ mod tests {
         assert!(action.request(11, 2, definition));
         assert_eq!(action.id(), Some(11));
         assert_eq!(action.visible_frame(), None);
+    }
+    #[test]
+    fn npc_visibility_reentry_accepts_fresh_actions_and_new_lives_reject_old_generations() {
+        let view = NpcView {
+            index: 7,
+            npc_id: 7133,
+            x: 100,
+            y: 100,
+            plane: 0,
+            hp_pct: 100,
+            talkable: 0,
+        };
+        let packet = NpcSequence {
+            index: 7,
+            npc_id: 7133,
+            generation: 4,
+            sequence: 8754,
+            delay: 0,
+            x: 100,
+            y: 100,
+            plane: 0,
+            death: false,
+        };
+        let mut actors = NpcActors::default();
+        assert_eq!(actors.request(packet), None);
+        actors.observe(view);
+        let life = actors.request(packet).unwrap();
+        actors.remove(7);
+        assert_eq!(actors.request(packet), None);
+        actors.observe(view);
+        assert_eq!(actors.request(packet), Some(life)); // alive visibility reentry
+        actors.death(life, true);
+        actors.remove(7);
+        actors.observe(view);
+        assert_eq!(actors.request(packet), None); // removed death cannot restart
+        let mut next = packet;
+        next.generation += 1;
+        assert!(actors.request(next).is_some());
+        assert_eq!(actors.request(packet), None);
+        let mut morph = view;
+        morph.npc_id += 1;
+        actors.observe(morph);
+        assert_eq!(actors.life(7), None);
+        assert_eq!(actors.request(next), None);
     }
 }

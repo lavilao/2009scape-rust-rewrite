@@ -39,6 +39,22 @@ pub fn spawns() -> &'static [SpawnPoint] {
 
 /// Stats for one NPC id, when the upstream config has it.
 pub fn stats(npc_id: u16) -> Option<NpcStats> {
+    // Priest in Peril: pinned 88f3482 npc_configs.json. Retain the native
+    // Strength-to-max-hit conversion for these real combatants.
+    if matches!(npc_id, 7711 | 1046) {
+        let (name, hp, defence) = if npc_id == 7711 {
+            ("Temple guardian", 34, 24)
+        } else {
+            ("Monk of Zamorak", 25, 25)
+        };
+        return Some(NpcStats {
+            name,
+            max_hp: hp,
+            max_hit: 3,
+            defence,
+            xp: f64::from(hp) * 1.5,
+        });
+    }
     // Lost City guardian is spawned by its quest script and absent from the
     // spawn-based extract. Pinned 88f3482 npc_configs.json supplies 64 HP and
     // level 45 Strength/Defence. Keep the native max-hit and XP conversion.

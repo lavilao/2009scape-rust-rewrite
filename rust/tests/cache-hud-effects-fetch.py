@@ -2,7 +2,7 @@
 """Fetch selected original HUD sprites and action effects using HTTP Range.
 
 Requires a trusted local Git checkout of 2009Scape, including its LFS pointers.
-Only indexes 3, 4, 8, 13 and 255 and their selected sectors are requested. The sparse
+Only indexes 3, 4, 8, 13, 20 and 255 and their selected sectors are requested. The sparse
 dat2 output contains holes for all other sectors. No full dat2 is downloaded.
 """
 
@@ -72,7 +72,18 @@ def decompress(data):
     return result
 
 
-def selection(sprite_groups=None):
+def selection(sprite_groups=None, effect_groups=None, sequence_ids=None):
+    if sum(value is not None for value in (sprite_groups, effect_groups, sequence_ids)) > 1:
+        raise ValueError('Select sprites, non-musical effects or sequence metadata in one request')
+    if sequence_ids is not None:
+        if not sequence_ids or any(not 0 <= sequence <= 65535 for sequence in sequence_ids):
+            raise ValueError('Sequence ID must fit an unsigned short')
+        groups = dict.fromkeys(sequence >> 7 for sequence in sequence_ids)
+        return [20, 255], [(255, 20)] + [(20, group) for group in groups]
+    if effect_groups is not None:
+        if not effect_groups or any(not 0 <= group <= 65535 for group in effect_groups):
+            raise ValueError('Effect group must fit the cache sector header')
+        return [4, 255], [(255, 4)] + [(4, group) for group in dict.fromkeys(effect_groups)]
     if sprite_groups is not None:
         if not sprite_groups or any(not 0 <= group <= 65535 for group in sprite_groups):
             raise ValueError('Sprite group must fit the cache sector header')
@@ -87,10 +98,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('checkout', type=Path)
     parser.add_argument('output', type=Path)
-    parser.add_argument('--sprites', type=int, nargs='+',
+    specific = parser.add_mutually_exclusive_group()
+    specific.add_argument('--sprites', type=int, nargs='+',
                         help='fetch only these index-8 groups and their reference table')
+    specific.add_argument('--effects', type=int, nargs='+',
+                          help='fetch only these non-musical index-4 effects and their reference table')
+    specific.add_argument('--sequences', type=int, nargs='+',
+                          help='fetch index-20 metadata groups containing these animation IDs')
     args = parser.parse_args()
-    indexes, selected = selection(args.sprites)
+    indexes, selected = selection(args.sprites, args.effects, args.sequences)
     args.output.mkdir(parents=True, exist_ok=True)
     files = ['main_file_cache.dat2'] + [f'main_file_cache.idx{i}' for i in indexes]
     pointers = {name: pointer(args.checkout, name) for name in files}

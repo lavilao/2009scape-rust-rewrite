@@ -591,7 +591,10 @@ pub(super) fn positional_effect(
 }
 
 impl WorldState {
-    pub(super) fn broadcast_spell_audio(&self, effect: rs2009_protocol::packets::PositionalEffect) {
+    pub(super) fn broadcast_positional_effect(
+        &self,
+        effect: rs2009_protocol::packets::PositionalEffect,
+    ) {
         let source = Position {
             x: effect.x,
             y: effect.y,
@@ -599,11 +602,6 @@ impl WorldState {
         };
         let frame = effect.frame();
         for (name, tx) in &self.sessions {
-            if self.rt4_sessions.contains(name) {
-                // RT4 zone audio is not yet translated. Its cast animation is
-                // still forwarded by the existing sequence-mask path.
-                continue;
-            }
             if self.players.get(name).is_some_and(|p| {
                 p.position.plane == source.plane
                     && chebyshev(&p.position, &source) <= i32::from(effect.radius)
@@ -638,9 +636,20 @@ impl WorldState {
             if !self.troll_combat_allowed(&hit.caster, hit.target) {
                 continue;
             }
+            if target.npc_id == 7711
+                && !super::adventures::priest_in_peril::guardian_attack_allowed(
+                    caster,
+                    target.position,
+                )
+            {
+                continue;
+            }
             let landed = hit.damage > 0 || matches!(hit.spell.effect, Effect::Attack(0, _));
             if let Some(audio) = combat_audio(hit.spell, caster.position, target.position, landed) {
-                self.broadcast_spell_audio(positional_effect(audio.impact_sound, target.position));
+                self.broadcast_positional_effect(positional_effect(
+                    audio.impact_sound,
+                    target.position,
+                ));
             }
         }
     }

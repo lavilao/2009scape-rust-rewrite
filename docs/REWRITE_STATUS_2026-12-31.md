@@ -109,7 +109,53 @@ Los recursos de referencia permanecen fuera del repositorio.
   el guardián privado, la fabricación del bastón y el acceso a Zanaris.
   Conserva posiciones de acceso y transiciones nativas documentadas.
 
-## Verificación de esta integración
+## Lote de NPC, audio posicional y Priest in Peril
+
+- El catálogo conserva los 8.033 NPC originales y sus cinco campos de animación.
+  Las 1.536 ternas activas utilizan 322 efectos distintos. Los eventos de
+  ataque, defensa, herida y muerte llegan desde las acciones del servidor.
+  Los snapshots y los cambios de HP no generan sonidos inferidos.
+- Las secuencias nativas de NPC conservan su encarnación, prioridad y
+  cancelación. Una muerte conserva sus fotogramas pendientes durante un
+  intervalo finito después de retirar al NPC del mundo.
+- El adaptador RT4 traduce los efectos posicionales a los paquetes originales
+  26 y 97. El cliente Rust acepta efectos individuales y lotes de zona.
+  Las máscaras RT4 de animación de NPC siguen pendientes en #105.
+- Priest in Peril incorpora las etapas originales, las llaves, los monumentos,
+  el agua bendita, el ataúd y las entregas parciales de 50 esencias. El guardado
+  conserva el progreso y evita repetir la recompensa. Las escaleras y algunas
+  interacciones utilizan adaptaciones nativas documentadas.
+- La revisión independiente de este lote no encontró defectos bloqueantes.
+  El recorrido completo a pie con colisiones originales y la escucha mediante
+  un dispositivo de audio siguen sin verificarse.
+
+## Verificación del lote de NPC y Priest in Peril
+
+La ejecución del workspace aprobó 269 pruebas unitarias del cliente,
+26 pruebas TCP, 168 del protocolo, 31 de base de datos, 14 de configuración
+y 7 del launcher. Los objetivos de documentación pasaron. Las omisiones
+opcionales se cuentan por separado.
+
+En el servidor pasaron 455 pruebas y falló una prueba antigua de jefes que
+comenzaba con el NPC a cero HP. Se corrigieron esa prueba y la de NPC ordinario
+para causar una muerte con daño determinista sobre un NPC vivo. Las cuatro
+pruebas de contadores de jefes pasaron después del cambio. El primer registro
+conserva WORKSPACE_EXIT=101. La repetición completa del servidor se registra
+por separado en npc-priest-server-final.log.
+
+Pasaron las pruebas originales de las secuencias de Bork 8754 y 8756 y la
+reproducción de efectos de acciones. El comparador Java contrastó 326 efectos
+originales no musicales y 14 casos generados. Coincidieron exactamente las
+7.373.180 muestras PCM. Estas comprobaciones no utilizan un dispositivo de audio.
+La auditoría completa de NPC y sus tres regresiones, las seis regresiones de
+hechizos y las diez del descargador selectivo también pasaron.
+
+Los registros de este lote están bajo ~/.cache/rs2009-validation/,
+principalmente npc-priest-workspace.log, npc-boss-fixture-fix.log,
+npc-priest-server-final.log y npc-synth-java-parity.log. El registro de las
+secuencias originales está en /tmp/npc-original-tests.log.
+
+## Verificación anterior de Gertrude y Lost City
 
 La ejecución completa de este lote aprobó 256 pruebas unitarias del cliente,
 26 pruebas TCP, 439 del servidor, 30 de base de datos, 14 de configuración y

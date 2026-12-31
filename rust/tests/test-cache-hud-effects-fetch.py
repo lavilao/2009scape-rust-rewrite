@@ -14,6 +14,27 @@ SPEC.loader.exec_module(FETCH)
 
 
 class SelectionTests(unittest.TestCase):
+    def test_targeted_sequences_fetch_metadata_and_no_audio_indexes(self):
+        self.assertEqual(FETCH.selection(sequence_ids=[8754, 8756, 422]),
+                         ([20, 255], [(255, 20), (20, 68), (20, 3)]))
+        for ids in ([], [-1], [65536]):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                FETCH.selection(sequence_ids=ids)
+        with self.assertRaises(ValueError):
+            FETCH.selection(effect_groups=[511], sequence_ids=[8754])
+
+    def test_targeted_effects_exclude_sprites_fonts_and_music_indexes(self):
+        indexes, selected = FETCH.selection(effect_groups=[511, 513, 512, 4527, 511])
+        self.assertEqual(indexes, [4, 255])
+        self.assertEqual(selected, [(255, 4), (4, 511), (4, 513), (4, 512), (4, 4527)])
+
+    def test_invalid_or_mixed_effect_selection_is_rejected(self):
+        for groups in ([], [-1], [65536]):
+            with self.subTest(groups=groups), self.assertRaises(ValueError):
+                FETCH.selection(effect_groups=groups)
+        with self.assertRaises(ValueError):
+            FETCH.selection([494], [511])
+
     def test_targeted_sprites_exclude_effects_fonts_and_music_indexes(self):
         indexes, selected = FETCH.selection([1020, 1021, 1022, 1023, 1025, 1020])
         self.assertEqual(indexes, [8, 255])

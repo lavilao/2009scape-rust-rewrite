@@ -395,6 +395,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
         packets::OPCODE_NPC_REMOVE => packets::decode_npc_remove(payload)
             .ok()
             .map(SessionEvent::NpcRemove),
+        packets::OPCODE_NPC_SEQUENCE => {
+            packets::NpcSequence::decode(payload).map(SessionEvent::NpcSequence)
+        }
         packets::OPCODE_GROUND_ITEM_LIST => packets::decode_ground_item_list(payload)
             .ok()
             .map(SessionEvent::GroundItemList),
@@ -454,6 +457,30 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
 mod tests {
     use super::*;
     use rs2009_protocol::packets::NpcView;
+
+    #[test]
+    fn npc_sequence_event_requires_exact_valid_payload() {
+        let action = packets::NpcSequence {
+            index: 7,
+            npc_id: 7133,
+            generation: 123,
+            sequence: 8754,
+            delay: 2,
+            x: 3200,
+            y: 3201,
+            plane: 1,
+            death: false,
+        };
+        let frame = action.frame();
+        assert_eq!(
+            decode_event(frame[0], &frame[1..]),
+            Some(SessionEvent::NpcSequence(action))
+        );
+        assert_eq!(decode_event(frame[0], &frame[1..21]), None);
+        let mut invalid = frame[1..].to_vec();
+        invalid[20] = 2;
+        assert_eq!(decode_event(frame[0], &invalid), None);
+    }
 
     #[test]
     fn magic_book_event_requires_a_known_book() {

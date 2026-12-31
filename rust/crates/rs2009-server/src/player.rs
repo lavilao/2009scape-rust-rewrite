@@ -92,6 +92,8 @@ pub struct Player {
     pub(crate) witch_house: rs2009_db::saves::WitchHouse,
     pub(crate) gertrude: rs2009_db::saves::GertrudeCat,
     pub(crate) lost_city: rs2009_db::saves::LostCity,
+    pub(crate) priest_in_peril: rs2009_db::saves::PriestInPeril,
+    pub(crate) priest_dialogue_generation: u64,
     pub(crate) lost_spirit: Option<u16>,
     pub(crate) lost_shamus_until: u64,
     pub(crate) recruitment_drive: rs2009_db::saves::RecruitmentDrive,
@@ -189,6 +191,17 @@ impl Player {
         }
         save.quests
             .retain(|&(id, stage)| id != 28 || matches!(stage, 0 | 10 | 20 | 21 | 100));
+        if !save.priest_in_peril.source_stages {
+            save.quests.retain(|&(id, stage)| id != 204 || stage == 100);
+            save.priest_in_peril = rs2009_db::saves::PriestInPeril {
+                source_stages: true,
+                ..Default::default()
+            };
+        }
+        save.quests
+            .retain(|&(id, stage)| id != 204 || matches!(stage, 0 | 10..=18 | 100));
+        save.priest_in_peril.essence_remaining = save.priest_in_peril.essence_remaining.min(50);
+        save.priest_in_peril.monuments &= 0x3f;
         if !save.gertrude.source_stages {
             save.quests.retain(|&(id, stage)| id != 27 || stage == 100);
             save.gertrude.source_stages = true;
@@ -294,6 +307,8 @@ impl Player {
             witch_house: save.witch_house.clone(),
             gertrude: save.gertrude.clone(),
             lost_city: save.lost_city.clone(),
+            priest_in_peril: save.priest_in_peril.clone(),
+            priest_dialogue_generation: 0,
             lost_spirit: None,
             lost_shamus_until: 0,
             recruitment_drive: save.recruitment_drive.clone(),
@@ -396,6 +411,7 @@ impl Player {
             witch_house: self.witch_house.clone(),
             gertrude: self.gertrude.clone(),
             lost_city: self.lost_city.clone(),
+            priest_in_peril: self.priest_in_peril.clone(),
             recruitment_drive: self.recruitment_drive.clone(),
             troll_stronghold: self.troll_stronghold.clone(),
             heroes: self.heroes.clone(),

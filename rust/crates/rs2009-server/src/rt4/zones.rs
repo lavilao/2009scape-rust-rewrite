@@ -2,6 +2,47 @@ use super::*;
 use rs2009_protocol::rt4::actions::{self, Target};
 use std::collections::{BTreeMap, HashMap};
 
+/// AudioPacket.write and UpdateAreaPosition.getBuffer at 2009Scape 88f3482.
+/// Chunk-relative audio is transient and must never enter the scenery snapshot.
+pub(super) fn sound(
+    scene: Scene,
+    effect: packets::PositionalEffect,
+    out: &mut Vec<u8>,
+) -> io::Result<bool> {
+    if packets::PositionalEffect::decode(&effect.frame()[1..]).is_none()
+        || effect.delay > u16::from(u8::MAX)
+        || effect.plane != scene.tile.plane
+    {
+        return Ok(false);
+    }
+    let x = effect.x.wrapping_sub(scene.origin.0);
+    let y = effect.y.wrapping_sub(scene.origin.1);
+    if x >= 104 || y >= 104 {
+        return Ok(false);
+    }
+    let (x, y) = (x as u8, y as u8);
+    let [hi, lo] = effect.sound.to_be_bytes();
+    let mut encoded = Vec::new();
+    send(
+        &mut encoded,
+        actions::PARTIAL,
+        &[(x & !7).wrapping_neg(), y & !7],
+    )?;
+    send(
+        &mut encoded,
+        97,
+        &[
+            ((x & 7) << 4) | (y & 7),
+            hi,
+            lo,
+            (effect.radius << 4) | effect.repeats,
+            effect.delay as u8,
+        ],
+    )?;
+    out.extend(encoded);
+    Ok(true)
+}
+
 #[derive(Default)]
 pub(super) struct Zones {
     shapes: HashMap<(u16, u16, u16), u8>,
@@ -117,6 +158,111 @@ pub(super) fn interact(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn positional_sound_matches_original_chunk_and_sound_packets() {
+        let scene = Scene::new(Tile {
+            x: 3200,
+            y: 3200,
+            plane: 2,
+        });
+        let effect = packets::PositionalEffect {
+            sound: 0x1234,
+            x: 3203,
+            y: 3205,
+            plane: 2,
+            radius: 8,
+            repeats: 1,
+            delay: 20,
+        };
+        let mut out = vec![];
+        assert!(sound(scene, effect, &mut out).unwrap());
+        assert_eq!(out, [26, 208, 48, 97, 0x35, 0x12, 0x34, 0x81, 20]);
+        let (origin, changes) = actions::changes(actions::PARTIAL, &out[1..3], (0, 0), 0).unwrap();
+        assert_eq!(origin, (48, 48));
+        assert!(changes.is_empty());
+        let (_, changes) = actions::changes(97, &out[4..], origin, 0).unwrap();
+        assert_eq!(
+            changes,
+            [actions::Change::Sound {
+                pos: 0x35,
+                id: 0x1234,
+                radius: 8,
+                repeats: 1,
+                delay: 20
+            }]
+        );
+        out.clear();
+        assert!(sound(
+            scene,
+            packets::PositionalEffect {
+                delay: 0,
+                repeats: 7,
+                radius: 15,
+                ..effect
+            },
+            &mut out
+        )
+        .unwrap());
+        assert_eq!(&out[7..], &[0xf7, 0]);
+    }
+
+    #[test]
+    fn positional_sound_rejects_lossy_values_and_wrong_scene_atomically() {
+        let scene = Scene::new(Tile {
+            x: 3200,
+            y: 3200,
+            plane: 0,
+        });
+        let effect = packets::PositionalEffect {
+            sound: 511,
+            x: 3200,
+            y: 3200,
+            plane: 0,
+            radius: 8,
+            repeats: 1,
+            delay: 0,
+        };
+        for invalid in [
+            packets::PositionalEffect {
+                sound: u16::MAX,
+                ..effect
+            },
+            packets::PositionalEffect {
+                radius: 0,
+                ..effect
+            },
+            packets::PositionalEffect {
+                radius: 16,
+                ..effect
+            },
+            packets::PositionalEffect {
+                repeats: 0,
+                ..effect
+            },
+            packets::PositionalEffect {
+                repeats: 8,
+                ..effect
+            },
+            packets::PositionalEffect {
+                delay: 256,
+                ..effect
+            },
+            packets::PositionalEffect { plane: 1, ..effect },
+            packets::PositionalEffect {
+                x: scene.origin.0 - 1,
+                ..effect
+            },
+            packets::PositionalEffect {
+                y: scene.origin.1 + 104,
+                ..effect
+            },
+        ] {
+            let mut out = vec![99];
+            assert!(!sound(scene, invalid, &mut out).unwrap());
+            assert_eq!(out, [99]);
+        }
+    }
 
     #[test]
     fn zone_refresh_and_authenticated_interactions() {

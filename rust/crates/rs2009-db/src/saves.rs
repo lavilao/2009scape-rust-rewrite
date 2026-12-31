@@ -275,6 +275,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub lost_city: LostCity,
     #[serde(default)]
+    pub priest_in_peril: PriestInPeril,
+    #[serde(default)]
     pub recruitment_drive: RecruitmentDrive,
     #[serde(default)]
     pub troll_stronghold: TrollStronghold,
@@ -382,6 +384,27 @@ pub struct GertrudeCat {
 /// Distinguishes original Lost City stages from the former condensed route.
 pub struct LostCity {
     pub source_stages: bool,
+}
+
+/// Original Priest in Peril stages, monument substitutions and essence batches.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PriestInPeril {
+    pub source_stages: bool,
+    pub key_taken: bool,
+    /// One bit for each optional golden monument gift (3493 through 3498).
+    pub monuments: u8,
+    pub essence_remaining: u8,
+}
+impl Default for PriestInPeril {
+    fn default() -> Self {
+        Self {
+            source_stages: false,
+            key_taken: false,
+            monuments: 0,
+            essence_remaining: 50,
+        }
+    }
 }
 
 /// Source quest stage stays 10 while its independent security/combat flags advance.
@@ -512,6 +535,7 @@ impl Default for PlayerSave {
             witch_house: WitchHouse::default(),
             gertrude: GertrudeCat::default(),
             lost_city: LostCity::default(),
+            priest_in_peril: PriestInPeril::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
             heroes: Heroes::default(),
@@ -995,5 +1019,27 @@ mod gertrude_tests {
         value.as_object_mut().unwrap().remove("gertrude");
         let old: PlayerSave = serde_json::from_value(value).unwrap();
         assert_eq!(old.gertrude, GertrudeCat::default());
+    }
+}
+
+#[cfg(test)]
+mod priest_in_peril_tests {
+    use super::*;
+    #[test]
+    fn priest_in_peril_source_flags_substitutions_and_essence_roundtrip() {
+        let mut save = PlayerSave::default();
+        save.quests.push((204, 18));
+        save.priest_in_peril = PriestInPeril {
+            source_stages: true,
+            key_taken: true,
+            monuments: 21,
+            essence_remaining: 23,
+        };
+        let mut value = serde_json::to_value(&save).unwrap();
+        let loaded: PlayerSave = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.priest_in_peril, save.priest_in_peril);
+        value.as_object_mut().unwrap().remove("priest_in_peril");
+        let old: PlayerSave = serde_json::from_value(value).unwrap();
+        assert_eq!(old.priest_in_peril, PriestInPeril::default());
     }
 }

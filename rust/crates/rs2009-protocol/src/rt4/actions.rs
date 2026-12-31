@@ -122,6 +122,13 @@ pub const ENCLOSED: u8 = 230;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Change {
+    Sound {
+        pos: u8,
+        id: u16,
+        radius: u8,
+        repeats: u8,
+        delay: u8,
+    },
     SetLoc {
         pos: u8,
         shape: u8,
@@ -151,6 +158,23 @@ pub enum Change {
 impl Change {
     fn read(op: u8, r: &mut PacketReader<'_>, self_id: u16) -> Result<Option<Self>, ProtocolError> {
         Ok(Some(match op {
+            97 => {
+                let pos = r.read_u8()?;
+                let id = r.read_u16()?;
+                let settings = r.read_u8()?;
+                let delay = r.read_u8()?;
+                let repeats = settings & 7;
+                if id == u16::MAX || repeats == 0 {
+                    return Ok(None);
+                }
+                Self::Sound {
+                    pos,
+                    id,
+                    radius: settings >> 4,
+                    repeats,
+                    delay,
+                }
+            }
             179 => Self::SetLoc {
                 shape: r.read_u8_c()?,
                 pos: r.read_u8()?,
@@ -187,7 +211,7 @@ impl Change {
             },
             // Projectile, area sound, animation and temporary attachment records
             // can share an enclosed update. Advance over each entire record.
-            16 | 17 | 20 | 97 | 104 | 121 | 202 => {
+            16 | 17 | 20 | 104 | 121 | 202 => {
                 let len = if op == 104 {
                     17
                 } else {
@@ -238,6 +262,36 @@ pub fn changes(
 mod tests {
     use super::*;
     use crate::rt4::{frame, sizes::FROM_CLIENT};
+
+    #[test]
+    fn original_area_sound_decodes_standalone_and_enclosed_atomically() {
+        let body = [0x35, 0x12, 0x34, 0x81, 20];
+        let expected = Change::Sound {
+            pos: 0x35,
+            id: 0x1234,
+            radius: 8,
+            repeats: 1,
+            delay: 20,
+        };
+        assert_eq!(
+            changes(97, &body, (48, 48), 0).unwrap(),
+            ((48, 48), vec![expected])
+        );
+        let mut enclosed = vec![176, 80, 97];
+        enclosed.extend(body);
+        assert_eq!(
+            changes(ENCLOSED, &enclosed, (0, 0), 0).unwrap().1,
+            [expected]
+        );
+        for end in 0..body.len() {
+            assert!(changes(97, &body[..end], (0, 0), 0).is_err());
+        }
+        enclosed.extend([33, 1]);
+        assert!(changes(ENCLOSED, &enclosed, (0, 0), 0).is_err());
+        for silent in [[0x35, 0xff, 0xff, 0x81, 0], [0x35, 0, 1, 0x80, 0]] {
+            assert!(changes(97, &silent, (0, 0), 0).unwrap().1.is_empty());
+        }
+    }
 
     #[test]
     fn kotlin_scenery_and_ground_options() {

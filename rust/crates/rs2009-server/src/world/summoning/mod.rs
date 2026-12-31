@@ -535,7 +535,19 @@ fn take(p: &mut Player) {
 
 // Called only after the owner's swing passes the world's equipment, range,
 // single-combat and Slayer gates. Share one death, loot and quest-credit path.
-pub(super) fn assist(p: &mut Player, npc: &mut LiveNpc, now: u64, roll: u8) -> Option<String> {
+pub(super) struct AssistResult {
+    pub damage: u32,
+    pub npc_id: u16,
+    pub position: Position,
+    pub message: Option<String>,
+}
+
+pub(super) fn assist(
+    p: &mut Player,
+    npc: &mut LiveNpc,
+    now: u64,
+    roll: u8,
+) -> Option<AssistResult> {
     if npc.hp <= 0 || !crate::conditions::in_multi_combat(p.position) {
         return None;
     }
@@ -566,5 +578,10 @@ pub(super) fn assist(p: &mut Player, npc: &mut LiveNpc, now: u64, roll: u8) -> O
     }
     let damage = i16::from(hit).min(npc.hp);
     npc.hp -= damage;
-    (damage > 0).then(|| format!("Your {} hits for {damage} damage.", r.kind.name))
+    Some(AssistResult {
+        damage: damage as u32,
+        npc_id: r.kind.npc,
+        position: f.pos,
+        message: (damage > 0).then(|| format!("Your {} hits for {damage} damage.", r.kind.name)),
+    })
 }

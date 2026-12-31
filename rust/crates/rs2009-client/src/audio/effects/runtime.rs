@@ -1,7 +1,7 @@
 //! Actor timelines own future frame triggers. PCM voices own sounds that have
 //! already fired, so replacing an animation never truncates a playing effect.
 use super::{fallback, render, synth, Cue, Voice, HZ};
-use crate::action_sequence::ActionSequence;
+use crate::action_sequence::{ActionSequence, NpcActors, NpcLife, NPC_DEATH_MAX_MS};
 use rs2009_protocol::{cache::DiskCache, model::SeqDef};
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -9,6 +9,7 @@ use std::{collections::BTreeMap, sync::Arc};
 pub(super) enum Actor {
     Local,
     Remote(String),
+    Npc(NpcLife),
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -32,6 +33,10 @@ pub(super) enum Command {
         cue: Option<Cue>,
     },
     Movement(Actor),
+    NpcAction(rs2009_protocol::packets::NpcSequence),
+    NpcList(Vec<rs2009_protocol::packets::NpcView>),
+    NpcUpdate(rs2009_protocol::packets::NpcView),
+    NpcRemove(u16),
     Nearby(Vec<(String, Position)>),
     Listener(Position),
     Independent(Cue, u16),
@@ -145,6 +150,7 @@ struct Playing {
     until_frame: u64,
     direct_delay: u8,
     until_tick: f64,
+    death: Option<(Position, u16)>,
 }
 
 struct Pending {
@@ -158,6 +164,7 @@ struct Pending {
 pub(super) struct Runtime {
     actions: BTreeMap<Actor, Playing>,
     nearby: BTreeMap<String, Position>,
+    npcs: NpcActors,
     listener: Position,
     voices: Vec<Voice>,
     pending: Vec<Pending>,
@@ -168,6 +175,7 @@ impl Default for Runtime {
         Self {
             actions: BTreeMap::new(),
             nearby: BTreeMap::new(),
+            npcs: NpcActors::default(),
             listener: Position::default(),
             voices: Vec::new(),
             pending: Vec::new(),
@@ -223,6 +231,81 @@ impl Runtime {
                     plan
                 });
             }
+            Command::NpcAction(packet) => {
+                let old = self.npcs.life(packet.index);
+                let Some(life) = self.npcs.request(packet) else {
+                    return;
+                };
+                if old != Some(life) {
+                    self.actions.retain(|actor, _| !matches!(actor, Actor::Npc(previous) if previous.index == life.index));
+                }
+                if let Some(mut view) = self.npcs.views.get(&life.index).copied() {
+                    view.x = packet.x;
+                    view.y = packet.y;
+                    view.plane = packet.plane;
+                    self.npc_observe(view);
+                }
+                let actor = Actor::Npc(life);
+                if packet.sequence == u16::MAX {
+                    self.npcs.death(life, false);
+                    self.actions.remove(&actor);
+                    return;
+                }
+                // NPCs never get a human or procedural fallback when cache
+                // metadata is missing. Selection still uses the shared rules.
+                let sequence = cache
+                    .and_then(|cache| cache.seq_def(packet.sequence).ok().flatten())
+                    .unwrap_or_default();
+                let accepted = self.request_lazy(
+                    actor.clone(),
+                    packet.sequence,
+                    packet.delay,
+                    Arc::new(sequence),
+                    |sequence| {
+                        let plan = Plan::prepare_timed(
+                            Some(Cue::Action(packet.sequence)),
+                            sequence,
+                            false,
+                            *variation,
+                            |id, loops| {
+                                synth::decode_with_start(&cache?.read_data(4, id).ok()?, loops)
+                            },
+                        );
+                        *variation = variation.wrapping_add(1);
+                        plan
+                    },
+                );
+                if accepted {
+                    self.npcs.death(life, packet.death);
+                    if let Some(current) = self.actions.get_mut(&actor) {
+                        if packet.death {
+                            current.death.get_or_insert((
+                                Position::new(packet.x, packet.y, packet.plane),
+                                (NPC_DEATH_MAX_MS / 20.) as u16,
+                            ));
+                        } else {
+                            current.death = None;
+                        }
+                    }
+                }
+            }
+            Command::NpcList(views) => {
+                let departed: Vec<_> = self
+                    .npcs
+                    .views
+                    .keys()
+                    .copied()
+                    .filter(|index| !views.iter().any(|view| view.index == *index))
+                    .collect();
+                for index in departed {
+                    self.npc_remove(index);
+                }
+                for view in views {
+                    self.npc_observe(view);
+                }
+            }
+            Command::NpcUpdate(view) => self.npc_observe(view),
+            Command::NpcRemove(index) => self.npc_remove(index),
             Command::Movement(actor) => self.movement(&actor),
             Command::Listener(position) => self.listener = position,
             Command::Nearby(players) => {
@@ -242,6 +325,7 @@ impl Runtime {
                 self.actions.retain(|actor, _| match actor {
                     Actor::Local => true,
                     Actor::Remote(name) => next.contains_key(name),
+                    Actor::Npc(_) => true,
                 });
                 self.nearby = next;
             }
@@ -277,6 +361,7 @@ impl Runtime {
             Command::Reset => {
                 self.actions.clear();
                 self.nearby.clear();
+                self.npcs = NpcActors::default();
                 self.voices.clear();
                 self.pending.clear();
             }
@@ -295,10 +380,10 @@ impl Runtime {
         delay: u8,
         sequence: Arc<SeqDef>,
         prepare: impl FnOnce(&SeqDef) -> Plan,
-    ) {
+    ) -> bool {
         if id == u16::MAX {
             self.actions.remove(&actor);
-            return;
+            return true;
         }
         let current = self
             .actions
@@ -310,10 +395,14 @@ impl Runtime {
                 until_frame: 0,
                 direct_delay: 0,
                 until_tick: (HZ / 50) as f64,
+                death: None,
             });
         let restart = current.action.id() != Some(id) || sequence.replay_mode == 1;
-        if !current.action.request(id, delay, sequence.clone()) || !restart {
-            return;
+        if !current.action.request(id, delay, sequence.clone()) {
+            return false;
+        }
+        if !restart {
+            return true;
         }
         current.plan = prepare(&sequence);
         current.sequence = sequence;
@@ -325,6 +414,12 @@ impl Runtime {
         let source = match &actor {
             Actor::Local => self.listener,
             Actor::Remote(name) => self.nearby.get(name).copied().unwrap_or_default(),
+            Actor::Npc(life) => self
+                .npcs
+                .views
+                .get(&life.index)
+                .map(|view| Position::new(view.x, view.y, view.plane))
+                .unwrap_or_default(),
         };
         let samples = Self::frame_samples(current, &actor, source, 0, delay == 0);
         if self.enabled {
@@ -332,6 +427,34 @@ impl Runtime {
                 self.enqueue(pcm);
             }
         }
+        true
+    }
+
+    fn npc_remove(&mut self, index: u16) {
+        self.npcs.remove(index);
+        self.actions.retain(|actor, current| {
+            !matches!(actor, Actor::Npc(life) if life.index == index) || current.death.is_some()
+        });
+    }
+
+    fn npc_observe(&mut self, view: rs2009_protocol::packets::NpcView) {
+        let old = self.npcs.views.get(&view.index).copied();
+        if !old.is_some_and(|old| old.npc_id == view.npc_id) {
+            self.actions
+                .retain(|actor, _| !matches!(actor, Actor::Npc(life) if life.index == view.index));
+        } else if old.is_some_and(|old| (old.x, old.y, old.plane) != (view.x, view.y, view.plane)) {
+            if let Some(life) = self.npcs.life(view.index) {
+                let actor = Actor::Npc(life);
+                if self
+                    .actions
+                    .get(&actor)
+                    .is_some_and(|current| current.death.is_none())
+                {
+                    self.movement(&actor);
+                }
+            }
+        }
+        self.npcs.observe(view);
     }
 
     fn movement(&mut self, actor: &Actor) {
@@ -380,6 +503,21 @@ impl Runtime {
             let source = match actor {
                 Actor::Local => self.listener,
                 Actor::Remote(name) => self.nearby.get(name).copied().unwrap_or_default(),
+                Actor::Npc(life) => self
+                    .npcs
+                    .views
+                    .get(&life.index)
+                    .map(|view| Position::new(view.x, view.y, view.plane))
+                    .unwrap_or_default(),
+            };
+            let source = if let Some((position, remaining)) = &mut current.death {
+                *remaining = remaining.saturating_sub(1);
+                if *remaining == 0 {
+                    return false;
+                }
+                *position
+            } else {
+                source
             };
             if current.direct_delay > 0 {
                 current.direct_delay -= 1;
@@ -1130,5 +1268,171 @@ mod tests {
             },
         );
         assert!(runtime.actions.is_empty());
+    }
+    fn npc_cache_command(
+        runtime: &mut Runtime,
+        fixture: &super::super::tests::NpcCache,
+        command: Command,
+    ) {
+        runtime.command(command, Some(&fixture.cache), &mut 0);
+    }
+
+    fn npc_definition(priority: u8, mode: u8, movement: u8) -> SeqDef {
+        let mut seq = (*definition(priority, mode, movement)).clone();
+        for sound in &mut seq.sounds {
+            sound.radius = 8;
+        }
+        seq
+    }
+
+    #[test]
+    fn npc_cached_actions_apply_priorities_replay_modes_and_clear() {
+        use super::super::tests::{npc_action, npc_view, NpcCache};
+        for mode in [0, 1, 2] {
+            let fixture = NpcCache::new(&[
+                (10, npc_definition(7, mode, 0)),
+                (11, npc_definition(6, 1, 0)),
+                (12, npc_definition(7, 1, 0)),
+            ]);
+            let mut runtime = Runtime::default();
+            npc_cache_command(&mut runtime, &fixture, Command::NpcList(vec![npc_view()]));
+            let packet = npc_action(10, false);
+            let actor = Actor::Npc(packet.into());
+            npc_cache_command(&mut runtime, &fixture, Command::NpcAction(packet));
+            pull(&mut runtime, 4 * HZ / 50 + 1);
+            let before = runtime.actions[&actor].action.visible_frame();
+            let before_tick = runtime.actions[&actor].until_tick;
+            npc_cache_command(
+                &mut runtime,
+                &fixture,
+                Command::NpcAction(npc_action(11, false)),
+            );
+            assert_eq!(runtime.actions[&actor].action.id(), Some(10));
+            assert_eq!(runtime.actions[&actor].action.visible_frame(), before);
+            let mut repeat = packet;
+            repeat.delay = 10;
+            npc_cache_command(&mut runtime, &fixture, Command::NpcAction(repeat));
+            assert_eq!(
+                runtime.actions[&actor].action.visible_frame(),
+                if mode == 1 { None } else { before }
+            );
+            if mode != 1 {
+                assert_eq!(runtime.actions[&actor].until_tick, before_tick);
+            }
+            npc_cache_command(
+                &mut runtime,
+                &fixture,
+                Command::NpcAction(npc_action(12, false)),
+            );
+            assert_eq!(runtime.actions[&actor].action.id(), Some(12));
+            npc_cache_command(
+                &mut runtime,
+                &fixture,
+                Command::NpcAction(npc_action(u16::MAX, false)),
+            );
+            assert!(runtime.actions.is_empty());
+        }
+    }
+
+    #[test]
+    fn npc_movement_uses_current_tile_and_only_interrupts_mode_one() {
+        use super::super::tests::{npc_action, npc_view, NpcCache};
+        for mode in [0, 1, 2] {
+            let fixture = NpcCache::new(&[(10, npc_definition(7, 1, mode))]);
+            let mut runtime = Runtime::default();
+            npc_cache_command(
+                &mut runtime,
+                &fixture,
+                Command::Listener(Position::new(100, 100, 0)),
+            );
+            npc_cache_command(&mut runtime, &fixture, Command::NpcList(vec![npc_view()]));
+            let packet = npc_action(10, false);
+            let actor = Actor::Npc(packet.into());
+            npc_cache_command(&mut runtime, &fixture, Command::NpcAction(packet));
+            let mut view = npc_view();
+            view.x += 2;
+            npc_cache_command(&mut runtime, &fixture, Command::NpcUpdate(view));
+            assert_eq!(runtime.actions.contains_key(&actor), mode != 1);
+            if mode != 1 {
+                // At tick three frame one enters, its intrinsic start is still
+                // pending and captures the new tile, never the listener tile.
+                pull(&mut runtime, 3 * HZ / 50 + 1);
+                assert!(runtime.pending.iter().any(|request| request.source
+                    == Some((actor.clone(), Position::new(102, 100, 0), 8))));
+            }
+            npc_cache_command(&mut runtime, &fixture, Command::NpcList(vec![]));
+            assert!(runtime.actions.is_empty());
+        }
+    }
+
+    #[test]
+    fn npc_death_snapshot_freezes_origin_and_index_reuse_cannot_inherit_it() {
+        use super::super::tests::{bork_sequence, npc_action, npc_view, NpcCache};
+        let fixture = NpcCache::new(&[(8756, bork_sequence(8756)), (10, npc_definition(7, 1, 0))]);
+        let mut runtime = Runtime::default();
+        npc_cache_command(&mut runtime, &fixture, Command::NpcList(vec![npc_view()]));
+        let death = npc_action(8756, true);
+        let dead_actor = Actor::Npc(death.into());
+        npc_cache_command(&mut runtime, &fixture, Command::NpcAction(death));
+        let mut moved = npc_view();
+        moved.x += 20;
+        npc_cache_command(&mut runtime, &fixture, Command::NpcUpdate(moved));
+        npc_cache_command(&mut runtime, &fixture, Command::NpcRemove(7));
+        assert!(runtime.actions.contains_key(&dead_actor));
+        pull(&mut runtime, 28 * HZ / 50 + 1);
+        assert!(runtime
+            .pending
+            .iter()
+            .any(|request| request.source
+                == Some((dead_actor.clone(), Position::new(100, 100, 0), 15))));
+        npc_cache_command(&mut runtime, &fixture, Command::NpcUpdate(npc_view()));
+        assert!(!runtime.actions.contains_key(&dead_actor));
+        // The prior death request has already fired; later original death
+        // frames must not be inherited by the new life at this index.
+        let mut next = npc_action(10, false);
+        next.generation += 1;
+        npc_cache_command(&mut runtime, &fixture, Command::NpcAction(next));
+        let next_actor = Actor::Npc(next.into());
+        npc_cache_command(&mut runtime, &fixture, Command::NpcAction(death));
+        assert_eq!(
+            runtime.actions.keys().cloned().collect::<Vec<_>>(),
+            [next_actor]
+        );
+        let mut morph = npc_view();
+        morph.npc_id += 1;
+        npc_cache_command(&mut runtime, &fixture, Command::NpcUpdate(morph));
+        assert!(runtime.actions.is_empty());
+        npc_cache_command(&mut runtime, &fixture, Command::Reset);
+        assert!(!runtime.has_work());
+        npc_cache_command(&mut runtime, &fixture, Command::NpcList(vec![npc_view()]));
+        npc_cache_command(&mut runtime, &fixture, Command::NpcAction(death));
+        assert!(runtime.actions.contains_key(&dead_actor)); // new session
+    }
+
+    #[test]
+    fn npc_looping_death_is_bounded_and_resets_discard_its_future_frames() {
+        use super::super::tests::{npc_action, npc_view, NpcCache};
+        let mut sequence = npc_definition(10, 1, 0);
+        sequence.frame_lengths = vec![1000; 3];
+        sequence.replay_offset = Some(3);
+        sequence.max_loops = 255;
+        let fixture = NpcCache::new(&[(10, sequence)]);
+        for reset in [false, true] {
+            let mut runtime = Runtime::default();
+            npc_cache_command(&mut runtime, &fixture, Command::NpcList(vec![npc_view()]));
+            npc_cache_command(
+                &mut runtime,
+                &fixture,
+                Command::NpcAction(npc_action(10, true)),
+            );
+            npc_cache_command(&mut runtime, &fixture, Command::NpcRemove(7));
+            assert_eq!(runtime.actions.len(), 1);
+            if reset {
+                npc_cache_command(&mut runtime, &fixture, Command::Reset);
+            }
+            pull(&mut runtime, 18 * HZ + 1);
+            assert!(runtime.actions.is_empty());
+            assert!(!runtime.has_work());
+        }
     }
 }

@@ -171,6 +171,7 @@ mod islands;
 mod kandarin;
 pub mod lost_city;
 mod misthalin;
+pub mod priest_in_peril;
 pub mod recruitment_drive;
 pub mod troll_stronghold;
 pub mod witch_house;
@@ -225,6 +226,12 @@ fn index(objects: bool) -> SiteIndex {
                 .map(|(s, _)| s),
         )
         .chain([&lost_city::SPIRIT])
+        .chain(
+            priest_in_peril::ACTORS
+                .iter()
+                .chain(priest_in_peril::OBJECTS)
+                .map(|(s, _)| s),
+        )
         .chain(
             gertrude::ACTORS
                 .iter()

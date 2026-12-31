@@ -263,7 +263,19 @@ fn combat_assist_requires_multi_and_uses_world_death_path() {
     click(&mut w, FOWL.scroll);
     click(&mut w, FOWL.scroll);
     assert_eq!(w.players[NAME].count_item(FOWL.scroll), 1);
+    let (tx, mut rx) = unbounded_channel();
+    w.attach_session(NAME, tx);
+    while rx.try_recv().is_ok() {}
     w.step_tick();
+    let sounds: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|f| f[0] == packets::OPCODE_POSITIONAL_EFFECT)
+        .map(|f| packets::PositionalEffect::decode(&f[1..]).unwrap().sound)
+        .collect();
+    assert!(
+        sounds.ends_with(&[472, 471]),
+        "familiar impact hurt then death: {sounds:?}"
+    );
+    assert_eq!(sounds.iter().filter(|&&s| s == 471).count(), 1);
     let n = w.npcs.iter().find(|n| n.index == index).unwrap();
     assert!(!n.alive());
     assert_eq!(
@@ -309,4 +321,27 @@ fn follower_visibility_and_dialogues_are_scoped_to_the_owner() {
     assert!(w.talk_to(NAME, index));
     w.dialogue_choice(NAME, 2);
     assert!(w.players[NAME].follower.is_none());
+}
+
+#[test]
+fn assist_returns_explicit_zero_and_positive_impacts() {
+    let mut w = world(4);
+    owner(&mut w).add_item(FOWL.pouch, 1);
+    click(&mut w, FOWL.pouch);
+    owner(&mut w).position = p(3222, 3648);
+    w.tick_followers();
+    let index = monster(&mut w);
+    let npc = w.npcs.iter_mut().find(|n| n.index == index).unwrap();
+    let player = w.players.get_mut(NAME).unwrap();
+    let hit = assist(player, npc, 10, 0).unwrap();
+    assert_eq!(hit.damage, 0);
+    assert!(hit.message.is_none());
+    assert_eq!(hit.npc_id, FOWL.npc);
+    assert!(
+        assist(player, npc, 11, 1).is_none(),
+        "cooldown is not an impact"
+    );
+    let hit = assist(player, npc, 14, 2).unwrap();
+    assert_eq!(hit.damage, 2);
+    assert!(hit.message.is_some());
 }

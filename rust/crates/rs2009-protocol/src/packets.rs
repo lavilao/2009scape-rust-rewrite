@@ -817,6 +817,92 @@ pub fn encode_player_pos(x: u16, y: u16, plane: u8) -> Vec<u8> {
     w.into_bytes()
 }
 
+/// Explicit native NPC action packet.
+pub const OPCODE_NPC_SEQUENCE: u8 = 133;
+
+/// Explicit NPC action; generation identifies the life before a death transition.
+/// Delay is measured in 20 ms client cycles; 65535 clears the action.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NpcSequence {
+    pub index: u16,
+    pub npc_id: u16,
+    pub generation: u64,
+    pub sequence: u16,
+    pub delay: u8,
+    pub x: u16,
+    pub y: u16,
+    pub plane: u8,
+    pub death: bool,
+}
+impl NpcSequence {
+    pub fn frame(self) -> Vec<u8> {
+        let mut frame = vec![OPCODE_NPC_SEQUENCE];
+        frame.extend(self.index.to_be_bytes());
+        frame.extend(self.npc_id.to_be_bytes());
+        frame.extend(self.generation.to_be_bytes());
+        frame.extend(self.sequence.to_be_bytes());
+        frame.push(self.delay);
+        frame.extend(self.x.to_be_bytes());
+        frame.extend(self.y.to_be_bytes());
+        frame.extend([self.plane, u8::from(self.death)]);
+        frame
+    }
+
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        let bytes: &[u8; 21] = payload.try_into().ok()?;
+        if bytes[19] > 3 || bytes[20] > 1 {
+            return None;
+        }
+        Some(Self {
+            index: u16::from_be_bytes(bytes[0..2].try_into().ok()?),
+            npc_id: u16::from_be_bytes(bytes[2..4].try_into().ok()?),
+            generation: u64::from_be_bytes(bytes[4..12].try_into().ok()?),
+            sequence: u16::from_be_bytes(bytes[12..14].try_into().ok()?),
+            delay: bytes[14],
+            x: u16::from_be_bytes(bytes[15..17].try_into().ok()?),
+            y: u16::from_be_bytes(bytes[17..19].try_into().ok()?),
+            plane: bytes[19],
+            death: bytes[20] == 1,
+        })
+    }
+}
+
+#[test]
+fn npc_sequence_round_trip_and_strict_validation() {
+    let action = NpcSequence {
+        index: 65534,
+        npc_id: 7133,
+        generation: u64::MAX - 1,
+        sequence: 8756,
+        delay: 255,
+        x: 32768,
+        y: 65535,
+        plane: 3,
+        death: true,
+    };
+    let frame = action.frame();
+    assert_eq!(frame[0], OPCODE_NPC_SEQUENCE);
+    assert_eq!(frame.len(), 22);
+    assert_eq!(NpcSequence::decode(&frame[1..]), Some(action));
+    for length in 0..21 {
+        assert_eq!(NpcSequence::decode(&frame[1..=length]), None);
+    }
+    let mut extended = frame[1..].to_vec();
+    extended.push(0);
+    assert_eq!(NpcSequence::decode(&extended), None);
+    for (offset, value) in [(19, 4), (19, 255), (20, 2), (20, 255)] {
+        let mut invalid = frame[1..].to_vec();
+        invalid[offset] = value;
+        assert_eq!(NpcSequence::decode(&invalid), None);
+    }
+    let clear = NpcSequence {
+        sequence: u16::MAX,
+        death: false,
+        ..action
+    };
+    assert_eq!(NpcSequence::decode(&clear.frame()[1..]), Some(clear));
+}
+
 /// One NPC as seen on the wire.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct NpcView {

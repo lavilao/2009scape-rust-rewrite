@@ -465,7 +465,11 @@ fn native_elemental_cast_emits_once_and_impact_waits_for_visual_tick() {
     for _ in 0..4 {
         w.step_tick();
     }
-    assert!(positional_frames(&mut rx).is_empty());
+    let hurt = vec![packets::PositionalEffect {
+        delay: 0,
+        ..positional_effect(513, pos)
+    }];
+    assert_eq!(positional_frames(&mut rx), hurt);
 }
 
 fn launch_at_distance(distance: u16) -> (WorldState, u16, PendingHit) {
@@ -894,7 +898,10 @@ fn positional_spell_broadcast_selects_nearby_sessions_again_at_moving_target_imp
     );
     assert!(positional_frames(&mut far).is_empty());
     assert!(positional_frames(&mut plane).is_empty());
-    assert!(positional_frames(&mut rt4).is_empty());
+    assert_eq!(
+        positional_frames(&mut rt4),
+        [positional_effect(220, caster)]
+    );
     let hit = w.spell_hits.last().unwrap().clone();
     player(&mut w).combat_target = None;
     // Both listener selection and source coordinates must be fresh at impact.
@@ -923,8 +930,12 @@ fn positional_spell_broadcast_selects_nearby_sessions_again_at_moving_target_imp
         w.step_tick();
     }
     assert!(positional_frames(&mut own).is_empty());
-    assert!(positional_frames(&mut near).is_empty());
-    assert!(positional_frames(&mut far).is_empty());
+    let hurt = vec![packets::PositionalEffect {
+        delay: 0,
+        ..positional_effect(513, moved)
+    }];
+    assert_eq!(positional_frames(&mut near), hurt);
+    assert_eq!(positional_frames(&mut far), hurt);
 }
 
 #[test]

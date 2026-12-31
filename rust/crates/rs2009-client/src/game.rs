@@ -180,6 +180,7 @@ pub enum SessionEvent {
     NpcList(Vec<NpcView>),
     NpcUpdate(NpcView),
     NpcRemove(u16),
+    NpcSequence(rs2009_protocol::packets::NpcSequence),
     GroundItemList(Vec<GroundItemView>),
     GroundItemSpawn(GroundItemView),
     GroundItemRemove {
@@ -1189,6 +1190,14 @@ enum AnimationRequest {
     Movement,
 }
 
+/// Death presentation retains the original life snapshot after NpcRemove.
+#[derive(Debug)]
+struct NpcCorpse {
+    life: crate::action_sequence::NpcLife,
+    view: NpcView,
+    remaining_ms: f32,
+}
+
 /// One entity's animation state. The model cache resolves sequence data and
 /// movement and action requests retain their order between redraws.
 #[derive(Debug)]
@@ -1379,13 +1388,14 @@ impl EntityAnim {
         self.finished = false;
     }
 
-    fn play_action_with_cache(&mut self, sequence: u16, delay: u8, seqs: &mut ModelCache) {
+    fn play_action_with_cache(&mut self, sequence: u16, delay: u8, seqs: &mut ModelCache) -> bool {
         self.queued_actions
             .push_back(AnimationRequest::Action(sequence, delay));
-        self.apply_actions(seqs);
+        self.apply_actions(seqs)
     }
 
-    fn apply_actions(&mut self, seqs: &mut ModelCache) {
+    fn apply_actions(&mut self, seqs: &mut ModelCache) -> bool {
+        let mut accepted = false;
         while let Some(request) = self.queued_actions.pop_front() {
             let AnimationRequest::Action(id, delay) = request else {
                 self.action.movement_received();
@@ -1397,6 +1407,7 @@ impl EntityAnim {
             };
             let definition = seqs.seq(id).unwrap_or_default();
             if self.action.request(id, delay, definition) {
+                accepted = true;
                 self.seq_id = self.action.id();
                 self.state = if self.seq_id.is_some() {
                     AnimState::Attack
@@ -1408,6 +1419,7 @@ impl EntityAnim {
                 self.finished = false;
             }
         }
+        accepted
     }
 
     /// Advances `delta_ms` of client time (20 ms client cycles, like the
@@ -1676,6 +1688,8 @@ pub struct GameState {
     pub frame_delta_ms: f32,
     /// Per-entity animation state (npc index -> player).
     pub npc_anims: HashMap<u16, EntityAnim>,
+    npc_actors: crate::action_sequence::NpcActors,
+    npc_corpses: HashMap<u16, NpcCorpse>,
     /// The local player's animation player.
     pub player_anim: EntityAnim,
     cape_emote: Option<capes::Emote>,
@@ -1775,6 +1789,8 @@ impl GameState {
             menu: None,
             frame_delta_ms: 16.0,
             npc_anims: HashMap::new(),
+            npc_actors: Default::default(),
+            npc_corpses: HashMap::new(),
             player_anim: EntityAnim::player(),
             cape_emote: None,
             map: WorldMap::open(cache_dir),
@@ -1914,6 +1930,7 @@ impl GameState {
                 self.design = design;
             }
             SessionEvent::LoginOk { message, .. } => {
+                self.reset_npcs();
                 self.push_chat(&message);
             }
             SessionEvent::Message(text) => self.chat.message(&text),
@@ -1964,40 +1981,53 @@ impl GameState {
                 self.player.plane = plane;
             }
             SessionEvent::NpcList(npcs) => {
-                self.npc_anims
-                    .retain(|index, _| npcs.iter().any(|npc| npc.index == *index));
-                for npc in &npcs {
-                    match self.npcs.get(&npc.index) {
-                        Some(old) if old.npc_id == npc.npc_id => {
-                            let anim = self
-                                .npc_anims
-                                .entry(npc.index)
-                                .or_insert_with(|| EntityAnim::for_npc(npc.npc_id));
-                            anim.record_position(npc.x, npc.y, npc.plane, false);
-                        }
-                        _ => {
-                            self.npc_anims.remove(&npc.index);
+                let departed: Vec<_> = self
+                    .npcs
+                    .keys()
+                    .copied()
+                    .filter(|index| !npcs.iter().any(|npc| npc.index == *index))
+                    .collect();
+                for index in departed {
+                    self.remove_npc(index);
+                }
+                for npc in npcs {
+                    self.observe_npc(npc);
+                }
+            }
+            SessionEvent::NpcUpdate(npc) => self.observe_npc(npc),
+            SessionEvent::NpcRemove(index) => self.remove_npc(index),
+            SessionEvent::NpcSequence(packet) => {
+                let previous = self.npc_actors.life(packet.index);
+                if let Some(life) = self.npc_actors.request(packet) {
+                    if previous.is_some_and(|old| old != life) {
+                        self.npc_anims.remove(&packet.index);
+                        self.npc_corpses.remove(&packet.index);
+                    }
+                    let anim = self
+                        .npc_anims
+                        .entry(packet.index)
+                        .or_insert_with(|| EntityAnim::for_npc(packet.npc_id));
+                    anim.record_position(packet.x, packet.y, packet.plane, false);
+                    if anim.play_action_with_cache(packet.sequence, packet.delay, &mut self.models)
+                    {
+                        self.npc_actors
+                            .death(life, packet.death && packet.sequence != u16::MAX);
+                        if packet.death && packet.sequence != u16::MAX {
+                            anim.reset_position(packet.x, packet.y, packet.plane);
+                            let mut view = self.npcs[&packet.index];
+                            view.x = packet.x;
+                            view.y = packet.y;
+                            view.plane = packet.plane;
+                            self.npc_corpses.entry(packet.index).or_insert(NpcCorpse {
+                                life,
+                                view,
+                                remaining_ms: crate::action_sequence::NPC_DEATH_MAX_MS,
+                            });
+                        } else {
+                            self.npc_corpses.remove(&packet.index);
                         }
                     }
                 }
-                self.npcs = npcs.iter().map(|n| (n.index, *n)).collect();
-            }
-            SessionEvent::NpcUpdate(npc) => {
-                if self
-                    .npcs
-                    .get(&npc.index)
-                    .is_some_and(|old| old.npc_id != npc.npc_id)
-                {
-                    self.npc_anims.remove(&npc.index);
-                }
-                self.npc_anims
-                    .entry(npc.index)
-                    .or_insert_with(|| EntityAnim::for_npc(npc.npc_id))
-                    .record_position(npc.x, npc.y, npc.plane, false);
-                self.npcs.insert(npc.index, npc);
-            }
-            SessionEvent::NpcRemove(index) => {
-                self.npcs.remove(&index);
             }
             SessionEvent::GroundItemList(items) => {
                 self.ground_items = items;
@@ -2074,10 +2104,43 @@ impl GameState {
                     self.objects.push(obj);
                 }
             }
-            SessionEvent::LoginFailed(_)
-            | SessionEvent::Connected
-            | SessionEvent::Disconnected(_) => {}
+            SessionEvent::Disconnected(_) => self.reset_npcs(),
+            SessionEvent::LoginFailed(_) | SessionEvent::Connected => {}
         }
+    }
+
+    fn reset_npcs(&mut self) {
+        self.npcs.clear();
+        self.npc_anims.clear();
+        self.npc_corpses.clear();
+        self.npc_actors = Default::default();
+    }
+
+    fn remove_npc(&mut self, index: u16) {
+        self.npcs.remove(&index);
+        self.npc_actors.remove(index);
+        if !self.npc_corpses.contains_key(&index) {
+            self.npc_anims.remove(&index);
+        }
+    }
+
+    fn observe_npc(&mut self, npc: NpcView) {
+        if !self
+            .npcs
+            .get(&npc.index)
+            .is_some_and(|old| old.npc_id == npc.npc_id)
+        {
+            self.npc_anims.remove(&npc.index);
+            self.npc_corpses.remove(&npc.index);
+        }
+        self.npc_actors.observe(npc);
+        if !self.npc_corpses.contains_key(&npc.index) {
+            self.npc_anims
+                .entry(npc.index)
+                .or_insert_with(|| EntityAnim::for_npc(npc.npc_id))
+                .record_position(npc.x, npc.y, npc.plane, false);
+        }
+        self.npcs.insert(npc.index, npc);
     }
 
     pub fn push_chat(&mut self, line: &str) {
@@ -3672,6 +3735,63 @@ impl GameState {
         builder
     }
 
+    /// Advance NPCs in both map and model views, including removed corpses.
+    fn advance_npcs(&mut self, delta: f32) -> Vec<(NpcView, Option<(u16, u16)>)> {
+        // Corpse clocks expire even while culled or on another plane.
+        let expired: Vec<_> = self
+            .npc_corpses
+            .iter_mut()
+            .filter_map(|(index, corpse)| {
+                corpse.remaining_ms -= delta.max(0.);
+                (corpse.remaining_ms <= 0.
+                    || self
+                        .npc_anims
+                        .get(index)
+                        .is_none_or(|anim| anim.action.id().is_none()))
+                .then_some(*index)
+            })
+            .collect();
+        for index in expired {
+            self.npc_corpses.remove(&index);
+            self.npc_anims.remove(&index);
+        }
+        let npc_views: Vec<_> = self
+            .npcs
+            .values()
+            .map(|npc| {
+                self.npc_corpses
+                    .get(&npc.index)
+                    .map_or(*npc, |corpse| corpse.view)
+            })
+            .chain(
+                self.npc_corpses
+                    .values()
+                    .filter(|corpse| !self.npcs.contains_key(&corpse.life.index))
+                    .map(|corpse| corpse.view),
+            )
+            .collect();
+        let mut frames = Vec::with_capacity(npc_views.len());
+        let mut finished = Vec::new();
+        for npc in npc_views {
+            let anim = self
+                .npc_anims
+                .entry(npc.index)
+                .or_insert_with(|| EntityAnim::for_npc(npc.npc_id));
+            let moved = anim.observe_position(npc.x, npc.y, npc.plane, delta);
+            let keyframe = anim.update(moved, delta, &mut self.models);
+            if self.npc_corpses.contains_key(&npc.index) && anim.action.id().is_none() {
+                finished.push(npc.index);
+            } else {
+                frames.push((npc, keyframe));
+            }
+        }
+        for index in finished {
+            self.npc_corpses.remove(&index);
+            self.npc_anims.remove(&index);
+        }
+        frames
+    }
+
     /// Reuse the dynamic mesh's allocation between frames.
     pub fn build_markers(&mut self, b: &mut mesh::MeshBuilder) {
         let plane = self.player.plane;
@@ -3759,20 +3879,17 @@ impl GameState {
             );
         }
 
-        // NPCs: composite models with idle/walk animations
-        for npc in self.npcs.values() {
+        // NPC action and movement poses have separate playback clocks.
+        for (npc, keyframe) in self.advance_npcs(delta) {
+            let anim = self.npc_anims.get_mut(&npc.index).unwrap();
             if npc.plane != plane || !nearby(npc.x, npc.y) {
                 continue;
             }
-            if activities::actor(b, &mut self.map, npc) {
+            if !self.npc_corpses.contains_key(&npc.index)
+                && activities::actor(b, &mut self.map, &npc)
+            {
                 continue;
             }
-            let anim = self
-                .npc_anims
-                .entry(npc.index)
-                .or_insert_with(|| EntityAnim::for_npc(npc.npc_id));
-            let moved = anim.observe_position(npc.x, npc.y, npc.plane, delta);
-            let keyframe = anim.update(moved, delta, &mut self.models);
             let (nx, ny) = anim.render_position();
             let ground = self.map.surface_height(nx + 0.5, ny + 0.5, plane);
             if let Some(composite) = self.models.npc_mesh(npc.npc_id) {
@@ -3794,7 +3911,9 @@ impl GameState {
                     0.0,
                 );
                 // red diamond under attackable NPCs (click target aid)
-                b.actor_marker(nx, ny, ground, [0.85, 0.1, 0.1], 0.5);
+                if !self.npc_corpses.contains_key(&npc.index) {
+                    b.actor_marker(nx, ny, ground, [0.85, 0.1, 0.1], 0.5);
+                }
             } else {
                 b.actor_marker(nx, ny, ground, [0.85, 0.1, 0.1], 0.7);
             }
@@ -3953,6 +4072,9 @@ impl GameState {
 
     /// Draws the full playing screen.
     pub fn draw(&mut self, screen: &mut Screen, font: &mut Font) {
+        if !self.mode3d {
+            self.advance_npcs(self.frame_delta_ms);
+        }
         if let Some(emote) = &mut self.cape_emote {
             if emote.finished(self.frame_delta_ms) {
                 self.cape_emote = None;
@@ -4903,6 +5025,110 @@ mod tests {
         assert_eq!(s.run_energy, 42);
         s.handle_event(SessionEvent::Message("hello".into()));
         assert_eq!(s.chat.back().unwrap(), "hello");
+    }
+
+    #[test]
+    fn npc_snapshots_do_not_select_actions_and_explicit_sequences_use_original_frames() {
+        use crate::audio::effects::tests::{bork_sequence, npc_action, npc_view, NpcCache};
+        let fixture = NpcCache::new(&[(8754, bork_sequence(8754)), (8756, bork_sequence(8756))]);
+        let mut game = GameState::new(Some(&fixture.dir), String::new(), String::new());
+        let mut view = npc_view();
+        game.handle_event(SessionEvent::NpcList(vec![view]));
+        for hp in [50, 0, 100] {
+            view.hp_pct = hp;
+            game.handle_event(SessionEvent::NpcUpdate(view));
+            assert_eq!(game.npc_anims[&7].action.id(), None);
+        }
+        game.handle_event(SessionEvent::NpcSequence(npc_action(8754, false)));
+        assert_eq!(game.npc_anims[&7].action.id(), Some(8754));
+        let mut death = npc_action(8756, true);
+        death.delay = 2;
+        game.handle_event(SessionEvent::NpcSequence(death));
+        game.handle_event(SessionEvent::NpcRemove(7));
+        assert!(!game.npcs.contains_key(&7));
+        assert_eq!(game.npc_corpses[&7].life.generation, death.generation);
+        assert_eq!(game.npc_corpses[&7].view.x, death.x);
+        game.frame_delta_ms = 600.;
+        game.marker_mesh();
+        assert_eq!(
+            game.npc_anims[&7].action.visible_frame(),
+            Some((9, (2160 << 16) | 238))
+        );
+        game.handle_event(SessionEvent::NpcUpdate(view));
+        assert!(game.npc_corpses.is_empty());
+        assert_eq!(game.npc_anims[&7].action.id(), None);
+        game.handle_event(SessionEvent::NpcSequence(death)); // retired life
+        assert_eq!(game.npc_anims[&7].action.id(), None);
+        let mut next = npc_action(8754, false);
+        next.generation += 1;
+        game.handle_event(SessionEvent::NpcSequence(next));
+        assert_eq!(game.npc_anims[&7].action.id(), Some(8754));
+        game.handle_event(SessionEvent::NpcSequence(death));
+        assert_eq!(game.npc_anims[&7].action.id(), Some(8754));
+        view.npc_id += 1;
+        game.handle_event(SessionEvent::NpcUpdate(view));
+        assert_eq!(game.npc_anims[&7].action.id(), None);
+        game.handle_event(SessionEvent::NpcRemove(7));
+        assert!(!game.npc_anims.contains_key(&7));
+    }
+
+    #[test]
+    fn npc_actions_follow_movement_rules_and_keep_pose_during_delay() {
+        use crate::audio::effects::tests::{bork_sequence, npc_action, npc_view, NpcCache};
+        for mode in [0, 1, 2] {
+            let mut seq = bork_sequence(8754);
+            seq.new_movement_mode = mode;
+            let pose = rs2009_protocol::model::SeqDef {
+                frame_ids: vec![(1 << 16) | 9],
+                frame_lengths: vec![20],
+                ..Default::default()
+            };
+            let fixture = NpcCache::new(&[(8754, seq), (819, pose)]);
+            let mut game = GameState::new(Some(&fixture.dir), String::new(), String::new());
+            let mut view = npc_view();
+            game.handle_event(SessionEvent::NpcList(vec![view]));
+            let mut action = npc_action(8754, false);
+            action.delay = 20;
+            game.handle_event(SessionEvent::NpcSequence(action));
+            view.x += 1;
+            game.handle_event(SessionEvent::NpcUpdate(view));
+            let anim = game.npc_anims.get_mut(&7).unwrap();
+            anim.update(true, 20., &mut game.models);
+            assert_eq!(anim.state, AnimState::Walk);
+            assert_eq!(anim.action.id(), if mode == 1 { None } else { Some(8754) });
+        }
+    }
+
+    #[test]
+    fn npc_death_caps_and_session_resets_clear_corpse_and_life_state() {
+        use crate::audio::effects::tests::{bork_sequence, npc_action, npc_view, NpcCache};
+        let mut seq = bork_sequence(8756);
+        seq.frame_lengths = vec![1000; seq.frame_ids.len()];
+        seq.replay_offset = Some(seq.frame_ids.len() as u16);
+        seq.max_loops = 255;
+        let fixture = NpcCache::new(&[(8756, seq)]);
+        let mut game = GameState::new(Some(&fixture.dir), String::new(), String::new());
+        let death = npc_action(8756, true);
+        game.handle_event(SessionEvent::NpcList(vec![npc_view()]));
+        game.handle_event(SessionEvent::NpcSequence(death));
+        game.handle_event(SessionEvent::NpcRemove(7));
+        game.frame_delta_ms = 18001.;
+        game.marker_mesh();
+        assert!(game.npc_anims.is_empty());
+        assert!(game.npc_corpses.is_empty());
+        for event in [
+            SessionEvent::Disconnected("closed".into()),
+            SessionEvent::LoginOk {
+                message: String::new(),
+                rights: 0,
+            },
+        ] {
+            game.handle_event(event);
+            game.handle_event(SessionEvent::NpcList(vec![npc_view()]));
+            game.handle_event(SessionEvent::NpcSequence(death));
+            assert_eq!(game.npc_anims[&7].action.id(), Some(8756));
+            game.handle_event(SessionEvent::NpcRemove(7));
+        }
     }
 
     #[test]
