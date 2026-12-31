@@ -1,0 +1,346 @@
+//! Regional objectives use the existing journal, NPC, object and dialogue packets.
+pub(super) mod links;
+use super::{chebyshev, packets, remove_items, Player, Position, WorldState};
+use crate::quests::STAGE_COMPLETE;
+use rs2009_protocol::adventures::{self, Adventure, Kind, Step};
+use std::collections::HashSet;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+fn tile(x: u16, y: u16) -> Position {
+    Position { x, y, plane: 0 }
+}
+pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
+    let mut seen = HashSet::new();
+    adventures::all()
+        .flat_map(|q| q.steps)
+        .filter(move |s| (s.kind == Kind::Inspect) == objects && seen.insert((s.id, s.x, s.y)))
+        .map(|s| (s.id, tile(s.x, s.y)))
+}
+pub(super) fn on_site(id: u16, pos: Position) -> bool {
+    static ACTORS: std::sync::LazyLock<HashSet<(u16, u16, u16)>> =
+        std::sync::LazyLock::new(|| sites(false).map(|(id, p)| (id, p.x, p.y)).collect());
+    pos.plane == 0 && ACTORS.contains(&(id, pos.x, pos.y))
+}
+impl Player {
+    pub(crate) fn journal(&self) -> Vec<packets::QuestView> {
+        crate::quests::QUESTS
+            .iter()
+            .map(|q| (q.id, q.name))
+            .chain(adventures::all().map(|q| (q.id, q.name)))
+            .map(|(id, name)| packets::QuestView {
+                quest: id,
+                stage: self.stage(id),
+                name: name.into(),
+            })
+            .collect()
+    }
+    fn stage(&self, id: u8) -> u8 {
+        self.quests.get(&id).copied().unwrap_or(0)
+    }
+    fn owns(&self, id: u16) -> bool {
+        self.inventory
+            .iter()
+            .chain(&self.bank)
+            .chain(&self.equipment)
+            .any(|s| s.id == id && s.amount > 0)
+    }
+    fn can_start(&self, q: &Adventure) -> Result<(), String> {
+        if self.quest_points < q.min_qp {
+            return Err(format!("You need {} quest points.", q.min_qp));
+        }
+        for &id in q.requires {
+            if self.stage(id) != STAGE_COMPLETE {
+                let name = adventures::find(id)
+                    .map(|q| q.name)
+                    .or_else(|| crate::quests::quest_def(id).map(|q| q.name))
+                    .unwrap_or("the required quest");
+                return Err(format!("Complete {name} first."));
+            }
+        }
+        for &(skill, need) in q.skills {
+            if self.skills.levels()[skill] < need {
+                return Err(format!(
+                    "You need level {need} {}.",
+                    crate::SKILL_NAMES[skill]
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+fn options(w: &WorldState, q: &Adventure, i: usize) -> Vec<String> {
+    let s = &q.steps[i];
+    if !s.answers.is_empty() {
+        return s.answers.iter().map(|v| v.to_string()).collect();
+    }
+    if i + 1 == q.steps.len() {
+        if !q.xp_choice.is_empty() {
+            return q
+                .xp_choice
+                .iter()
+                .map(|&(skill, xp)| format!("{} XP in {}", xp, crate::SKILL_NAMES[skill]))
+                .collect();
+        }
+        if !q.item_choice.is_empty() {
+            return q
+                .item_choice
+                .iter()
+                .map(|&(id, _)| {
+                    adventures::item_label(id)
+                        .unwrap_or_else(|| w.item_defs.name(id))
+                        .to_string()
+                })
+                .collect();
+        }
+    }
+    vec![
+        if i == 0 {
+            format!("Start {}", q.name)
+        } else {
+            "Continue".into()
+        },
+        "Not now".into(),
+    ]
+}
+fn at(s: &Step, kind: Kind, id: u16, pos: Position) -> bool {
+    s.kind == kind && s.id == id && tile(s.x, s.y) == pos
+}
+impl WorldState {
+    pub(super) fn adventure_event(
+        &mut self,
+        user: &str,
+        kind: Kind,
+        id: u16,
+        pos: Position,
+        index: u16,
+    ) -> bool {
+        let Some(p) = self.players.get(user) else {
+            return false;
+        };
+        if p.tutorial_step.is_some() || p.position.plane != pos.plane {
+            return false;
+        }
+        if kind == Kind::Inspect && adventures::scenery(id).is_none()
+            || kind != Kind::Inspect && !on_site(id, pos)
+        {
+            return false;
+        }
+        let matches = adventures::all()
+            .filter_map(|q| {
+                let i = p.stage(q.id) as usize;
+                q.steps
+                    .get(i)
+                    .filter(|s| at(s, kind, id, pos))
+                    .map(|_| (q, i))
+            })
+            .min_by_key(|(q, i)| (*i == 0, *i == 0 && p.can_start(q).is_err()));
+        let close = chebyshev(&p.position, &pos) <= if kind == Kind::Inspect { 1 } else { 3 };
+        if kind != Kind::Defeat && !close {
+            if matches.is_some() {
+                self.message(user, "Move closer to your quest objective.");
+                return true;
+            }
+            return false;
+        }
+        if kind == Kind::Talk && id == 2023 && p.stage(31) == STAGE_COMPLETE && matches.is_none() {
+            self.weekly_tears(
+                user,
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_secs(),
+            );
+            return true;
+        }
+        let Some((q, i)) = matches else {
+            if kind != Kind::Defeat {
+                for q in adventures::all() {
+                    let i = p.stage(q.id) as usize;
+                    if !(1..q.steps.len()).contains(&i) {
+                        continue;
+                    }
+                    for source in q.steps[..i].iter().filter(|s| at(s, kind, id, pos)) {
+                        for &(item, n) in source.give {
+                            if !p.owns(item)
+                                && q.steps[i..]
+                                    .iter()
+                                    .any(|s| s.take.iter().any(|t| t.0 == item))
+                            {
+                                if self.players.get_mut(user).unwrap().add_item(item, n) {
+                                    self.send_item_panels(user);
+                                    self.message(user, "You recover the lost quest item.");
+                                } else {
+                                    self.message(user, "Free a space in your pack.");
+                                }
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+            return false;
+        };
+        if i == 0 {
+            if let Err(reason) = p.can_start(q) {
+                self.message(user, &reason);
+                return true;
+            }
+        }
+        let s = &q.steps[i];
+        if kind == Kind::Talk {
+            let view = packets::DialogueView {
+                npc_index: index,
+                name: s.label.into(),
+                line: s.text.into(),
+                options: options(self, q, i),
+            };
+            let p = self.players.get_mut(user).unwrap();
+            p.pending_book = None;
+            p.pending_jossik = false;
+            p.shop_open = None;
+            p.dialogue = Some((index, q.id, i as u8));
+            self.send_to(user, &packets::encode_dialogue(&view));
+        } else {
+            self.message(user, s.text);
+            self.advance_adventure(user, q, i, 0);
+        }
+        true
+    }
+    pub(super) fn adventure_reply(
+        &mut self,
+        user: &str,
+        index: u16,
+        q: &Adventure,
+        i: usize,
+        choice: usize,
+    ) {
+        let p = self.players.get_mut(user).unwrap();
+        p.dialogue = None;
+        self.close_dialogue(user);
+        let Some(s) = q.steps.get(i) else { return };
+        let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
+            return;
+        };
+        let p = &self.players[user];
+        if p.stage(q.id) as usize != i
+            || !at(s, Kind::Talk, npc.npc_id, npc.spawn)
+            || p.position.plane != npc.position.plane
+            || chebyshev(&p.position, &npc.position) > 3
+            || p.tutorial_step.is_some()
+        {
+            return;
+        }
+        if choice >= options(self, q, i).len() {
+            return;
+        }
+        if !s.answers.is_empty() {
+            if choice != s.correct {
+                self.message(user, "That answer didn't work. Try again.");
+                return;
+            }
+        } else if choice != 0
+            && (i + 1 < q.steps.len() || q.xp_choice.is_empty() && q.item_choice.is_empty())
+        {
+            return;
+        }
+        self.advance_adventure(user, q, i, choice);
+    }
+    fn advance_adventure(&mut self, user: &str, q: &Adventure, i: usize, choice: usize) {
+        let p = self.players.get_mut(user).unwrap();
+        if p.stage(q.id) as usize != i || i == 0 && p.can_start(q).is_err() {
+            return;
+        }
+        let s = &q.steps[i];
+        let complete = i + 1 == q.steps.len();
+        let inventory = p.inventory.clone();
+        for &(id, n) in s.take {
+            if p.inventory
+                .iter()
+                .filter(|item| item.id == id)
+                .fold(0u32, |sum, item| sum.saturating_add(item.amount))
+                < n
+            {
+                p.inventory = inventory;
+                self.message(
+                    user,
+                    &format!("Bring {n} x {} in your pack.", self.item_defs.name(id)),
+                );
+                return;
+            }
+            remove_items(p, id, n);
+        }
+        let rewards = if complete { q.items } else { &[] };
+        let pick = if complete {
+            q.item_choice.get(choice)
+        } else {
+            None
+        };
+        for &(id, n) in s.give.iter().chain(rewards).chain(pick) {
+            if !complete
+                && p.owns(id)
+                && q.steps[i + 1..]
+                    .iter()
+                    .any(|s| s.take.iter().any(|t| t.0 == id))
+            {
+                continue;
+            }
+            let added = if Player::stackable(id) {
+                p.add_item(id, n)
+            } else {
+                (0..n).all(|_| p.add_item(id, 1))
+            };
+            if !added {
+                p.inventory = inventory;
+                self.message(user, "Free space for the quest items and try again.");
+                return;
+            }
+        }
+        p.dialogue = None;
+        if complete {
+            p.quests.insert(q.id, STAGE_COMPLETE);
+            p.quest_points = p.quest_points.saturating_add(q.qp);
+            if matches!(q.id, 27 | 209) {
+                p.summoning.cat.get_or_insert_default();
+            }
+            for &(skill, xp) in q.xp.iter().chain(q.xp_choice.get(choice)) {
+                self.add_player_xp(user, skill, xp as f64);
+            }
+            self.diary_event(user, super::diary::Event::Quest(q.id));
+            self.message(
+                user,
+                &format!("Quest complete: {}. +{} quest points.", q.name, q.qp),
+            );
+        } else {
+            p.quests.insert(q.id, (i + 1) as u8);
+            let next = &q.steps[i + 1];
+            self.message(
+                user,
+                &format!("{} - {} ({}, {}).", q.name, next.label, next.x, next.y),
+            );
+        }
+        self.send_item_panels(user);
+        self.send_quest_list(user);
+    }
+    fn weekly_tears(&mut self, user: &str, now: u64) {
+        let p = self.players.get_mut(user).unwrap();
+        if p.tears_at > now {
+            self.message(user, "Juna asks you to return in a week.");
+            return;
+        }
+        let (skill, _) = p
+            .skills
+            .xp
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, xp)| *xp)
+            .unwrap();
+        p.tears_at = now.saturating_add(7 * 86400);
+        self.add_player_xp(user, skill, 1000.);
+        self.message(
+            user,
+            &format!("The tears strengthen your {}.", crate::SKILL_NAMES[skill]),
+        );
+    }
+}
+#[cfg(test)]
+mod tests;

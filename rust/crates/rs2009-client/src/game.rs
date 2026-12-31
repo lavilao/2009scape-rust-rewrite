@@ -8,6 +8,7 @@ mod construction;
 mod diary;
 mod exchange;
 mod fixed;
+mod journal;
 mod magic;
 mod options;
 mod social;
@@ -194,6 +195,9 @@ pub enum SessionEvent {
 
 /// Classic NPC id → display name (client-side mirror of the server table).
 pub fn npc_name(npc_id: u16) -> &'static str {
+    if let Some(value) = rs2009_protocol::adventures::actor(npc_id) {
+        return value.label;
+    }
     if npc_id == 61400 {
         return "Village merchant";
     }
@@ -339,6 +343,9 @@ pub fn npc_name(npc_id: u16) -> &'static str {
 
 /// Classic item id → label (client-side mirror of the server names).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(value) = rs2009_protocol::adventures::item_label(id) {
+        return value;
+    }
     if let Some(name) = rs2009_protocol::capes::item(id).and_then(|c| c.label(id)) {
         return name;
     }
@@ -595,6 +602,12 @@ pub fn item_examine(id: u16) -> &'static str {
 
 /// The real left-click verb for a world object id (issue #92).
 pub fn object_verb(obj_id: u16) -> &'static str {
+    if let Some((_, back)) = rs2009_protocol::adventures::routes::route(obj_id) {
+        return if back { "Return" } else { "Travel" };
+    }
+    if rs2009_protocol::adventures::scenery(obj_id).is_some() {
+        return "Inspect";
+    }
     if let Some((_, verb)) = rs2009_protocol::construction::label(obj_id) {
         return verb;
     }
@@ -754,6 +767,12 @@ pub fn is_pickpocketable(npc_id: u16) -> bool {
 
 /// The display name of a seeded world object (issue #92).
 pub fn object_name(obj_id: u16) -> &'static str {
+    if let Some((route, _)) = rs2009_protocol::adventures::routes::route(obj_id) {
+        return route.name;
+    }
+    if let Some(value) = rs2009_protocol::adventures::scenery(obj_id) {
+        return value.label;
+    }
     if let Some((label, _)) = rs2009_protocol::construction::label(obj_id) {
         return label;
     }
@@ -957,9 +976,9 @@ pub fn item_action_for(item_id: u16) -> u8 {
         // dyes: use on a goblin mail or cape, or mix two dyes (#109)
         1763 | 1765 | 1767 | 1769 | 1771 | 1773 | 6955 => item_action::DYE,
         // experience lamps (upstream Lamps.java, #112): rub to pick a skill
-        2528 | 4447 | 12627 | 12628 | 13227 | 11137 | 11139 | 11141 | 11753 | 11754 | 11755
-        | 11185 | 11186 | 11187 | 14574 | 14575 | 14576 | 14580 | 14581 | 14582 | 14633 | 14634
-        | 14635 => item_action::RUB,
+        6543 | 62250 | 2528 | 4447 | 12627 | 12628 | 13227 | 11137 | 11139 | 11141 | 11753
+        | 11754 | 11755 | 11185 | 11186 | 11187 | 14574 | 14575 | 14576 | 14580 | 14581 | 14582
+        | 14633 | 14634 | 14635 => item_action::RUB,
         // talismans (Runecrafting #59): locate the altar ruins
         1438 | 1448 | 1444 | 1440 | 1442 | 1446 => item_action::LOCATE,
         // grimy herbs (Herblore #67): left-click cleans them
@@ -1809,6 +1828,9 @@ impl GameState {
             }
             SessionEvent::Dialogue(view) => {
                 self.dialogue = (!view.name.is_empty()).then_some(view);
+                if self.dialogue.is_some() {
+                    self.quest_open = false;
+                }
             }
             SessionEvent::Shop { npc_index, entries } => {
                 self.shop = Some((npc_index, entries));
@@ -1829,6 +1851,14 @@ impl GameState {
             SessionEvent::Diaries(areas) => self.quests_diary.areas = areas,
             SessionEvent::QuestList(quests) => {
                 self.quests = quests;
+                self.quests_diary.offset = self.quests_diary.offset.min(self.last_quest_page());
+                if !self
+                    .quests
+                    .iter()
+                    .any(|q| Some(q.quest) == self.quests_diary.selection)
+                {
+                    self.quests_diary.selection = None;
+                }
             }
             SessionEvent::ObjectList(objects) => {
                 self.objects_anchor = None;
@@ -2725,9 +2755,7 @@ impl GameState {
 
     /// The quest journal rectangle (centre left).
     pub fn quest_rect(screen_w: i32) -> (i32, i32, i32, i32) {
-        let w = 230;
-        let h = 40 + (Self::QUEST_PANEL_ROWS * 16) as i32 + 8;
-        (screen_w / 2 - w / 2, 40, w, h)
+        ((screen_w - 426) / 2, 28, 426, 306)
     }
 
     /// Quests visible in the journal panel before scrolling.
@@ -4120,7 +4148,7 @@ impl GameState {
             screen.rect_outline(dx, dy, dw, dh, GOLD);
             font.draw(screen, dx + 10, dy + 8, 15, GOLD, true, &view.name);
             let mut line = view.line.as_str();
-            let lines = if first_row > 54 { 4 } else { 1 };
+            let lines = if first_row > 54 { 4 } else { 2 };
             for row in 0..lines {
                 let fit = font.fit_prefix(14, false, line, dw - 20);
                 let end = if fit.len() < line.len() {
@@ -4340,34 +4368,7 @@ impl GameState {
         if self.quest_open && self.quests_diary.open {
             self.draw_diaries(screen, font);
         } else if self.quest_open {
-            let (x, y, qw, qh) = Self::quest_rect(w);
-            screen.blend_rect(x, y, qw, qh, BLACK, 220);
-            screen.rect_outline(x, y, qw, qh, GOLD);
-            font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Quest Journal");
-            if !self.quests_diary.areas.is_empty() {
-                font.draw(screen, x + qw - 80, y + 6, 13, CYAN, true, "Diaries >");
-            }
-            let mut ry = y + 26;
-            // newest quests first when the list overflows the panel
-            let quests: Vec<&QuestView> = if self.quests.len() > Self::QUEST_PANEL_ROWS {
-                self.quests
-                    .iter()
-                    .rev()
-                    .take(Self::QUEST_PANEL_ROWS)
-                    .map(|q| q as &QuestView)
-                    .collect()
-            } else {
-                self.quests.iter().map(|q| q as &QuestView).collect()
-            };
-            for quest in quests {
-                let (color, label) = match quest.stage {
-                    0 => (GRAY, format!("○ {}", quest.name)),
-                    100 => (GREEN, format!("✔ {}", quest.name)),
-                    stage => (CYAN, format!("◐ {} ({stage}%)", quest.name)),
-                };
-                font.draw(screen, x + 10, ry, 13, color, false, &label);
-                ry += 16;
-            }
+            self.draw_journal(screen, font);
         }
         if self.skills_open {
             self.draw_skills_panel(screen, font);
@@ -4440,6 +4441,15 @@ impl GameState {
                     screen.fill_rect(sx, sy, 2, 2, RED);
                 }
             }
+        }
+        if let Some(step) = self.objective().filter(|_| plane == 0) {
+            let dx = (i32::from(step.x) - px) as f32;
+            let dy = (py - i32::from(step.y)) as f32;
+            let scale = (MINIMAP_SCALE as f32).min(62.0 / dx.hypot(dy).max(1.));
+            let x = mx + MINIMAP_SIZE / 2 + (dx * scale).round() as i32;
+            let y = my + MINIMAP_SIZE / 2 + (dy * scale).round() as i32;
+            screen.rect_outline(x - 4, y - 4, 9, 9, BLACK);
+            screen.rect_outline(x - 3, y - 3, 7, 7, CYAN);
         }
         screen.fill_rect(
             mx + MINIMAP_SIZE / 2 - 1,

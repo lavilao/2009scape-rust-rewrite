@@ -83,6 +83,7 @@ pub struct Player {
     pub quests: std::collections::HashMap<u8, u8>,
     /// Quest points earned.
     pub quest_points: u16,
+    pub tears_at: u64,
     pub diaries: rs2009_db::saves::Diaries,
     pub slayer: rs2009_db::saves::Slayer,
     pub(crate) hunt: crate::world::hunter::Hunt,
@@ -204,6 +205,7 @@ impl Player {
             shop_open: None,
             quests: save.quests.iter().copied().collect(),
             quest_points: save.quest_points,
+            tears_at: save.tears_at,
             diaries: save.diaries.clone(),
             slayer: save.slayer,
             hunt: crate::world::hunter::Hunt::recover(&save.hunter_gear),
@@ -285,6 +287,7 @@ impl Player {
             spellbook: self.spellbook,
             quests: self.quests.iter().map(|(q, s)| (*q, *s)).collect(),
             quest_points: self.quest_points,
+            tears_at: self.tears_at,
             diaries: self.diaries.clone(),
             slayer: self.slayer,
             hunter_gear: self.hunt.returns(),
@@ -360,7 +363,7 @@ impl Player {
         {
             return true;
         }
-        matches!(item_id, 10033 | 10034 | 10087..=10091 | 10105 | 10109 | 995 | 554..=566 | 9075 | 5096..=5106 | 5280..=5324 | 12148 | 12176 | 14589)
+        matches!(item_id, 299 | 314 | 10033 | 10034 | 10087..=10091 | 10105 | 10109 | 995 | 554..=566 | 9075 | 5096..=5106 | 5280..=5324 | 12148 | 12176 | 14589)
             || crate::ranged::stackable(item_id)
     }
 

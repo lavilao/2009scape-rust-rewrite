@@ -378,14 +378,7 @@ pub async fn handle_game_connection(
         let mut options = player.client_options.unwrap_or_default();
         options.one_button = player.appearance.one_button_mouse;
         send_frame(&mut stream, &mut encode_cipher, &options.frame()).await?;
-        let views: Vec<packets::QuestView> = crate::quests::QUESTS
-            .iter()
-            .map(|q| packets::QuestView {
-                quest: q.id,
-                stage: *player.quests.get(&q.id).unwrap_or(&0),
-                name: q.name.to_string(),
-            })
-            .collect();
+        let views = player.journal();
         send_frame(
             &mut stream,
             &mut encode_cipher,

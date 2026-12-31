@@ -863,6 +863,9 @@ impl ApplicationHandler for App {
                         atlas.zoom_at(up, offset);
                         return;
                     }
+                    if game.quest_scroll(self.screen.width as i32, self.mouse, up) {
+                        return;
+                    }
                     if game.bank_scroll(self.screen.width as i32, self.mouse, up) {
                         return;
                     }

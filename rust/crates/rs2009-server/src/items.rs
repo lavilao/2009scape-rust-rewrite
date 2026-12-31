@@ -151,6 +151,13 @@ impl ItemDefs {
             defs.defs.insert(def.id, def);
         }
         defs.add_cape_defs();
+        for &(id, label, slot) in rs2009_protocol::adventures::ITEMS {
+            defs.defs.entry(id).or_insert_with(|| ItemDef {
+                equipable: slot.is_some(),
+                equipment_slot: slot.unwrap_or(SLOT_NONE),
+                ..ItemDef::plain(id, label)
+            });
+        }
         // Keep casket prizes wearable on worlds without item_configs.json.
         for (id, equipment_slot, requirement) in [
             (2631, slot::HEAD, None),
@@ -255,6 +262,7 @@ impl ItemDefs {
             }
         }
         defs.add_cape_defs();
+        defs.insert(ItemDef::plain(62250, "Guthix experience lamp"));
         Ok(defs)
     }
 

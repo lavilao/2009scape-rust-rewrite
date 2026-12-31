@@ -188,7 +188,21 @@ pub const LAMPS: [Lamp; 23] = [
 
 /// The lamp for an item id, if the item is a lamp.
 pub fn lamp_for(item_id: u16) -> Option<&'static Lamp> {
-    LAMPS.iter().find(|lamp| lamp.item_id == item_id)
+    match item_id {
+        6543 => Some(&Lamp {
+            item_id: 6543,
+            xp: 2500,
+            per_level: false,
+            level_req: 0,
+        }),
+        62250 => Some(&Lamp {
+            item_id: 62250,
+            xp: 100_000,
+            per_level: false,
+            level_req: 65,
+        }),
+        _ => LAMPS.iter().find(|lamp| lamp.item_id == item_id),
+    }
 }
 
 /// The skill menu, in two steps (the rewrite's dialogue box replaces the

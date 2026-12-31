@@ -1,0 +1,329 @@
+//! Paged quest list and live objectives, keyed by quest ID across server updates.
+use super::{
+    item_name, Font, GameState, QuestView, Screen, BLACK, CYAN, GOLD, GRAY, GREEN, SKILLS, WHITE,
+};
+use rs2009_protocol::adventures::{self, Kind};
+const TOP: i32 = 32;
+const ROW: i32 = 20;
+fn skill(id: usize) -> &'static str {
+    SKILLS
+        .iter()
+        .find(|s| s.id == id)
+        .map_or("Skill", |s| s.name)
+}
+fn status(stage: u8) -> (&'static str, u32) {
+    match stage {
+        0 => ("Not started", GRAY),
+        100 => ("Complete", GREEN),
+        _ => ("In progress", CYAN),
+    }
+}
+fn items(stacks: &[(u16, u32)]) -> String {
+    let mut totals: Vec<(u16, u32)> = Vec::new();
+    for &(id, n) in stacks {
+        if let Some(entry) = totals.iter_mut().find(|v| v.0 == id) {
+            entry.1 += n;
+        } else {
+            totals.push((id, n))
+        }
+    }
+    totals
+        .into_iter()
+        .map(|(id, n)| {
+            if n == 1 {
+                item_name(id).to_owned()
+            } else {
+                format!("{n} x {}", item_name(id))
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+impl GameState {
+    pub(super) fn last_quest_page(&self) -> usize {
+        self.quests.len().saturating_sub(1) / Self::QUEST_PANEL_ROWS * Self::QUEST_PANEL_ROWS
+    }
+    fn change_page(&mut self, up: bool) {
+        let offset = self.quests_diary.offset;
+        self.quests_diary.offset = if up {
+            offset.saturating_sub(Self::QUEST_PANEL_ROWS)
+        } else {
+            (offset + Self::QUEST_PANEL_ROWS).min(self.last_quest_page())
+        };
+    }
+    pub(crate) fn quest_scroll(&mut self, width: i32, mouse: (f32, f32), up: bool) -> bool {
+        let (x, y, w, h) = Self::quest_rect(width);
+        if !self.quest_open || !crate::app::hit_rect([x, y, w, h], mouse) {
+            return false;
+        }
+        if !self.quests_diary.open && self.quests_diary.selection.is_none() {
+            self.change_page(up);
+        }
+        true
+    }
+    pub(super) fn objective(&self) -> Option<&'static adventures::Step> {
+        let id = self.quests_diary.selection?;
+        let view = self.quests.iter().find(|q| q.quest == id)?;
+        adventures::find(id)?.steps.get(view.stage as usize)
+    }
+    pub(super) fn quest_press(&mut self, dx: i32, dy: i32) {
+        if self.quests_diary.selection.is_some() {
+            if dy < 26 && dx < 100 {
+                self.quests_diary.selection = None;
+            } else if dy >= 276 && dx >= 280 {
+                if let Some(step) = self.objective() {
+                    self.atlas = Some(super::atlas::Atlas::objective(&self.player, step));
+                }
+            }
+        } else if dy >= 276 && (dx < 100 || dx > 326) {
+            self.change_page(dx < 100);
+        } else if (TOP..TOP + ROW * Self::QUEST_PANEL_ROWS as i32).contains(&dy) {
+            let i = self.quests_diary.offset + ((dy - TOP) / ROW) as usize;
+            self.quests_diary.selection = self.quests.get(i).map(|q| q.quest);
+        }
+    }
+    fn notes(&self, view: &QuestView) -> Vec<(u32, String)> {
+        let Some(q) = adventures::find(view.quest) else {
+            let (label, color) = status(view.stage);
+            let mut rows = vec![(color, label.to_string())];
+            if view.stage != 100 {
+                rows.push((
+                    WHITE,
+                    "Follow the directions from your quest contact.".into(),
+                ));
+            }
+            return rows;
+        };
+        let i = view.stage as usize;
+        let mut notes = Vec::new();
+        if let Some(s) = q.steps.get(i) {
+            let verb = match s.kind {
+                Kind::Talk => "Talk to",
+                Kind::Inspect => "Inspect",
+                Kind::Defeat => "Defeat",
+            };
+            notes.push((
+                CYAN,
+                format!(
+                    "{} / {}    {verb} {}  ({}, {})",
+                    i + 1,
+                    q.steps.len(),
+                    s.label,
+                    s.x,
+                    s.y
+                ),
+            ));
+            notes.push((WHITE, s.text.into()));
+            if !s.take.is_empty() {
+                notes.push((GOLD, format!("Bring {}", items(s.take))));
+            }
+            if i == 0 {
+                let mut gates = Vec::new();
+                if q.min_qp > 0 {
+                    gates.push(format!("{} QP", q.min_qp));
+                }
+                for id in q.requires {
+                    if let Some(req) = self.quests.iter().find(|v| v.quest == *id) {
+                        gates.push(req.name.clone());
+                    }
+                }
+                gates.extend(
+                    q.skills
+                        .iter()
+                        .map(|&(id, level)| format!("{level} {}", skill(id))),
+                );
+                if !gates.is_empty() {
+                    notes.push((GOLD, format!("Requires {}", gates.join(", "))));
+                }
+            } else {
+                notes.push((GRAY, format!("Previous step — {}", q.steps[i - 1].text)));
+            }
+            if q.id == 31 && i == 0 {
+                notes.push((CYAN, "Enter the swamp cave at 3169, 3172.".into()));
+            }
+            if q.id == 48 && matches!(i, 7 | 8 | 22 | 25 | 30) {
+                notes.push((
+                    CYAN,
+                    "Glider at 2478, 3482. Boat at 2897, 2720. Return from 2800, 2707.".into(),
+                ));
+            }
+        } else if i == 100 {
+            notes.push((GREEN, "Quest complete".into()));
+        }
+        let mut rewards = vec![format!("{} QP", q.qp)];
+        rewards.extend(q.xp.iter().map(|&(id, n)| format!("{n} {} XP", skill(id))));
+        if !q.items.is_empty() {
+            rewards.push(items(q.items));
+        }
+        if !q.xp_choice.is_empty() {
+            rewards.push(format!(
+                "one of {}",
+                q.xp_choice
+                    .iter()
+                    .map(|&(id, n)| format!("{n} {} XP", skill(id)))
+                    .collect::<Vec<_>>()
+                    .join(" / ")
+            ));
+        }
+        if !q.item_choice.is_empty() {
+            rewards.push(format!("one of {}", items(q.item_choice)));
+        }
+        notes.push((GOLD, format!("Rewards — {}", rewards.join(", "))));
+        notes
+    }
+    pub(super) fn draw_journal(&self, screen: &mut Screen, font: &mut Font) {
+        let (x, y, w, h) = Self::quest_rect(screen.width as i32);
+        screen.blend_rect(x, y, w, h, BLACK, 236);
+        screen.rect_outline(x, y, w, h, GOLD);
+        if !self.quests_diary.areas.is_empty() {
+            font.draw(screen, x + w - 80, y + 6, 13, CYAN, true, "Diaries >");
+        }
+        if let Some(view) = self
+            .quests
+            .iter()
+            .find(|q| Some(q.quest) == self.quests_diary.selection)
+        {
+            font.draw(screen, x + 10, y + 6, 13, CYAN, true, "< Quests");
+            let title = font.fit_prefix(14, true, &view.name, w - 180);
+            font.draw(screen, x + 95, y + 6, 14, GOLD, true, title);
+            if self.objective().is_some() {
+                font.draw(
+                    screen,
+                    x + w - 132,
+                    y + h - 25,
+                    13,
+                    CYAN,
+                    true,
+                    "Show on map >",
+                );
+            }
+            let mut ry = y + 36;
+            for (color, text) in self.notes(view) {
+                let mut line = text.as_str();
+                while !line.is_empty() && ry <= y + h - 40 {
+                    let fit = font.fit_prefix(13, false, line, w - 26);
+                    let end = if fit.len() == line.len() {
+                        fit.len()
+                    } else {
+                        fit.rfind(' ').unwrap_or(fit.len())
+                    };
+                    if end == 0 {
+                        break;
+                    }
+                    font.draw(screen, x + 13, ry, 13, color, false, &line[..end]);
+                    line = line[end..].trim_start();
+                    ry += 16;
+                }
+                ry += 7;
+            }
+            return;
+        }
+        let done = self.quests.iter().filter(|q| q.stage == 100).count();
+        font.draw(
+            screen,
+            x + 10,
+            y + 6,
+            14,
+            GOLD,
+            true,
+            &format!("Quest Journal     {done} / {} complete", self.quests.len()),
+        );
+        let offset = self.quests_diary.offset;
+        for (i, q) in self
+            .quests
+            .iter()
+            .skip(offset)
+            .take(Self::QUEST_PANEL_ROWS)
+            .enumerate()
+        {
+            let ry = y + TOP + ROW * i as i32;
+            if i % 2 == 0 {
+                screen.blend_rect(x + 6, ry, w - 12, ROW, WHITE, 14);
+            }
+            let (label, color) = status(q.stage);
+            let name = font.fit_prefix(13, false, &q.name, w - 130);
+            font.draw(
+                screen,
+                x + 13,
+                ry + 2,
+                13,
+                if q.stage == 0 { WHITE } else { color },
+                false,
+                name,
+            );
+            font.draw(screen, x + w - 100, ry + 2, 12, color, false, label);
+        }
+        let last = self.last_quest_page();
+        font.draw(
+            screen,
+            x + 10,
+            y + h - 23,
+            13,
+            if offset > 0 { CYAN } else { GRAY },
+            true,
+            "< Previous",
+        );
+        font.draw(
+            screen,
+            x + w - 65,
+            y + h - 23,
+            13,
+            if offset < last { CYAN } else { GRAY },
+            true,
+            "Next >",
+        );
+        font.draw(
+            screen,
+            x + 175,
+            y + h - 23,
+            13,
+            GOLD,
+            true,
+            &format!(
+                "Page {} / {}",
+                1 + offset / Self::QUEST_PANEL_ROWS,
+                1 + last / Self::QUEST_PANEL_ROWS
+            ),
+        );
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::game::SessionEvent;
+    #[test]
+    fn pages_and_objectives_track_server_updates_without_diaries() {
+        let mut g = GameState::new(None, "World".into(), "player".into());
+        g.quest_open = true;
+        let mut rows: Vec<_> = adventures::all()
+            .map(|q| QuestView {
+                quest: q.id,
+                stage: 0,
+                name: q.name.into(),
+            })
+            .collect();
+        g.handle_event(SessionEvent::QuestList(rows.clone()));
+        let (x, y, w, h) = GameState::quest_rect(765);
+        let pt = |dx: i32, dy: i32| ((x + dx) as f32, (y + dy) as f32);
+        assert!(!g.quest_scroll(765, pt(-1, 5), false));
+        g.journal_press(765, pt(w - 35, h - 15), false);
+        assert_eq!(g.quests_diary.offset, 12);
+        g.journal_press(765, pt(30, TOP + 4), false);
+        assert_eq!(g.quests_diary.selection, Some(rows[12].quest));
+        rows[12].stage = 1;
+        g.handle_event(SessionEvent::QuestList(rows));
+        let q = &g.quests[12];
+        assert!(g.notes(q)[0]
+            .1
+            .contains(adventures::find(q.quest).unwrap().steps[1].label));
+        g.journal_press(765, pt(w - 50, h - 20), false);
+        assert!(g.atlas.take().is_some());
+        g.journal_press(765, pt(40, 10), false);
+        for _ in 0..20 {
+            assert!(g.quest_scroll(765, pt(30, 40), false));
+        }
+        assert_eq!(g.quests_diary.offset, g.last_quest_page());
+        g.journal_press(765, pt(40, h - 10), false);
+        assert_eq!(g.quests_diary.offset, g.last_quest_page() - 12);
+    }
+}

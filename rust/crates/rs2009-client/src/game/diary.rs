@@ -7,6 +7,8 @@ pub(super) struct Panel {
     pub(super) areas: Vec<Area>,
     pub(super) open: bool,
     page: usize,
+    pub(super) offset: usize,
+    pub(super) selection: Option<u8>,
 }
 
 const WIDTH: i32 = 426;
@@ -35,11 +37,15 @@ impl GameState {
         if !(0..w).contains(&dx) || !(0..h).contains(&dy) {
             return (false, None);
         }
-        if right || panel.areas.is_empty() {
+        if right || (panel.open && panel.areas.is_empty()) {
             return (true, None);
         }
         if !panel.open {
-            panel.open = dx >= w - 85 && dy < 24;
+            if dx >= w - 85 && dy < 24 && !panel.areas.is_empty() {
+                panel.open = true;
+            } else {
+                self.quest_press(dx, dy);
+            }
         } else if dy < 26 {
             let n = panel.areas.len();
             if dx < 96 {

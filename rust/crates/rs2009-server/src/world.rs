@@ -24,6 +24,8 @@ use rs2009_protocol::packets::{self, skill_id, GroundItemView, NpcView};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
+use rs2009_protocol::adventures::Kind;
+mod adventures;
 mod bank;
 pub(crate) mod capes;
 pub(crate) mod construction;
@@ -209,6 +211,16 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
             max_hit: 0,
             xp: 0.0,
             retaliates: false,
+        };
+    }
+    if let Some(s) = rs2009_protocol::adventures::actor(npc_id) {
+        let enemy = s.kind == Kind::Defeat;
+        return NpcDef {
+            name: s.label,
+            max_hp: if enemy { 18 } else { 0 },
+            max_hit: if enemy { 3 } else { 0 },
+            xp: if enemy { 18.0 } else { 0.0 },
+            retaliates: enemy,
         };
     }
     match npc_id {
@@ -465,7 +477,8 @@ pub fn is_talkable(npc_id: u16) -> bool {
     if let Some(def) = trails::actor_def(npc_id) {
         return !def.retaliates;
     }
-    rs2009_protocol::exchange::is_clerk(npc_id)
+    rs2009_protocol::adventures::actor(npc_id).is_some_and(|s| s.kind == Kind::Talk)
+        || rs2009_protocol::exchange::is_clerk(npc_id)
         || tutorial::tutor_name(npc_id).is_some()
         || rs2009_protocol::capes::master(npc_id).is_some()
         || hunter::handler(npc_id)
@@ -538,6 +551,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(slayer::CAVERN)
         .chain(hunter::spawns())
         .chain(capes::SPAWNS)
+        .chain(adventures::sites(false))
     {
         let key = (npc_id, position.x, position.y, position.plane);
         if !seen.insert(key) {
@@ -552,6 +566,11 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
                 3
             },
         });
+    }
+    for spawn in &mut out {
+        if adventures::on_site(spawn.npc_id, spawn.position) {
+            spawn.wander_radius = 0;
+        }
     }
     out
 }
@@ -976,6 +995,8 @@ impl WorldState {
                     .chain(hunter::scenery())
                     .chain(magic::scenery())
                     .chain(region::scenery())
+                    .chain(adventures::sites(true))
+                    .chain(adventures::links::links())
                     .map(|(obj_id, position)| LiveObject {
                         obj_id,
                         position,
@@ -2148,6 +2169,16 @@ impl WorldState {
                 self.send_to(username, &[packets::OPCODE_OPEN_BANK]);
                 return true;
             }
+            if self.adventure_route(username, obj_id, pos) {
+                return true;
+            }
+            if self.adventure_event(username, Kind::Inspect, obj_id, pos, 0) {
+                return true;
+            }
+            if rs2009_protocol::adventures::scenery(obj_id).is_some() {
+                self.message(username, "Nothing here relates to your current objectives.");
+                return true;
+            }
             if self.town_service(username, obj_id, pos) {
                 return true;
             }
@@ -2751,6 +2782,7 @@ impl WorldState {
                     .map(|p| p.username.clone())
             }) {
                 self.slayer_kill(&name, npc_id);
+                self.adventure_event(&name, Kind::Defeat, npc_id, pos, 0);
             }
             for (item_id, amount) in roll_npc_drops(npc_id) {
                 self.spawn_ground_item(item_id, amount, pos);
@@ -3089,6 +3121,7 @@ impl WorldState {
                 npc.target = None;
                 removals.push(target_idx);
                 self.slayer_kill(&name, npc_id);
+                self.adventure_event(&name, Kind::Defeat, npc_id, npc_pos, target_idx);
                 // loot: bones (+ sometimes coins) land on the corpse tile
                 for (item_id, amount) in roll_npc_drops(npc_id) {
                     self.spawn_ground_item(item_id, amount, npc_pos);
@@ -5109,6 +5142,13 @@ impl WorldState {
                 self.message(username, "You can't wear that.");
                 return false;
             };
+            if stack.id == 4587 && player.quests.get(&48) != Some(&crate::quests::STAGE_COMPLETE) {
+                self.message(
+                    username,
+                    "Complete Monkey Madness to wield a dragon scimitar.",
+                );
+                return false;
+            }
             if !player.can_wear_cape(stack.id) {
                 self.message(username, "You haven't earned the right to wear that yet.");
                 return false;
@@ -5339,6 +5379,10 @@ impl WorldState {
             self.message(username, "You need to get closer to do that.");
             return true;
         }
+        if self.adventure_event(username, Kind::Talk, npc_id, npc_pos, index) {
+            return true;
+        }
+        let player = &self.players[username];
         if matches!(npc_id, 494 | 495) && player.tutorial_step.is_none() {
             self.players.get_mut(username).unwrap().deposit_only = false;
             self.send_bank_panel(username);
@@ -5488,6 +5532,10 @@ impl WorldState {
         if !crate::quests::actor_quests(npc_id).is_empty() {
             let name = crate::quests::npc_label(npc_id);
             self.message(username, &format!("{name} has nothing to say right now."));
+            return true;
+        }
+        if rs2009_protocol::adventures::actor(npc_id).is_some_and(|s| s.kind == Kind::Talk) {
+            self.message(username, "There's nothing more to discuss right now.");
             return true;
         }
         // not a conversation starter: fall back to an attack
@@ -5675,6 +5723,10 @@ impl WorldState {
         let Some((index, quest, node_id)) = state else {
             return;
         };
+        if let Some(q) = rs2009_protocol::adventures::find(quest) {
+            self.adventure_reply(username, index, q, node_id as usize, option as usize);
+            return;
+        }
         if quest == trails::DIALOGUE {
             self.trail_choice(username, index, node_id, option);
             return;
@@ -5959,14 +6011,7 @@ impl WorldState {
         let Some(player) = self.players.get(username) else {
             return;
         };
-        let views: Vec<packets::QuestView> = crate::quests::QUESTS
-            .iter()
-            .map(|q| packets::QuestView {
-                quest: q.id,
-                stage: *player.quests.get(&q.id).unwrap_or(&0),
-                name: q.name.to_string(),
-            })
-            .collect();
+        let views = player.journal();
         self.send_to(username, &packets::encode_quest_list(&views));
     }
 

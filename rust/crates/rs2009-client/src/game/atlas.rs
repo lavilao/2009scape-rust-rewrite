@@ -44,6 +44,7 @@ pub(crate) struct Atlas {
     plane: u8,
     zoom: f32,
     drag: Option<Point>,
+    objective: Option<&'static rs2009_protocol::adventures::Step>,
     // One plane and zoom, limited to currently visible regions.
     regions: HashMap<(i32, i32), Vec<u32>>,
 }
@@ -113,12 +114,24 @@ impl GameState {
 }
 
 impl Atlas {
+    pub(super) fn objective(
+        player: &LocalPlayer,
+        step: &'static rs2009_protocol::adventures::Step,
+    ) -> Self {
+        Self {
+            center: (step.x.into(), step.y.into()),
+            plane: 0,
+            objective: Some(step),
+            ..Self::new(player)
+        }
+    }
     fn new(player: &LocalPlayer) -> Self {
         Self {
             center: (player.x.into(), player.y.into()),
             plane: player.plane.min(3),
             zoom: 2.0,
             drag: None,
+            objective: None,
             regions: HashMap::new(),
         }
     }
@@ -175,6 +188,15 @@ impl Atlas {
         let (w, h) = (screen.width as i32, screen.height as i32);
         let loading = self.draw_terrain(screen, map);
         self.draw_places(screen, font);
+        if let Some(s) = self.objective.filter(|_| self.plane == 0) {
+            let (x, y) = self.project(w, h, s.x.into(), s.y.into());
+            let c = pack(85, 232, 236);
+            screen.rect_outline(x - 7, y - 7, 15, 15, BLACK);
+            screen.rect_outline(x - 6, y - 6, 13, 13, c);
+            let half = font.width(14, s.label) / 2 + 9;
+            screen.blend_rect(x - half, y + 10, 2 * half, 22, BLACK, 232);
+            draw_centered(screen, font, x, y + 13, 14, c, s.label);
+        }
         if self.plane == player.plane {
             let (x, y) = self.project(w, h, player.x.into(), player.y.into());
             for d in -7i32..=7 {

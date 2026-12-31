@@ -212,6 +212,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub quest_points: u16,
     #[serde(default)]
+    pub tears_at: u64,
+    #[serde(default)]
     pub diaries: Diaries,
     #[serde(default)]
     pub slayer: Slayer,
@@ -338,6 +340,7 @@ impl Default for PlayerSave {
             spellbook: 0,
             quests: Vec::new(),
             quest_points: 0,
+            tears_at: 0,
             diaries: Diaries::default(),
             slayer: Slayer::default(),
             hunter_gear: Vec::new(),
