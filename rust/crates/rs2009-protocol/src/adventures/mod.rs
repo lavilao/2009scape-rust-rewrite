@@ -168,6 +168,7 @@ mod desert;
 mod islands;
 mod kandarin;
 mod misthalin;
+pub mod witch_house;
 pub fn all() -> impl Iterator<Item = &'static Adventure> {
     [
         asgarnia::QUESTS,
@@ -190,6 +191,12 @@ fn index(objects: bool) -> SiteIndex {
             death_plateau::ACTORS
                 .iter()
                 .chain(death_plateau::OBJECTS)
+                .map(|(s, _)| s),
+        )
+        .chain(
+            witch_house::ACTORS
+                .iter()
+                .chain(witch_house::OBJECTS)
                 .map(|(s, _)| s),
         )
         .filter(|s| (s.kind == Kind::Inspect) == objects)

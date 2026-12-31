@@ -1013,7 +1013,7 @@ pub fn depleted_object_id(obj_id: u16) -> Option<u16> {
 /// bones buried, logs lit, raw food cooked, everything else equips.
 pub fn item_action_for(item_id: u16) -> u8 {
     match item_id {
-        3102..=3104 | 3114 => item_action::CHECK,
+        2408 | 3102..=3104 | 3114 => item_action::CHECK,
         1505 => item_action::READ,
         _ if rs2009_protocol::trails::action(item_id).is_some() => item_action::TRAIL,
         6961 | 6962 | 6965 | 1971 => item_action::EAT,
@@ -1066,7 +1066,7 @@ pub fn item_action_for(item_id: u16) -> u8 {
 /// The menu label of an inventory item's primary action (issue #92) —
 /// the real 2009 option names.
 pub fn item_action_label(item_id: u16) -> &'static str {
-    if matches!(item_id, 3102..=3104 | 3114) {
+    if matches!(item_id, 2408 | 3102..=3104 | 3114) {
         return "Read";
     }
     if item_id == 2084 || is_drink_item(item_id) {

@@ -88,6 +88,9 @@ pub struct Player {
     pub ardougne_teleport: bool,
     pub tears_at: u64,
     pub(crate) death_plateau: rs2009_db::saves::DeathPlateau,
+    pub(crate) witch_house: rs2009_db::saves::WitchHouse,
+    pub(crate) witch_mouse_until: u64,
+    pub(crate) witch_experiment: Option<u16>,
     pub unlocked_music: std::collections::BTreeSet<u16>,
     pub diaries: rs2009_db::saves::Diaries,
     pub slayer: rs2009_db::saves::Slayer,
@@ -172,6 +175,10 @@ impl Player {
             save.quests.retain(|&(id, stage)| id != 20 || stage == 100);
             save.death_plateau.source_stages = true;
         }
+        if !save.witch_house.source_stages {
+            save.quests.retain(|&(id, stage)| id != 24 || stage == 100);
+            save.witch_house.source_stages = true;
+        }
         let mut player = Self {
             uid,
             username: username.to_string(),
@@ -231,6 +238,9 @@ impl Player {
             }),
             tears_at: save.tears_at,
             death_plateau: save.death_plateau.clone(),
+            witch_house: save.witch_house.clone(),
+            witch_mouse_until: 0,
+            witch_experiment: None,
             unlocked_music: save.unlocked_music.clone(),
             diaries: save.diaries.clone(),
             slayer: save.slayer,
@@ -322,6 +332,7 @@ impl Player {
             ardougne_teleport: Some(self.ardougne_teleport),
             tears_at: self.tears_at,
             death_plateau: self.death_plateau.clone(),
+            witch_house: self.witch_house.clone(),
             unlocked_music: self.unlocked_music.clone(),
             diaries: self.diaries.clone(),
             slayer: self.slayer,

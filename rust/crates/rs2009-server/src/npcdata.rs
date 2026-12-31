@@ -39,6 +39,26 @@ pub fn spawns() -> &'static [SpawnPoint] {
 
 /// Stats for one NPC id, when the upstream config has it.
 pub fn stats(npc_id: u16) -> Option<NpcStats> {
+    // These quest-only forms were omitted by the original spawn-based extract.
+    // Pinned 88f3482 Server/data/configs/npc_configs.json: lifepoints,
+    // defence_level and strength_level. Use the same native max-hit/XP rules
+    // as the main extract below.
+    if (897..=900).contains(&npc_id) {
+        let form = npc_id - 897;
+        let hp = 21 + 10 * form as i16;
+        return Some(NpcStats {
+            name: [
+                "Witch's experiment",
+                "Witch's experiment (second form)",
+                "Witch's experiment (third form)",
+                "Witch's experiment (fourth form)",
+            ][form as usize],
+            max_hp: hp,
+            max_hit: 1 + u32::from(form),
+            defence: 19 + 10 * form,
+            xp: f64::from(hp) * 1.5,
+        });
+    }
     static STATS: OnceLock<HashMap<u16, NpcStats>> = OnceLock::new();
     STATS.get_or_init(load_stats).get(&npc_id).copied()
 }

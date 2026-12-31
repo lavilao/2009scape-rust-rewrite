@@ -94,6 +94,18 @@ impl GameState {
             }
             return rows;
         };
+        if view.quest == 24 && view.stage != 100 {
+            return vec![
+                (CYAN, "Witch's House: retrieve the boy's ball".into()),
+                (
+                    WHITE,
+                    adventures::witch_house::QUEST.steps[if view.stage == 0 { 0 } else { 10 }]
+                        .text
+                        .into(),
+                ),
+                (GOLD, "Reward: 4 QP and 6,325 Hitpoints XP.".into()),
+            ];
+        }
         if view.quest == adventures::death_plateau::ID && view.stage != 100 {
             let q = &adventures::death_plateau::QUEST;
             let s = &q.steps[usize::from(view.stage).min(26)];
@@ -334,6 +346,42 @@ impl GameState {
 mod tests {
     use super::*;
     use crate::game::SessionEvent;
+    #[test]
+    fn witch_house_journal_shows_source_security_and_four_forms() {
+        assert_eq!(
+            crate::game::item_action_for(2408),
+            rs2009_protocol::packets::item_action::CHECK
+        );
+        assert_eq!(crate::game::item_action_label(2408), "Read");
+        let game = GameState::new(None, "World".into(), "player".into());
+        for stage in [0, 10, 100] {
+            let notes = game
+                .notes(&QuestView {
+                    quest: 24,
+                    stage,
+                    name: "Witch's House".into(),
+                })
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+                .join(" ");
+            if stage == 10 {
+                for text in [
+                    "diary",
+                    "leather gloves",
+                    "cheese",
+                    "magnet",
+                    "fountain",
+                    "four forms",
+                ] {
+                    assert!(notes.contains(text), "missing {text}");
+                }
+            }
+            if stage == 100 {
+                assert!(notes.contains("Quest complete"));
+            }
+        }
+    }
     #[test]
     fn death_plateau_journal_keeps_original_stages_and_path_survey_visible() {
         let game = GameState::new(None, "World".into(), "player".into());

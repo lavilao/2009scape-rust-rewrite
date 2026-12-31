@@ -1018,6 +1018,7 @@ impl WorldState {
                     });
                 }
                 items.extend(adventures::death_plateau::ground_items());
+                items.extend(adventures::witch_house::ground());
                 // condition slice (#75): antipoison + weapon poison on the
                 // Lumbridge Castle kitchen table so the feature is reachable
                 for &(item_id, amount, x, y) in crate::conditions::CONDITION_GROUND_ITEMS {
@@ -1312,6 +1313,7 @@ impl WorldState {
         self.tick_skilling();
         self.tick_farming();
         self.tick_trails();
+        self.witch_tick();
         self.tick_music();
         self.tick_activities(activities::now());
         self.tick_competitions();
@@ -2206,6 +2208,9 @@ impl WorldState {
             }
         }
         if let Some((obj_id, _)) = obj_here {
+            if self.witch_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if self.plateau_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -3564,6 +3569,9 @@ impl WorldState {
 
     /// Starts a melee fight with an NPC (click-attack).
     pub fn attack_npc(&mut self, username: &str, index: u16) -> bool {
+        if !self.witch_can_attack(username, index) {
+            return false;
+        }
         if self
             .players
             .get(username)
@@ -3651,6 +3659,9 @@ impl WorldState {
     /// Picks up a ground item (click on the tile). The player must stand on
     /// or next to the item. Returns true when the item moved to the pack.
     pub fn pickup_item(&mut self, username: &str, x: u16, y: u16, item_id: u16) -> bool {
+        if let Some(result) = self.witch_pickup(username, x, y, item_id) {
+            return result;
+        }
         let Some(player) = self.players.get(username) else {
             return false;
         };
@@ -4085,6 +4096,9 @@ impl WorldState {
             packets::item_action::LIGHT => self.light_item(username, slot),
             packets::item_action::EXTINGUISH => self.extinguish_source(username, slot),
             packets::item_action::CHECK => {
+                if self.witch_read(username, slot) {
+                    return true;
+                }
                 if self.plateau_read(username, slot) {
                     return true;
                 }
@@ -5921,6 +5935,10 @@ impl WorldState {
         let Some((index, quest, node_id)) = state else {
             return;
         };
+        if quest == 24 {
+            self.witch_reply(username, index, node_id, option);
+            return;
+        }
         if quest == 20 {
             self.plateau_reply(username, index, node_id, option);
             return;
@@ -7515,6 +7533,7 @@ impl WorldState {
         rs2009_db::saves::store_save(&self.db, uid, &save).map_err(ServerError::Db)?;
         self.hunter_logout(username);
         self.remove_encounter(username);
+        self.witch_cleanup(username);
         self.players.remove(username);
         self.detach_session(username);
         Ok(true)
