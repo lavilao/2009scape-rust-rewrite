@@ -58,7 +58,7 @@ impl Player {
             }
         }
         for &(skill, need) in q.skills {
-            if self.skills.levels()[skill] < need {
+            if crate::skills::level_for_xp(self.skills.xp[skill]) < need {
                 return Err(format!(
                     "You need level {need} {}.",
                     crate::SKILL_NAMES[skill]
@@ -73,14 +73,14 @@ fn options(w: &WorldState, q: &Adventure, i: usize) -> Vec<String> {
     if !s.answers.is_empty() {
         return s.answers.iter().map(|v| v.to_string()).collect();
     }
+    let lessons = q.lessons_at(i);
+    if !lessons.is_empty() {
+        return lessons
+            .iter()
+            .map(|&(skill, xp)| format!("{} XP in {}", xp, crate::SKILL_NAMES[skill]))
+            .collect();
+    }
     if i + 1 == q.steps.len() {
-        if !q.xp_choice.is_empty() {
-            return q
-                .xp_choice
-                .iter()
-                .map(|&(skill, xp)| format!("{} XP in {}", xp, crate::SKILL_NAMES[skill]))
-                .collect();
-        }
         if !q.item_choice.is_empty() {
             return q
                 .item_choice
@@ -239,7 +239,8 @@ impl WorldState {
                 return;
             }
         } else if choice != 0
-            && (i + 1 < q.steps.len() || q.xp_choice.is_empty() && q.item_choice.is_empty())
+            && q.lessons_at(i).is_empty()
+            && (i + 1 < q.steps.len() || q.item_choice.is_empty())
         {
             return;
         }
@@ -302,8 +303,8 @@ impl WorldState {
             if matches!(q.id, 27 | 209) {
                 p.summoning.cat.get_or_insert_default();
             }
-            for &(skill, xp) in q.xp.iter().chain(q.xp_choice.get(choice)) {
-                self.award_xp(user, skill, xp as f64);
+            for &(skill, xp) in q.xp {
+                self.award_xp(user, skill, q.base_xp(xp));
             }
             self.diary_event(user, super::diary::Event::Quest(q.id));
             self.message(
@@ -317,6 +318,9 @@ impl WorldState {
                 user,
                 &format!("{} - {} ({}, {}).", q.name, next.label, next.x, next.y),
             );
+        }
+        if let Some(&(skill, xp)) = q.lessons_at(i).get(choice) {
+            self.award_xp(user, skill, xp as f64);
         }
         self.send_item_panels(user);
         self.send_quest_list(user);

@@ -238,7 +238,7 @@ impl WorldState {
                     if p.skills.boost_mastery(skill) {
                         frames.push(packets::encode_skill_update(
                             skill,
-                            100,
+                            p.visible_skill_level(skill),
                             p.skills.xp[skill] as i32,
                         ));
                     }
@@ -283,7 +283,11 @@ impl WorldState {
                     }
                     frames.push((
                         name.clone(),
-                        packets::encode_skill_update(skill, 99, p.skills.xp[skill] as i32),
+                        packets::encode_skill_update(
+                            skill,
+                            p.visible_skill_level(skill),
+                            p.skills.xp[skill] as i32,
+                        ),
                     ));
                 }
             }

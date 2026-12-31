@@ -267,3 +267,306 @@ fn scenery_does_not_intercept_existing_facilities() {
         .collect::<Vec<_>>();
     assert!(conflicts.is_empty(), "{conflicts:?}");
 }
+
+#[test]
+fn tourist_lessons_survive_relogin_and_pay_only_on_valid_replies() {
+    use packets::skill_id::{AGILITY, THIEVING};
+    let mut w = world();
+    w.props.xp_rates_enabled = true;
+    w.props.default_xp_rate = 2.0;
+    let q = adventures::find(208).unwrap();
+    let p = w.players.get_mut(USER).unwrap();
+    let initial = p.skills.xp;
+    p.inventory.clear();
+    p.quests.insert(q.id, 7);
+    interact(&mut w, &q.steps[7], 4);
+    assert_eq!(w.players[USER].skills.xp, initial);
+    interact(&mut w, &q.steps[7], 1);
+    w.dialogue_choice(USER, 1);
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    let p = w.players.get_mut(USER).unwrap();
+    let mut expected = initial;
+    expected[AGILITY] += 9300;
+    assert_eq!(p.skills.xp, expected);
+    assert_eq!(
+        p.journal().iter().find(|v| v.quest == q.id).unwrap().stage,
+        8
+    );
+    assert_eq!(p.quest_points, 0);
+    assert_eq!(p.count_item(4611), 0);
+    for _ in 0..28 {
+        assert!(p.add_item(526, 1));
+    }
+    interact(&mut w, &q.steps[8], 3);
+    let p = w.players.get_mut(USER).unwrap();
+    assert_eq!(p.stage(q.id), 8);
+    assert_eq!(p.skills.xp, expected);
+    p.inventory.clear();
+    interact(&mut w, &q.steps[8], 3);
+    w.dialogue_choice(USER, 3);
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    let p = &w.players[USER];
+    expected[THIEVING] += 9300;
+    assert_eq!(p.skills.xp, expected);
+    assert_eq!(p.quest_points, 2);
+    assert_eq!(p.count_item(4611), 1);
+    assert_eq!(
+        p.journal().iter().find(|v| v.quest == q.id).unwrap().stage,
+        STAGE_COMPLETE
+    );
+}
+
+#[test]
+fn tourist_can_repeat_each_skill_for_both_lessons() {
+    use packets::skill_id::{AGILITY, FLETCHING, SMITHING, THIEVING};
+    let mut w = world();
+    w.props.xp_rates_enabled = true;
+    w.props.default_xp_rate = 1.0;
+    let q = adventures::find(208).unwrap();
+    for (choice, skill) in [FLETCHING, AGILITY, SMITHING, THIEVING]
+        .into_iter()
+        .enumerate()
+    {
+        let p = w.players.get_mut(USER).unwrap();
+        p.inventory.clear();
+        p.quests.insert(q.id, 7);
+        let mut expected = p.skills.xp;
+        for step in &q.steps[7..] {
+            interact(&mut w, step, choice as u8);
+            expected[skill] += 4650;
+            assert_eq!(w.players[USER].skills.xp, expected);
+        }
+        assert_eq!(w.players[USER].stage(q.id), STAGE_COMPLETE);
+        assert_eq!(w.players[USER].count_item(4611), 1);
+    }
+}
+
+#[test]
+fn quest_prerequisites_resolve_from_an_empty_journal() {
+    // Isolate quest dependencies and QP gates from training, items and travel.
+    let mut w = world();
+    let p = w.players.get_mut(USER).unwrap();
+    p.skills = SkillSet::from_xp([14_000_000; 24]);
+    assert_eq!(p.quest_points, 0);
+    loop {
+        let completed = p.quests.len();
+        for q in &crate::quests::QUESTS {
+            if p.stage(q.id) == 0
+                && crate::quests::requirement_failure(q, p.quest_points, p.skills.levels())
+                    .is_none()
+            {
+                p.quests.insert(q.id, STAGE_COMPLETE);
+                p.quest_points += q.points;
+            }
+        }
+        for q in adventures::all() {
+            assert!(q.steps.len() < usize::from(STAGE_COMPLETE));
+            if p.stage(q.id) == 0 && p.can_start(q).is_ok() {
+                p.quests.insert(q.id, STAGE_COMPLETE);
+                p.quest_points += q.qp;
+            }
+        }
+        if p.quests.len() == completed {
+            break;
+        }
+    }
+    let blocked: Vec<_> = p
+        .journal()
+        .into_iter()
+        .filter(|v| v.stage != STAGE_COMPLETE)
+        .map(|v| v.quest)
+        .collect();
+    assert_eq!(blocked, [71]);
+    assert_eq!(p.quest_points, 143);
+    let gated = adventures::find(71).unwrap();
+    assert_eq!(gated.min_qp, 270);
+    p.quest_points = 269;
+    assert!(p.can_start(gated).is_err());
+    p.quest_points += 1;
+    assert!(p.can_start(gated).is_ok());
+}
+
+#[test]
+fn heroes_admission_requires_original_quests_points_and_permanent_skills() {
+    let mut w = world();
+    let q = adventures::find(21).unwrap();
+    let p = w.players.get_mut(USER).unwrap();
+    p.quest_points = 55;
+    p.skills = SkillSet::from_xp([14_000_000; 24]);
+    for &required in q.requires {
+        p.quests.insert(required, STAGE_COMPLETE);
+    }
+    assert!(p.can_start(q).is_ok());
+    p.quest_points = 54;
+    assert!(p.can_start(q).is_err());
+    p.quest_points = 55;
+    for &required in q.requires {
+        p.quests.insert(required, 1);
+        assert!(p.can_start(q).is_err(), "missing prerequisite {required}");
+        p.quests.insert(required, STAGE_COMPLETE);
+    }
+    for &(skill, minimum) in q.skills {
+        p.skills.xp[skill] = crate::skills::xp_for_level(minimum) - 1;
+        p.skills = SkillSet::from_xp(p.skills.xp);
+        assert!(
+            p.can_start(q).is_err(),
+            "skill {skill} must reach {minimum}"
+        );
+        p.skills.xp[skill] = crate::skills::xp_for_level(minimum);
+        p.skills = SkillSet::from_xp(p.skills.xp);
+        assert!(p.can_start(q).is_ok());
+        p.skills.drain_level(skill, minimum);
+        assert!(
+            p.can_start(q).is_ok(),
+            "drained skill {skill} retains its base requirement"
+        );
+    }
+}
+
+#[test]
+fn asgarnia_original_item_rewards_and_lamp_choices_survive_relogin() {
+    use packets::skill_id::ATTACK;
+    let mut w = world();
+    w.props.default_xp_rate = 1.0;
+    w.props.xp_rates_enabled = false;
+    w.players.get_mut(USER).unwrap().inventory.clear();
+    for (id, expected) in [
+        (20, vec![(3097, 1)]),
+        (22, vec![(5574, 1)]),
+        (23, vec![(13227, 2)]),
+    ] {
+        let q = adventures::find(id).unwrap();
+        let p = w.players.get_mut(USER).unwrap();
+        p.quests.insert(id, (q.steps.len() - 1) as u8);
+        interact(&mut w, q.steps.last().unwrap(), 0);
+        for (item, n) in expected {
+            assert_eq!(w.players[USER].count_item(item), n, "{}", q.name);
+        }
+    }
+    assert_eq!(w.players[USER].count_item(1458), 0);
+    assert_eq!(w.players[USER].count_item(5575), 0);
+    assert_eq!(w.players[USER].count_item(5576), 0);
+    let spend = |w: &mut WorldState| {
+        let slot = w.players[USER]
+            .inventory
+            .iter()
+            .position(|v| v.id == 13227)
+            .unwrap() as u8;
+        assert!(w.item_action(USER, slot, packets::item_action::RUB));
+        w.dialogue_choice(USER, 0);
+        w.dialogue_choice(USER, 0);
+    };
+    let before = w.players[USER].skills.xp[ATTACK];
+    spend(&mut w);
+    assert_eq!(w.players[USER].skills.xp[ATTACK], before);
+    assert_eq!(w.players[USER].count_item(13227), 2);
+    w.players.get_mut(USER).unwrap().skills = SkillSet::from_xp([14_000_000; 24]);
+    spend(&mut w);
+    assert_eq!(w.players[USER].skills.xp[ATTACK], 14_010_000);
+    assert_eq!(w.players[USER].count_item(13227), 1);
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    assert_eq!(w.players[USER].count_item(13227), 1);
+    spend(&mut w);
+    assert_eq!(w.players[USER].skills.xp[ATTACK], 14_020_000);
+    assert_eq!(w.players[USER].count_item(13227), 0);
+    let q = adventures::find(23).unwrap();
+    interact(&mut w, q.steps.last().unwrap(), 0);
+    assert_eq!(w.players[USER].count_item(13227), 0);
+}
+
+#[test]
+fn troll_reward_requires_space_for_both_nonstackable_lamps() {
+    let mut w = world();
+    let q = adventures::find(23).unwrap();
+    let p = w.players.get_mut(USER).unwrap();
+    p.inventory.clear();
+    for _ in 0..27 {
+        assert!(p.add_item(526, 1));
+    }
+    p.quests.insert(q.id, (q.steps.len() - 1) as u8);
+    let before = p.inventory.clone();
+    interact(&mut w, q.steps.last().unwrap(), 0);
+    assert_eq!(w.players[USER].inventory, before);
+    assert_eq!(w.players[USER].stage(q.id), (q.steps.len() - 1) as u8);
+    assert_eq!(w.players[USER].quest_points, 0);
+    w.players.get_mut(USER).unwrap().inventory.pop();
+    interact(&mut w, q.steps.last().unwrap(), 0);
+    assert_eq!(w.players[USER].count_item(13227), 2);
+    assert_eq!(w.players[USER].stage(q.id), STAGE_COMPLETE);
+}
+
+#[test]
+fn verified_quest_rewards_apply_the_world_rate_and_survive_relogin() {
+    use packets::skill_id::*;
+    let mut w = world();
+    w.props.xp_rates_enabled = true;
+    w.props.default_xp_rate = 2.0;
+    let p = w.players.get_mut(USER).unwrap();
+    p.skills = SkillSet::from_xp([14_000_000; 24]);
+    p.inventory.clear();
+    p.quest_points = 1;
+    let rewards: &[(u8, &[(usize, u32)])] = &[
+        (
+            21,
+            &[
+                (ATTACK, 6150),
+                (DEFENCE, 6150),
+                (STRENGTH, 6150),
+                (HITPOINTS, 6150),
+                (RANGED, 4150),
+                (FISHING, 5450),
+                (COOKING, 5650),
+                (WOODCUTTING, 3150),
+                (FIREMAKING, 3150),
+                (SMITHING, 5450),
+                (MINING, 5150),
+                (HERBLORE, 2650),
+            ],
+        ),
+        (22, &[(PRAYER, 2000), (HERBLORE, 2000), (AGILITY, 2000)]),
+        (40, &[(CRAFTING, 6000), (HITPOINTS, 4000), (DEFENCE, 4000)]),
+        (42, &[(STRENGTH, 44_000)]),
+        (43, &[(SLAYER, 10_000)]),
+        (
+            44,
+            &[
+                (STRENGTH, 5625),
+                (DEFENCE, 5625),
+                (ATTACK, 5625),
+                (HITPOINTS, 5625),
+                (FISHING, 5625),
+                (THIEVING, 5625),
+                (AGILITY, 5625),
+                (CRAFTING, 5625),
+                (FLETCHING, 5625),
+                (WOODCUTTING, 5625),
+            ],
+        ),
+        (45, &[(RANGED, 9324), (MAGIC, 9324), (STRENGTH, 9324)]),
+        (47, &[(STRENGTH, 20_000)]),
+    ];
+    for &(id, gains) in rewards {
+        let q = adventures::find(id).unwrap();
+        let p = w.players.get_mut(USER).unwrap();
+        let mut expected = p.skills.xp;
+        for &(skill, xp) in gains {
+            expected[skill] += xp;
+        }
+        p.quests.insert(id, (q.steps.len() - 1) as u8);
+        interact(&mut w, q.steps.last().unwrap(), 0);
+        assert_eq!(w.players[USER].stage(id), STAGE_COMPLETE);
+        assert_eq!(w.players[USER].skills.xp, expected, "{}", q.name);
+        interact(&mut w, q.steps.last().unwrap(), 0);
+        assert_eq!(w.players[USER].skills.xp, expected);
+    }
+    let expected = w.players[USER].skills.xp;
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    assert_eq!(w.players[USER].skills.xp, expected);
+    for &(id, _) in rewards {
+        assert_eq!(w.players[USER].stage(id), STAGE_COMPLETE);
+    }
+}

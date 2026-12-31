@@ -12,9 +12,11 @@
 //! (`IsaacCipher::decode_cipher`) while incoming opcodes use the +50 stream
 //! (`IsaacCipher::encode_cipher`) — the mirrors of the server's pair.
 
+mod action_sequence;
 mod actor_heading;
 pub mod app;
 pub mod audio;
+mod bitmap_font;
 pub mod camera3;
 pub mod game;
 mod hud_icons;

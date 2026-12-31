@@ -133,6 +133,15 @@ pub(crate) enum Orb {
 }
 
 impl Orb {
+    fn value_center(self) -> i32 {
+        // Interfaces 747–749 use x=31, width=24. Interface 750 uses x=29.
+        if self == Self::Run {
+            41
+        } else {
+            43
+        }
+    }
+
     pub(crate) fn bounds(self, width: i32) -> [i32; 4] {
         // Interface 746:13–16 are right-anchored within its minimap container.
         let (right, top) = match self {
@@ -150,6 +159,51 @@ fn disc(screen: &mut Screen, cx: i32, cy: i32, radius: i32, color: u32) {
         let half = ((radius * radius - y * y) as f32).sqrt() as i32;
         screen.fill_rect(cx - half, cy + y, 2 * half + 1, 1, color);
     }
+}
+
+/// Live skill packets carry remaining points and cumulative XP separately.
+/// Boosts can exceed the permanent level, while the meter stays full.
+pub(crate) fn resource_percent(current: u8, xp: i32) -> u8 {
+    ((u32::from(current) * 100 / u32::from(resource_base_level(xp))).min(100)) as u8
+}
+
+fn resource_base_level(xp: i32) -> u8 {
+    static THRESHOLDS: std::sync::OnceLock<[u32; 99]> = std::sync::OnceLock::new();
+    let thresholds = THRESHOLDS
+        .get_or_init(|| std::array::from_fn(|i| crate::skills::xp_for_level(i as u8 + 1)));
+    thresholds
+        .partition_point(|&minimum| minimum <= xp.max(0) as u32)
+        .max(1) as u8
+}
+
+/// Script 817 computes this directly from points, before rounding a percentage.
+pub(crate) fn resource_fill_height(current: u8, xp: i32) -> u8 {
+    ((u32::from(current) * 31 / u32::from(resource_base_level(xp))).min(31)) as u8
+}
+
+fn draw_fill(
+    screen: &mut Screen,
+    fill: &rs2009_protocol::cache::SpritePack,
+    empty: &rs2009_protocol::cache::SpritePack,
+    x: i32,
+    y: i32,
+    filled_height: u8,
+) -> bool {
+    if [fill, empty].iter().any(|pack| {
+        !pack
+            .children
+            .first()
+            .is_some_and(|child| child.width > 0 && child.height > 0)
+    }) {
+        return false;
+    }
+    // Interfaces 747–749 draw the full colored sprite and cover its top with
+    // the textured empty sprite. Script 817 resizes that tiled overlay on its
+    // 31px canvas, retaining each child's authored transparent padding.
+    SpriteCache::draw(screen, fill, 0, x, y);
+    let bottom = y + 31 - i32::from(filled_height.min(31));
+    SpriteCache::draw_where(screen, empty, 0, x, y, |_, py| py < bottom);
+    true
 }
 
 pub(crate) fn draw_map_frame(
@@ -224,6 +278,7 @@ pub(crate) fn draw_orb(
     [x, y, w, h]: [i32; 4],
     value: u8,
     percent: u8,
+    filled_height: u8,
     enabled: bool,
 ) {
     // Interfaces 747–750 use one run graphic and three layered orbs.
@@ -238,8 +293,12 @@ pub(crate) fn draw_orb(
             Orb::Summoning => (1244, 1200, 6),
             Orb::Run => unreachable!(),
         };
+        let fill = sprites.pack(orb_fill);
+        let empty = sprites.pack(1245);
         sprites.draw_pack(screen, 1206, 0, x, y)
-            && sprites.draw_pack(screen, orb_fill, 0, x + 1, y + 1)
+            && fill.zip(empty).is_some_and(|(fill, empty)| {
+                draw_fill(screen, &fill, &empty, x + 1, y + 1, filled_height)
+            })
             && sprites.draw_pack(screen, icon, 0, x + icon_x, y + 7)
     };
     if !shown {
@@ -262,27 +321,142 @@ pub(crate) fn draw_orb(
         disc(screen, cx, cy, 16, BLACK);
         disc(screen, cx, cy, 15, pack(177, 141, 88));
         disc(screen, cx, cy, 13, pack(50, 39, 29));
-        disc(screen, cx, cy, 12, fill);
+        let top = cy + 12 - 24 * i32::from(percent.min(100)) / 100;
+        for dy in -12i32..=12 {
+            if cy + dy >= top && percent > 0 {
+                let half = ((144 - dy * dy) as f32).sqrt() as i32;
+                screen.fill_rect(cx - half, cy + dy, half * 2 + 1, 1, fill);
+            }
+        }
         draw_centered(screen, font, cx, cy - 6, 10, WHITE, label);
     }
     let text = value.to_string();
-    let center = x + if shown { 42 } else { 44 };
+    let center = x + if shown { orb.value_center() } else { 44 };
     let top = y + if shown { 15 } else { 10 };
     let color = value_color(percent);
+    if shown
+        && sprites.draw_hud_number(
+            screen,
+            [x + orb.value_center() - 12, y + 15, 24, 14],
+            value,
+            color,
+        )
+    {
+        return;
+    }
     draw_centered(screen, font, center + 1, top + 1, 12, BLACK, &text);
     draw_centered(screen, font, center, top, 12, color, &text);
 }
 
 fn value_color(percent: u8) -> u32 {
-    let v = u16::from(percent.min(100));
-    let red = (((100 - v) * 255) / 50).min(255) as u8;
-    let green = ((v * 255) / 50).min(255) as u8;
-    pack(red, green, 0)
+    // Stat script 805 and run-energy script 806 use the same four bands.
+    match percent {
+        0..=25 => pack(255, 0, 0),
+        26..=50 => pack(255, 152, 31),
+        51..=75 => pack(255, 255, 0),
+        _ => pack(0, 255, 0),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn resource_meter_uses_permanent_level_and_caps_boosts() {
+        let xp = crate::skills::xp_for_level(50) as i32;
+        assert_eq!(resource_percent(50, xp), 100);
+        assert_eq!(resource_percent(25, xp), 50);
+        assert_eq!(resource_percent(0, xp), 0);
+        assert_eq!(resource_percent(51, xp), 100);
+        assert_eq!(resource_percent(1, -1), 100);
+        assert_eq!(resource_percent(99, i32::MAX), 100);
+    }
+
+    #[test]
+    fn authored_fill_uses_the_textured_empty_overlay_and_canvas_padding() {
+        use rs2009_protocol::cache::{SpriteChild, SpritePack};
+        let fill = SpritePack {
+            max_width: 31,
+            max_height: 31,
+            palette: vec![0, 0x00ff0000],
+            children: vec![SpriteChild {
+                offset_x: 2,
+                offset_y: 2,
+                width: 3,
+                height: 27,
+                pixels: [0, 1, 1].repeat(27),
+                alpha: None,
+            }],
+        };
+        let mut empty = fill.clone();
+        empty.palette[1] = 0x000000ff;
+        let background = pack(17, 31, 47);
+        for filled in [0, 1, 15, 30, 31, 255] {
+            let mut screen = Screen::new(40, 40);
+            screen.buf.fill(background);
+            assert!(draw_fill(&mut screen, &fill, &empty, 3, 4, filled));
+            for row in 0..31 {
+                assert_eq!(screen.buf[(4 + row) * screen.width + 5], background);
+                let expected = if !(2..29).contains(&row) {
+                    background
+                } else if row < 31 - usize::from(filled.min(31)) {
+                    pack(0, 0, 255)
+                } else {
+                    pack(255, 0, 0)
+                };
+                assert_eq!(screen.buf[(4 + row) * screen.width + 6], expected);
+            }
+        }
+    }
+
+    #[test]
+    fn fill_height_is_rounded_directly_from_the_current_and_base_levels() {
+        for base in 1..=99 {
+            let xp = crate::skills::xp_for_level(base) as i32;
+            for current in 0..=255 {
+                assert_eq!(
+                    resource_fill_height(current, xp),
+                    (31 * u32::from(current) / u32::from(base)).min(31) as u8
+                );
+            }
+        }
+        let xp = crate::skills::xp_for_level(6) as i32;
+        assert_eq!(resource_percent(1, xp), 16);
+        assert_eq!(resource_fill_height(1, xp), 5);
+        assert_eq!(31 * u16::from(resource_percent(1, xp)) / 100, 4);
+    }
+
+    #[test]
+    fn fallback_orb_retains_its_ring_and_drains_from_the_top() {
+        let mut sprites = SpriteCache::default();
+        let mut font = Font::embedded();
+        let mut images = Vec::new();
+        for percent in [0, 50, 100] {
+            let mut screen = Screen::new(80, 50);
+            draw_orb(
+                &mut sprites,
+                &mut screen,
+                &mut font,
+                Orb::Health,
+                [5, 5, 57, 34],
+                5,
+                percent,
+                (31 * u16::from(percent) / 100) as u8,
+                false,
+            );
+            images.push(screen);
+        }
+        let sample = |image: &Screen, x: usize, y: usize| image.buf[y * image.width + x];
+        let (x, y) = (11, 17);
+        assert_eq!(sample(&images[0], x, y), sample(&images[1], x, y));
+        assert_ne!(sample(&images[1], x, y), sample(&images[2], x, y));
+        assert_ne!(sample(&images[0], x, y + 10), sample(&images[1], x, y + 10));
+        assert_eq!(sample(&images[1], x, y + 10), sample(&images[2], x, y + 10));
+        for image in &images {
+            assert_eq!(sample(image, 6, 22), pack(177, 141, 88));
+        }
+    }
 
     #[test]
     fn chatbox_fallback_fits_above_gameplay_tabs_at_small_and_large_sizes() {
@@ -338,11 +512,80 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the user's revision-530 cache in RS2009_CACHE"]
+    fn real_orb_fills_match_the_original_canvas_overlay() {
+        let dir = std::env::var("RS2009_CACHE").expect("RS2009_CACHE");
+        let mut sprites = SpriteCache::new(Some(std::path::Path::new(&dir)));
+        let background = pack(17, 31, 47);
+        let empty = sprites.pack(1245).expect("real empty orb overlay");
+        assert_eq!((empty.max_width, empty.max_height), (31, 31));
+        let mask = &empty.children[0];
+        assert_eq!(
+            (mask.offset_x, mask.offset_y, mask.width, mask.height),
+            (2, 2, 27, 27)
+        );
+        for group in [1208, 1209, 1244] {
+            let fill = sprites.pack(group).expect("real orb fill");
+            assert_eq!((fill.max_width, fill.max_height), (31, 31));
+            let child = &fill.children[0];
+            assert_eq!(
+                (child.offset_x, child.offset_y, child.width, child.height),
+                (2, 2, 27, 27)
+            );
+            for filled in 0..=31 {
+                let mut screen = Screen::new(40, 40);
+                screen.buf.fill(background);
+                assert!(draw_fill(&mut screen, &fill, &empty, 3, 4, filled));
+                let mut expected = vec![background; 40 * 40];
+                // Interface 747/748/749 layer the colored child, then the empty
+                // graphic tiled inside the top (31 - filled) rows of its canvas.
+                for (pack, overlay) in [(&*fill, false), (&*empty, true)] {
+                    let c = &pack.children[0];
+                    assert!(c.alpha.is_none());
+                    for sy in 0..usize::from(c.height) {
+                        for sx in 0..usize::from(c.width) {
+                            let canvas_y = usize::from(c.offset_y) + sy;
+                            if overlay && canvas_y >= 31 - usize::from(filled) {
+                                continue;
+                            }
+                            let index = c.pixels[sy * usize::from(c.width) + sx];
+                            if index != 0 {
+                                let px = 3 + usize::from(c.offset_x) + sx;
+                                let py = 4 + canvas_y;
+                                expected[py * 40 + px] =
+                                    pack.palette[usize::from(index)] | 0xff000000;
+                            }
+                        }
+                    }
+                }
+                assert_eq!(screen.buf, expected, "group {group}, filled {filled}");
+            }
+        }
+        for group in [423, 1206, 1457] {
+            let sprite = sprites.pack(group).expect("real orb ring or run button");
+            assert_eq!((sprite.max_width, sprite.max_height), (57, 34));
+        }
+        for group in [1197, 1198, 1200] {
+            let sprite = sprites.pack(group).expect("real orb icon");
+            assert_eq!((sprite.max_width, sprite.max_height), (20, 20));
+        }
+    }
+
+    #[test]
     fn orb_positions_anchor_to_the_right_and_low_values_turn_red() {
+        assert_eq!(Orb::Health.value_center(), 43);
+        assert_eq!(Orb::Prayer.value_center(), 43);
+        assert_eq!(Orb::Summoning.value_center(), 43);
+        assert_eq!(Orb::Run.value_center(), 41);
         assert_eq!(Orb::Run.bounds(765), [565, 107, 57, 34]);
         assert_eq!(Orb::Run.bounds(1024), [824, 107, 57, 34]);
         assert_eq!(value_color(0), 0xffff0000);
-        assert_eq!(value_color(50), 0xffffff00);
+        assert_eq!(value_color(25), 0xffff0000);
+        assert_eq!(value_color(26), 0xffff981f);
+        assert_eq!(value_color(50), 0xffff981f);
+        assert_eq!(value_color(51), 0xffffff00);
+        assert_eq!(value_color(75), 0xffffff00);
+        assert_eq!(value_color(76), 0xff00ff00);
         assert_eq!(value_color(100), 0xff00ff00);
     }
 }

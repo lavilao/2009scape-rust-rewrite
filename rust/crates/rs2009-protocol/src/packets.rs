@@ -460,6 +460,85 @@ pub fn decode_player_sequence(payload: &[u8]) -> Result<u16, &'static str> {
     ))
 }
 
+/// Native spell action with server-selected non-musical index-4 effects.
+/// Delays are 20 ms client cycles, counted from receipt of this action.
+/// The ordinary player-sequence packet remains unchanged.
+pub const OPCODE_SPELL_SEQUENCE: u8 = 130;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SpellSequence {
+    pub sequence: u16,
+    pub cast_sound: u16,
+    pub impact_sound: u16,
+    pub cast_delay: u16,
+    pub impact_delay: u16,
+    pub repeats: u8,
+}
+impl SpellSequence {
+    pub fn frame(self) -> Vec<u8> {
+        let mut frame = vec![OPCODE_SPELL_SEQUENCE];
+        for value in [
+            self.sequence,
+            self.cast_sound,
+            self.impact_sound,
+            self.cast_delay,
+            self.impact_delay,
+        ] {
+            frame.extend(value.to_be_bytes());
+        }
+        frame.push(self.repeats);
+        frame
+    }
+
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        let [a, b, c, d, e, f, g, h, i, j, repeats] = *payload else {
+            return None;
+        };
+        if repeats == 0 {
+            return None;
+        }
+        Some(Self {
+            sequence: u16::from_be_bytes([a, b]),
+            cast_sound: u16::from_be_bytes([c, d]),
+            impact_sound: u16::from_be_bytes([e, f]),
+            cast_delay: u16::from_be_bytes([g, h]),
+            impact_delay: u16::from_be_bytes([i, j]),
+            repeats,
+        })
+    }
+}
+
+#[test]
+fn spell_sequence_round_trip_keeps_effects_repeats_and_long_delays() {
+    let action = SpellSequence {
+        sequence: 711,
+        cast_sound: 220,
+        impact_sound: 221,
+        cast_delay: 20,
+        impact_delay: 320,
+        repeats: 1,
+    };
+    assert_eq!(action.frame()[0], OPCODE_SPELL_SEQUENCE);
+    assert_eq!(SpellSequence::decode(&action.frame()[1..]), Some(action));
+    let repeated = SpellSequence {
+        repeats: 3,
+        ..action
+    };
+    assert_eq!(
+        SpellSequence::decode(&repeated.frame()[1..]),
+        Some(repeated)
+    );
+    for len in 0..11 {
+        assert_eq!(SpellSequence::decode(&action.frame()[1..1 + len]), None);
+    }
+    assert_eq!(SpellSequence::decode(&[0; 11]), None);
+    assert_eq!(SpellSequence::decode(&[0; 12]), None);
+    assert_eq!(
+        decode_player_sequence(&encode_player_sequence(711)[1..]),
+        Ok(711)
+    );
+}
+
 /// Skill id constants for [`encode_skill_update`].
 pub mod skill_id {
     pub const ATTACK: usize = 0;

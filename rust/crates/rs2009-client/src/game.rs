@@ -139,6 +139,10 @@ pub enum SessionEvent {
     Nearby(Vec<rs2009_protocol::packets::NearbyPlayer>),
     Speech(String, String),
     PlayerSequence(u16),
+    SpellSequence(rs2009_protocol::packets::SpellSequence),
+    PlayerSequenceDelayed(u16, u8),
+    RemoteSequence(String, u16),
+    RemoteSequenceDelayed(String, u16, u8),
     OpenBank,
     BankStatus(rs2009_protocol::bank::Status),
     Intro {
@@ -1180,6 +1184,8 @@ pub struct EntityAnim {
     frame: usize,
     frame_cycles: f32,
     finished: bool,
+    action: crate::action_sequence::ActionSequence,
+    queued_actions: VecDeque<(u16, u8)>,
     /// Last accepted movement update. The native server sends each step,
     /// even when two running steps arrive in the same redraw.
     last_pos: Option<(u16, u16, u8)>,
@@ -1218,6 +1224,8 @@ impl EntityAnim {
             frame: 0,
             frame_cycles: 0.0,
             finished: false,
+            action: Default::default(),
+            queued_actions: VecDeque::new(),
             last_pos: None,
             origin: (0, 0),
             steps: VecDeque::new(),
@@ -1326,7 +1334,7 @@ impl EntityAnim {
         }
     }
 
-    /// Starts the attack animation (one-shot, then back to movement).
+    /// Requests the attack sequence, using its cache replay settings.
     pub fn play_attack(&mut self) {
         if let Some(sequence) = self.attack {
             self.play_action(sequence);
@@ -1334,6 +1342,7 @@ impl EntityAnim {
     }
 
     pub fn play_action(&mut self, sequence: u16) {
+        self.queued_actions.push_back((sequence, 0));
         if sequence == u16::MAX {
             self.seq_id = None;
             self.state = AnimState::Idle;
@@ -1346,9 +1355,32 @@ impl EntityAnim {
         self.finished = false;
     }
 
+    fn play_action_with_cache(&mut self, sequence: u16, delay: u8, seqs: &mut ModelCache) {
+        self.queued_actions.push_back((sequence, delay));
+        self.apply_actions(seqs);
+    }
+
+    fn apply_actions(&mut self, seqs: &mut ModelCache) {
+        while let Some((id, delay)) = self.queued_actions.pop_front() {
+            let definition = seqs.seq(id).unwrap_or_default();
+            if self.action.request(id, delay, definition) {
+                self.seq_id = self.action.id();
+                self.state = if self.seq_id.is_some() {
+                    AnimState::Attack
+                } else {
+                    AnimState::Idle
+                };
+                self.frame = self.action.visible_frame().map_or(0, |(frame, _)| frame);
+                self.frame_cycles = 0.0;
+                self.finished = false;
+            }
+        }
+    }
+
     /// Advances `delta_ms` of client time (20 ms client cycles, like the
     /// period clients), switching idle/walk on movement and looping
-    /// movement animations; one-shot (attack/death) sequences play once.
+    /// movement animations. Actions use their cache replay settings, while
+    /// death sequences play once.
     /// Returns the current keyframe as (skeleton id, frame index).
     pub fn update(
         &mut self,
@@ -1356,7 +1388,20 @@ impl EntityAnim {
         delta_ms: f32,
         seqs: &mut ModelCache,
     ) -> Option<(u16, u16)> {
-        let one_shot = matches!(self.state, AnimState::Attack | AnimState::Dead);
+        self.apply_actions(seqs);
+        self.action.advance(delta_ms);
+        self.heading.advance(delta_ms);
+        if let Some((frame, id)) = self.action.visible_frame() {
+            self.seq_id = self.action.id();
+            self.frame = frame;
+            self.state = AnimState::Attack;
+            return Some(((id >> 16) as u16, id as u16));
+        }
+        if self.state == AnimState::Attack {
+            self.state = AnimState::Idle;
+            self.seq_id = None;
+        }
+        let one_shot = self.state == AnimState::Dead;
         if !one_shot {
             let want = self.movement_sequence(pos_changed);
             if want != self.seq_id {
@@ -1366,7 +1411,6 @@ impl EntityAnim {
                 self.finished = false;
             }
         }
-        self.heading.advance(delta_ms);
         let seq_id = self.seq_id?;
         let Some(seq) = seqs.seq(seq_id) else {
             self.state = AnimState::Idle;
@@ -1800,7 +1844,32 @@ impl GameState {
                 );
                 self.speech.insert(name, (strip_colour_tags(&text), 3000.0));
             }
-            SessionEvent::PlayerSequence(sequence) => self.player_anim.play_action(sequence),
+            SessionEvent::PlayerSequence(sequence) => {
+                self.player_anim
+                    .play_action_with_cache(sequence, 0, &mut self.models);
+            }
+            SessionEvent::SpellSequence(action) => {
+                self.player_anim
+                    .play_action_with_cache(action.sequence, 0, &mut self.models);
+            }
+            SessionEvent::PlayerSequenceDelayed(sequence, delay) => {
+                self.player_anim
+                    .play_action_with_cache(sequence, delay, &mut self.models);
+            }
+            SessionEvent::RemoteSequence(name, sequence) => {
+                if let Some(player) = self.others.get_mut(&name) {
+                    player
+                        .anim
+                        .play_action_with_cache(sequence, 0, &mut self.models);
+                }
+            }
+            SessionEvent::RemoteSequenceDelayed(name, sequence, delay) => {
+                if let Some(player) = self.others.get_mut(&name) {
+                    player
+                        .anim
+                        .play_action_with_cache(sequence, delay, &mut self.models);
+                }
+            }
             SessionEvent::Options(options) => self.apply_options(options),
             SessionEvent::Music(ids) => self.jukebox.sync(ids),
             SessionEvent::Intro { step, design } => {
@@ -4528,14 +4597,51 @@ impl GameState {
             crate::app::draw_centered(screen, font, x + w / 2, y + (h - 15) / 2, 11, GOLD, "Map");
         }
         use rs2009_protocol::packets::skill_id;
-        for (orb, value, percent, enabled) in [
-            (Orb::Health, self.player.hitpoints_level, 100, false),
-            (Orb::Prayer, self.skills[skill_id::PRAYER].level, 100, false),
-            (Orb::Run, self.run_energy, self.run_energy, self.run_enabled),
+        for (orb, value, percent, filled_height, enabled) in [
+            (
+                Orb::Health,
+                self.player.hitpoints_level,
+                hud_icons::resource_percent(
+                    self.player.hitpoints_level,
+                    self.skills[skill_id::HITPOINTS].xp,
+                ),
+                hud_icons::resource_fill_height(
+                    self.player.hitpoints_level,
+                    self.skills[skill_id::HITPOINTS].xp,
+                ),
+                false,
+            ),
+            (
+                Orb::Prayer,
+                self.skills[skill_id::PRAYER].level,
+                hud_icons::resource_percent(
+                    self.skills[skill_id::PRAYER].level,
+                    self.skills[skill_id::PRAYER].xp,
+                ),
+                hud_icons::resource_fill_height(
+                    self.skills[skill_id::PRAYER].level,
+                    self.skills[skill_id::PRAYER].xp,
+                ),
+                false,
+            ),
+            (
+                Orb::Run,
+                self.run_energy,
+                self.run_energy,
+                31,
+                self.run_enabled,
+            ),
             (
                 Orb::Summoning,
                 self.skills[skill_id::SUMMONING].level,
-                100,
+                hud_icons::resource_percent(
+                    self.skills[skill_id::SUMMONING].level,
+                    self.skills[skill_id::SUMMONING].xp,
+                ),
+                hud_icons::resource_fill_height(
+                    self.skills[skill_id::SUMMONING].level,
+                    self.skills[skill_id::SUMMONING].xp,
+                ),
                 false,
             ),
         ] {
@@ -4551,6 +4657,7 @@ impl GameState {
                 rect,
                 value,
                 percent,
+                filled_height,
                 enabled,
             );
         }
@@ -4775,6 +4882,32 @@ mod tests {
         assert_eq!(s.npcs[&1].hp_pct, 40);
         s.handle_event(SessionEvent::NpcRemove(1));
         assert!(!s.npcs.contains_key(&1));
+    }
+
+    #[test]
+    fn remote_sequences_preserve_local_animation_and_survive_position_updates() {
+        let mut s = state();
+        let mut bob = rs2009_protocol::packets::NearbyPlayer {
+            name: "bob".into(),
+            x: 3224,
+            y: 3218,
+            plane: 0,
+            design: Default::default(),
+        };
+        s.handle_event(SessionEvent::Nearby(vec![bob.clone()]));
+        s.handle_event(SessionEvent::PlayerSequence(625));
+        s.handle_event(SessionEvent::RemoteSequence("bob".into(), 879));
+        assert_eq!(s.player_anim.seq_id, Some(625));
+        assert_eq!(s.others["bob"].anim.seq_id, Some(879));
+        bob.x += 1;
+        s.handle_event(SessionEvent::Nearby(vec![bob]));
+        assert_eq!(s.others["bob"].anim.seq_id, Some(879));
+        s.handle_event(SessionEvent::RemoteSequence("bob".into(), u16::MAX));
+        assert_eq!(s.others["bob"].anim.seq_id, None);
+        assert_eq!(s.player_anim.seq_id, Some(625));
+        s.handle_event(SessionEvent::Nearby(Vec::new()));
+        s.handle_event(SessionEvent::RemoteSequence("bob".into(), 879));
+        assert!(s.others.is_empty());
     }
 
     #[test]

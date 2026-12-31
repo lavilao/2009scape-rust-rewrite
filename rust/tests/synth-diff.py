@@ -4,6 +4,7 @@
 import argparse
 import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 from struct import pack
@@ -79,6 +80,8 @@ def cases():
     yield 'gate-and-modulation', [fixture(2, modulate=True, gate=True)]
     yield 'clipping-and-offset', [fixture(1, start=18)] * 3 + [fixture(4, start=9)]
     yield 'too-short', [fixture(1, duration=9)]
+    yield 'long-instrument', [fixture(2, duration=6500)]
+    yield 'wide-end-offset', [fixture(1, duration=1000, start=65000)]
     yield 'fixed-filter', [fixture(3, filt=pack('>BHHBHH', 0x10, 90, 90, 0, 3891, 4991))]
     for mask in (0x01, 0x20, 0x12, 0x44):
         # Sweep one pair in each populated bank. Remaining pairs stay fixed.
@@ -91,7 +94,7 @@ def cases():
         yield f'sweep-{mask:02x}', [fixture(4, duration=155, filt=filt)]
 
 
-def compare(source, work):
+def compare(source, work, effects=None, cargo_config=()):
     files = []
     for name in ('SynthSound', 'SynthInstrument', 'SynthFilter', 'SynthEnvelope'):
         path = work / (name + '.java')
@@ -108,19 +111,35 @@ def compare(source, work):
         path = work / (name + '.sfx')
         path.write_bytes(b''.join(sounds) + bytes(10 - len(sounds) + 4))
         inputs.append(path)
+    generated = len(inputs)
+    if effects is not None:
+        supplied = sorted(effects.glob('*.sfx'))
+        if not supplied:
+            raise ValueError('effects directory contains no .sfx definitions')
+        for index, original in enumerate(supplied):
+            path = work / f'local-{index:04d}.sfx'
+            shutil.copyfile(original, path)
+            inputs.append(path)
     subprocess.run(['java', '-cp', work, 'rt4.Compare', *inputs], check=True, cwd=work)
-    subprocess.run(['cargo', 'test', '--locked', '-p', 'rs2009-client', '--lib',
+    config_args = [arg for config in cargo_config for arg in ('--config', config)]
+    subprocess.run(['cargo', 'test', '--locked', *config_args, '-p', 'rs2009-client', '--lib',
                     'audio::effects::synth::tests::java_samples', '--', '--ignored', '--exact'],
                    env={**os.environ, 'RS2009_SYNTH_FIXTURES': str(work)},
                    cwd=Path(__file__).resolve().parents[1], check=True)
     total = sum(p.stat().st_size for p in work.glob("*.pcm"))
     if int((work / 'matched').read_text()) != total:
         raise ValueError('Rust did not compare all generated samples')
-    print(f'Matched {len(inputs)} generated effects, {total} samples')
+    print(f'Matched {generated} generated and {len(inputs) - generated} local effects, {total} samples')
 
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('checkout', type=Path, help='trusted local 2009Scape source checkout')
+    parser.add_argument('--effects', type=Path,
+                        help='local directory of authorized non-musical .sfx definitions')
+    parser.add_argument('--cargo-config', action='append', default=[],
+                        help='repeatable cargo configuration override')
+    args = parser.parse_args()
     with TemporaryDirectory() as tmp:
-        compare(parser.parse_args().checkout / 'Client reference/client/src/main/java/rt4', Path(tmp))
+        compare(args.checkout / 'Client reference/client/src/main/java/rt4', Path(tmp),
+                args.effects, args.cargo_config)

@@ -82,7 +82,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         inspect(61708, "Display cabinet", 2648, 3327, "Retrieve the totem and wrap it in the spare packing cloth.").trade(&[], &[(1857, 1)]),
         kangai("The carving is back where it belongs. Tonight we celebrate.").trade(&[(1857, 1)], &[]),
     ]).gates(0, &[], &[(THIEVING, 21)]),
-    quest(NATURE_SPIRIT, "Nature Spirit", 2, &[(DEFENCE, 3_000), (HITPOINTS, 2_000)], &[], &[
+    quest(NATURE_SPIRIT, "Nature Spirit", 2, &[(CRAFTING, 3_000), (HITPOINTS, 2_000), (DEFENCE, 2_000)], &[], &[
         drezel("Food spoils on the swamp road. Find the hermit Filliman at his grotto."),
         inspect(61709, "Grotto bridge", 3440, 3336, "Under a washing bowl lies a mirror, still bright despite the mud."),
         talk(61772, "Filliman Tarlock", 3441, 3338, "I cast no reflection! Read my diary. There must be a way to help."),
@@ -107,7 +107,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         talk(61774, "Lord Rologarth", 3552, 3552, "The doctor stole my castle. Slip the ring of charos from his pocket."),
         doctor("My keys are still here. Wait, where did I put that ring?"),
     ]).gates(0, &[NATURE_SPIRIT], &[(CRAFTING, 20), (THIEVING, 25)]),
-    quest(HAUNTED_MINE, "Haunted Mine", 2, &[], &[(4081, 1)], &[
+    quest(HAUNTED_MINE, "Haunted Mine", 2, &[(STRENGTH, 22_000)], &[(4081, 1)], &[
         zealot("Something haunts the mine. Borrow my key and find a shard of salve."),
         inspect(61718, "Abandoned cart", 3441, 3231, "Climb over the stalled cart and follow the rails to a patch of fungus."),
         inspect(61719, "Glowing fungus", 3435, 3224, "Load a glowing fungus into the little cart before crossing the water."),
@@ -119,7 +119,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         inspect(61722, "Salve outcrop", 3438, 3212, "Chip a bright shard from the vein and thread it onto a cord."),
         zealot("Keep the amulet. Its light belongs with someone willing to face the dead."),
     ]).gates(0, &[NATURE_SPIRIT], &[(AGILITY, 15), (CRAFTING, 35)]),
-    quest(43, "Lair of Tarn Razorlor", 0, &[], &[(10588, 1)], &[
+    quest(43, "Lair of Tarn Razorlor", 0, &[(SLAYER, 5_000)], &[(10588, 1)], &[
         talk(61777, "Odovacar", 3451, 3230, "Tarn has sealed his study beyond the old mine. Mind the floor traps."),
         inspect(61723, "Pressure plates", 3456, 3226, "Cross on the worn edges of the flags and disarm the swinging logs."),
         defeat(5413, "Possessed pickaxe", 3458, 3222, "Destroy the pickaxe blocking the winch."),
@@ -130,7 +130,9 @@ pub(super) const QUESTS: &[Adventure] = &[
         inspect(61725, "Tarn's diary", 3475, 3216, "Read the last page and copy the enchantment for a salve amulet."),
         talk(61777, "Odovacar", 3451, 3230, "The diary shows how to bind the spell. Take this enchanted amulet."),
     ]).gates(0, &[HAUNTED_MINE], &[(SLAYER, 40)]),
-    quest(44, "The Fremennik Trials", 3, &[], &[], &[
+    quest(44, "The Fremennik Trials", 3, &[(STRENGTH, 2812), (DEFENCE, 2812),
+        (ATTACK, 2812), (HITPOINTS, 2812), (FISHING, 2812), (THIEVING, 2812),
+        (AGILITY, 2812), (CRAFTING, 2812), (FLETCHING, 2812), (WOODCUTTING, 2812)], &[], &[
         brundt("Earn seven votes from our council. Start with Olaf by the longhall."),
         talk(1269, "Olaf the Bard", 2672, 3683, "An axe, a branch and a little wool will make a lyre. Can you play it?"),
         inspect(61757, "Woodcutter's block", 2677, 3660, "Borrow the woodcutter's axe. Look southeast for a tree with a long curved branch."),
@@ -156,8 +158,8 @@ pub(super) const QUESTS: &[Adventure] = &[
         talk(1288, "Peer the Seer", 2634, 3667, "I pass through every door yet touch no hinge. At noon I shrink. What am I?")
             .puzzle(&["A key", "A shadow", "A wave"], 1),
         brundt("Seven votes! Pull up a chair. You have a place among the Fremennik."),
-    ]),
-    quest(45, "Horror from the Deep", 2, &[], &[], &[
+    ]).with_xp_tenths(4),
+    quest(45, "Horror from the Deep", 2, &[(RANGED, 4662), (MAGIC, 4662), (STRENGTH, 4662)], &[], &[
         larrissa("The lighthouse is dark. Mend the bridge and find out what kept Jossik."),
         inspect(61730, "Broken bridge", 2515, 3628, "Secure the loose boards and follow the footprints to the lighthouse."),
         inspect(61731, "Lighthouse manual", 2508, 3641, "The manual says to clean the lens, fill the lamp, then light the wick."),
@@ -196,7 +198,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         inspect(61742, "Camp catapult", 2162, 3122, "Launch the barrel into the command tent and recover the royal seal."),
         lathas("The seal is proof enough. Ships may now carry you to Port Tyras."),
     ]).gates(0, &[BIOHAZARD], &[(AGILITY, 56)]),
-    quest(47, "Roving Elves", 1, &[], &[], &[
+    quest(47, "Roving Elves", 1, &[(STRENGTH, 10_000)], &[], &[
         islwyn("My grandfather's tomb was disturbed. Ask Eluned how we can restore it."),
         talk(61785, "Eluned", 2209, 3156, "A consecration seed can heal the tomb. Seek it near the waterfall."),
         inspect(61743, "Glarial's tomb", 2557, 3445, "Press the pebble into the door. A guardian rises from the moss."),
@@ -257,7 +259,13 @@ mod tests {
         }
         assert_eq!(route(38).xp, &[(HERBLORE, 775)]);
         assert_eq!(route(39).xp, &[(THIEVING, 1775)]);
-        assert_eq!(route(40).xp, &[(DEFENCE, 3000), (HITPOINTS, 2000)]);
+        assert_eq!(
+            route(40).xp,
+            &[(CRAFTING, 3000), (HITPOINTS, 2000), (DEFENCE, 2000)]
+        );
+        assert_eq!(route(42).xp, &[(STRENGTH, 22_000)]);
+        assert_eq!(route(43).xp, &[(SLAYER, 5_000)]);
+        assert_eq!(route(47).xp, &[(STRENGTH, 10_000)]);
         assert_eq!(route(40).requires, &[PRIEST_IN_PERIL]);
         assert_eq!(route(41).xp, &[(THIEVING, 1000)]);
         assert_eq!(route(42).items, &[(4081, 1)]);

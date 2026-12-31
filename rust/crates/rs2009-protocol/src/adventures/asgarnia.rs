@@ -15,9 +15,6 @@ const fn achietties(text: &'static str) -> Step {
 const fn tiffy(text: &'static str) -> Step {
     talk(2290, "Sir Tiffy Cashien", 2997, 3373, text)
 }
-const fn sergeant(text: &'static str) -> Step {
-    talk(1061, "Sergeant", 2898, 3532, text)
-}
 const fn boy(text: &'static str) -> Step {
     talk(895, "Boy", 2929, 3456, text)
 }
@@ -28,7 +25,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         "Death Plateau",
         1,
         &[(ATTACK, 3_000)],
-        &[(3105, 1)],
+        &[(3097, 1)],
         &[
             denulth("Find our patrol map in the armoury. The guard lost the combination."),
             inspect(
@@ -57,10 +54,10 @@ pub(super) const QUESTS: &[Adventure] = &[
                 "The lock opens. A sketch warns of ice on a goat track. Find Dunstan.",
             ),
             talk(
-                1083,
+                1082,
                 "Dunstan",
-                2931,
-                3546,
+                2919,
+                3576,
                 "I'll fit studs to the boots. Look for Tenzing's cairn west of town.",
             ),
             inspect(
@@ -77,14 +74,27 @@ pub(super) const QUESTS: &[Adventure] = &[
                 3580,
                 "The ridge hides you from the trolls. You sketch a bend above the stream.",
             ),
-            denulth("That turn was the missing piece! Take the spare climbing boots."),
+            denulth("That turn was the missing piece! Take these steel claws."),
         ],
     ),
     quest(
         21,
         "Heroes' Quest",
-        2,
-        &[],
+        1,
+        &[
+            (ATTACK, 3075),
+            (DEFENCE, 3075),
+            (STRENGTH, 3075),
+            (HITPOINTS, 3075),
+            (RANGED, 2075),
+            (FISHING, 2725),
+            (COOKING, 2825),
+            (WOODCUTTING, 1575),
+            (FIREMAKING, 1575),
+            (SMITHING, 2725),
+            (MINING, 2575),
+            (HERBLORE, 1325),
+        ],
         &[],
         &[
             achietties("Recover a shield fragment from the guild chest. Who earned its crest?"),
@@ -147,13 +157,17 @@ pub(super) const QUESTS: &[Adventure] = &[
             achietties("You've followed our founder's trail. Sign the guild register, hero."),
         ],
     )
-    .gates(1, &[], &[]),
+    .gates(
+        55,
+        &[14, 28, 52, 18],
+        &[(HERBLORE, 25), (MINING, 50), (FISHING, 53), (COOKING, 53)],
+    ),
     quest(
         22,
         "Recruitment Drive",
         1,
-        &[],
-        &[(5574, 1), (5575, 1), (5576, 1)],
+        &[(PRAYER, 1000), (HERBLORE, 1000), (AGILITY, 1000)],
+        &[(5574, 1)],
         &[
             tiffy("A Black Knight slipped into our ranks. Check the roster and armour stand."),
             inspect(
@@ -181,7 +195,7 @@ pub(super) const QUESTS: &[Adventure] = &[
             ),
             tiffy("Which bell should the patrol listen for?")
                 .puzzle(&["Third", "Fourth", "Fifth", "Sixth"], 2),
-            tiffy("We caught the messenger. Collect your Initiate armour, recruit!"),
+            tiffy("We caught the messenger. Take your Initiate sallet, recruit!"),
         ],
     ),
     quest(
@@ -189,9 +203,9 @@ pub(super) const QUESTS: &[Adventure] = &[
         "Troll Stronghold",
         1,
         &[],
-        &[(1458, 1)],
+        &[(13227, 2)],
         &[
-            sergeant("Trolls took Godric and Eadgar. Their champion guards the road north."),
+            denulth("Trolls took Godric and Eadgar. Their champion guards the road north."),
             inspect(
                 61513,
                 "Abandoned pack",
@@ -234,10 +248,16 @@ pub(super) const QUESTS: &[Adventure] = &[
                 3634,
                 "You free Eadgar. He shows you the safe route to Trollheim.",
             ),
-            sergeant("Both men are home. Take this Law talisman. The Trollheim pass is open."),
+            talk(
+                1082,
+                "Dunstan",
+                2919,
+                3576,
+                "Godric is safe and sound! Please accept these two family heirlooms as my thanks.",
+            ),
         ],
     )
-    .gates(0, &[DEATH_PLATEAU], &[]),
+    .gates(0, &[DEATH_PLATEAU], &[(AGILITY, 15)]),
     quest(
         24,
         "Witch's House",
@@ -327,12 +347,11 @@ mod tests {
         let mut points = 0;
         for (i, q) in QUESTS.iter().enumerate() {
             assert_eq!(q.id, 20 + i as u8);
-            assert_eq!(q.qp, [1, 2, 1, 1, 4][i]);
-            assert!(q.min_qp <= points);
+            assert_eq!(q.qp, [1, 1, 1, 1, 4][i]);
             assert!(q
                 .requires
                 .iter()
-                .all(|id| QUESTS[..i].iter().any(|prior| prior.id == *id)));
+                .all(|id| super::super::find(*id).is_some() || *id < 19));
             assert_eq!(q.steps[0].kind, Kind::Talk);
             assert_eq!(q.steps.last().unwrap().kind, Kind::Talk);
             assert!(q.steps.len() < 100);
@@ -355,19 +374,27 @@ mod tests {
                 }
             }
         }
-        assert_eq!(points, 9);
+        assert_eq!(points, 8);
         assert_eq!(QUESTS[0].xp, &[(ATTACK, 3_000)]);
-        assert_eq!(QUESTS[0].items, &[(3105, 1)]);
-        assert_eq!(QUESTS[2].items, &[(5574, 1), (5575, 1), (5576, 1)]);
+        assert_eq!(QUESTS[0].items, &[(3097, 1)]);
+        let dunstan = &QUESTS[0].steps[4];
+        assert_eq!((dunstan.id, dunstan.x, dunstan.y), (1082, 2919, 3576));
+        assert_eq!(QUESTS[1].xp.iter().map(|v| v.1).sum::<u32>(), 29_700);
+        assert_eq!(
+            QUESTS[2].xp,
+            &[(PRAYER, 1000), (HERBLORE, 1000), (AGILITY, 1000)]
+        );
+        assert_eq!(QUESTS[2].items, &[(5574, 1)]);
         assert_eq!(QUESTS[3].requires, &[DEATH_PLATEAU]);
-        assert_eq!(QUESTS[3].items, &[(1458, 1)]);
+        assert_eq!(QUESTS[3].items, &[(13227, 2)]);
         assert_eq!(QUESTS[4].xp, &[(HITPOINTS, 6_325)]);
     }
 
     #[test]
     fn asgarnia_hero_supplies_are_available_before_their_hand_ins() {
         let q = &QUESTS[1];
-        assert_eq!(q.min_qp, 1);
+        assert_eq!(q.min_qp, 55);
+        assert_eq!(q.requires, &[14, 28, 52, 18]);
         let mut pack = BTreeMap::<u16, u32>::new();
         let mut hand_ins = vec![];
         for s in q.steps {

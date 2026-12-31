@@ -357,7 +357,7 @@ pub async fn handle_game_connection(
                 .get(&session.username)
                 .expect("player just logged in");
             (
-                player.skills.levels()[skill],
+                player.visible_skill_level(skill),
                 player.skills.xp[skill] as i32,
             )
         };

@@ -337,3 +337,108 @@ fn applying_a_second_curse_does_not_refresh_the_first() {
     assert_eq!((h.attack, h.strength), (0, 5));
     assert!(!h.active(120));
 }
+
+#[test]
+fn elemental_audio_matches_reference_ids_and_euclidean_impact_delays() {
+    let from = Position {
+        x: 3200,
+        y: 3200,
+        plane: 0,
+    };
+    for (name, sound) in [
+        ("Wind Strike", 220),
+        ("Wind Bolt", 218),
+        ("Wind Blast", 216),
+        ("Wind Wave", 222),
+        ("Water Strike", 211),
+        ("Water Bolt", 209),
+        ("Water Blast", 207),
+        ("Water Wave", 213),
+        ("Earth Strike", 132),
+        ("Earth Bolt", 130),
+        ("Earth Blast", 128),
+        ("Earth Wave", 134),
+        ("Fire Strike", 160),
+        ("Fire Bolt", 157),
+        ("Fire Blast", 155),
+        ("Fire Wave", 162),
+    ] {
+        let spell = SPELLS[lookup(name).unwrap()];
+        for (dx, dy, delay) in [
+            (0, 0, 50),
+            (1, 0, 80),
+            (2, 0, 80),
+            (2, 2, 110),
+            (3, 4, 140),
+            (10, 10, 290),
+        ] {
+            let target = Position {
+                x: from.x + dx,
+                y: from.y + dy,
+                ..from
+            };
+            let action = combat_audio(spell, from, target, true).unwrap();
+            assert_eq!(
+                (action.sequence, action.cast_sound, action.impact_sound),
+                (711, sound, sound + 1)
+            );
+            assert_eq!(
+                (action.cast_delay, action.impact_delay, action.repeats),
+                (20, delay, 1)
+            );
+            let splash = combat_audio(spell, target, from, false).unwrap();
+            assert_eq!(splash.impact_sound, 227);
+            assert_eq!(splash.impact_delay, delay);
+        }
+    }
+    assert!(combat_audio(SPELLS[lookup("Ice Blitz").unwrap()], from, from, true).is_none());
+}
+
+#[test]
+fn native_elemental_cast_emits_one_explicit_action_and_no_generic_sequence() {
+    let mut w = world(99);
+    let npc = w.npcs.iter_mut().find(|n| n.npc_id == 1).unwrap();
+    npc.hp = 100;
+    npc.wander_cooldown = 200;
+    let (id, pos) = (npc.index, npc.position);
+    player(&mut w).position = Position {
+        x: pos.x + 2,
+        y: pos.y + 2,
+        ..pos
+    };
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    w.attach_session(USER, tx);
+    let _ = std::iter::from_fn(|| rx.try_recv().ok()).count();
+    pack(&mut w, &[(556, 1), (558, 1)]);
+    cast(&mut w, "Wind Strike");
+    assert!(w.attack_npc(USER, id));
+    w.step_tick();
+    let frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let actions: Vec<_> = frames
+        .iter()
+        .filter(|frame| frame[0] == packets::OPCODE_SPELL_SEQUENCE)
+        .map(|frame| packets::SpellSequence::decode(&frame[1..]).unwrap())
+        .collect();
+    assert_eq!(actions.len(), 1);
+    let action = actions[0];
+    assert_eq!(
+        (
+            action.sequence,
+            action.cast_sound,
+            action.cast_delay,
+            action.impact_delay,
+            action.repeats
+        ),
+        (711, 220, 20, 110, 1)
+    );
+    let hp = w.npcs.iter().find(|n| n.index == id).unwrap().hp;
+    assert_eq!(action.impact_sound, if hp < 100 { 221 } else { 227 });
+    assert!(!frames
+        .iter()
+        .any(|frame| frame[0] == packets::OPCODE_PLAYER_SEQUENCE));
+    for _ in 0..6 {
+        w.step_tick();
+    }
+    assert!(!std::iter::from_fn(|| rx.try_recv().ok())
+        .any(|frame| frame[0] == packets::OPCODE_SPELL_SEQUENCE));
+}

@@ -26,3 +26,14 @@ Ask Gertrude about her empty cat basket. Pay Shilop by the Varrock fountain for 
 ## Native content
 
 The supplied files contain actor locations and item data. These quests use original journal text and condensed routes. The dramen grove, rift encounters and temple sequence take place on the surface. Narrative props such as the brooch and crest pieces are recorded as stages, so they cannot be lost. Supplies listed above are removed at their respective hand-ins. Rag and Bone Man covers the initial eight specimens. Optional follow-up collections and gauntlet enchantments are outside these routes.
+
+## Actor definitions
+
+The native routes use revision 530 NPC definitions for Gertrude, Shamus, the
+Lost City tree spirit, King Roald, the Digsite examiner, Mistag, Dimintheis,
+Caleb, Avan, Johnathon, Chronozon, Launa, Queen Ellamaria, the Odd Old Man
+and Unferth. These IDs were checked against npc_configs.json and the quest
+dialogue handlers in 2009Scape commit
+88f3482b0f86f9d8e22bab6172950c664d512d33. Their original models can now
+be resolved by the installed cache. The condensed locations and objectives
+described above remain in use.

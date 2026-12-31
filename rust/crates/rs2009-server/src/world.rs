@@ -39,6 +39,7 @@ pub(crate) mod hunter;
 mod jukebox;
 mod magic;
 mod region;
+mod resources;
 pub(crate) mod skilling_games;
 mod slayer;
 mod social;
@@ -899,6 +900,7 @@ pub struct WorldState {
     /// Outbound channels per logged-in player (username keyed).
     pub sessions: HashMap<String, SessionSender>,
     nearby_sent: HashMap<String, Vec<u8>>,
+    resources_sent: HashMap<String, resources::Snapshot>,
     bank_notes: bank::Notes,
     crews: [skilling_games::Crew; 2],
     hexes: HashMap<u16, magic::Hex>,
@@ -966,6 +968,7 @@ impl WorldState {
             ge,
             sessions: HashMap::new(),
             nearby_sent: HashMap::new(),
+            resources_sent: HashMap::new(),
             bank_notes: bank::Notes::fallback(),
             crews: Default::default(),
             hexes: HashMap::new(),
@@ -1121,6 +1124,7 @@ impl WorldState {
         if self.players.contains_key(username) {
             self.rt4_sessions.remove(username);
             self.nearby_sent.remove(username);
+            self.resources_sent.remove(username);
             self.sessions.insert(username.to_string(), sender);
             self.social_login(username);
             self.bank_login(username);
@@ -1149,6 +1153,7 @@ impl WorldState {
         self.sessions.remove(username);
         self.social_logout(username);
         self.nearby_sent.remove(username);
+        self.resources_sent.remove(username);
     }
 
     /// Queues a frame to every online player.
@@ -1310,6 +1315,7 @@ impl WorldState {
         self.tick_prayers();
         self.tick_quest_ground_items();
         self.stream_players();
+        self.stream_resources();
     }
 
     /// Burns out fires placed by firemaking (removes the object).
@@ -1572,7 +1578,11 @@ impl WorldState {
                 .unwrap_or(0);
             self.send_to(
                 &name,
-                &packets::encode_skill_update(skill, gain.new_level, xp_after as i32),
+                &packets::encode_skill_update(
+                    skill,
+                    self.players[&name].visible_skill_level(skill),
+                    xp_after as i32,
+                ),
             );
             if gain.level_up {
                 let label = crate::SKILL_NAMES.get(skill).copied().unwrap_or("skill");
@@ -3077,12 +3087,18 @@ impl WorldState {
                 }
                 chat.push((name.clone(), format!("You use {}!", spec.label())));
             }
-            animations.push((name.clone(), special.map_or(sequence, Special::sequence)));
             let dmg = if cast.is_some() || shot.is_some() || special.is_some() {
                 (hits[0] + hits[1]).min(npc.hp.max(0) as u32)
             } else {
                 hits[0]
             };
+            let audio = cast
+                .and_then(|spell| magic::combat_audio(spell, player.position, npc_pos, dmg > 0));
+            animations.push((
+                name.clone(),
+                special.map_or(sequence, Special::sequence),
+                audio,
+            ));
             let def = npc_def(npc_id);
             // land the hit on the NPC
             let (npc_died, hp_after) = {
@@ -3324,14 +3340,18 @@ impl WorldState {
         for (name, text) in chat {
             self.message(&name, &text);
         }
-        for (name, sequence) in animations {
-            self.play_sequence(&name, sequence);
+        for (name, sequence, audio) in animations {
+            if let Some(action) = audio {
+                self.send_to(&name, &action.frame());
+            } else {
+                self.play_sequence(&name, sequence);
+            }
         }
         for (name, id, style) in tutorial_kills {
             self.tutorial_event(&name, tutorial::Action::Kill(id, style));
         }
         for (name, skill, base_xp) in xp_gains {
-            if let Some(gain) = self.add_player_xp(&name, skill, base_xp) {
+            if self.add_player_xp(&name, skill, base_xp).is_some() {
                 let xp_after = self
                     .players
                     .get(&name)
@@ -3339,7 +3359,11 @@ impl WorldState {
                     .unwrap_or(0);
                 self.send_to(
                     &name,
-                    &packets::encode_skill_update(skill, gain.new_level, xp_after as i32),
+                    &packets::encode_skill_update(
+                        skill,
+                        self.players[&name].visible_skill_level(skill),
+                        xp_after as i32,
+                    ),
                 );
             }
         }
@@ -3872,7 +3896,11 @@ impl WorldState {
                 .unwrap_or(0);
             self.send_to(
                 username,
-                &packets::encode_skill_update(skill, gain.new_level, xp_after as i32),
+                &packets::encode_skill_update(
+                    skill,
+                    self.players[username].visible_skill_level(skill),
+                    xp_after as i32,
+                ),
             );
             if gain.level_up {
                 self.message(
@@ -4149,7 +4177,11 @@ impl WorldState {
             .unwrap_or(0);
         self.send_to(
             username,
-            &packets::encode_skill_update(skill, gain.new_level, xp_after as i32),
+            &packets::encode_skill_update(
+                skill,
+                self.players[username].visible_skill_level(skill),
+                xp_after as i32,
+            ),
         );
         if gain.level_up {
             let label = crate::SKILL_NAMES.get(skill).copied().unwrap_or("skill");

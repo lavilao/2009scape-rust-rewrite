@@ -20,6 +20,7 @@ use synth::HZ;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cue {
     Action(u16),
+    Effect { id: u16, repeats: u8 },
     Weapon { sequence: u16, sound: u16 },
     Door { object: u16, open: bool },
     TreeFall,
@@ -29,7 +30,9 @@ enum Cue {
 fn cue(game: &GameState, event: &SessionEvent, level_up: bool) -> Option<Cue> {
     match event {
         SessionEvent::Skill { .. } if level_up => Some(Cue::Level),
-        SessionEvent::PlayerSequence(id) if *id != u16::MAX => {
+        SessionEvent::PlayerSequence(id) | SessionEvent::PlayerSequenceDelayed(id, _)
+            if *id != u16::MAX =>
+        {
             // The native server emits 422 for most melee attacks, independent of weapon.
             // Equipment packets carry pack offsets, so identify weapons by item ID.
             if matches!(*id, 422 | 426 | 582 | 806 | 929 | 1665 | 2075 | 4230 | 7617) {
@@ -73,6 +76,37 @@ fn cue(game: &GameState, event: &SessionEvent, level_up: bool) -> Option<Cue> {
     }
 }
 
+// An explicit spell action supplies both effects as one event. The shared
+// cast animation is deliberately excluded from cue selection for this event.
+fn event_cues(game: &GameState, event: &SessionEvent, level_up: bool) -> Vec<(Cue, u16)> {
+    if let SessionEvent::SpellSequence(action) = event {
+        return vec![
+            (
+                Cue::Effect {
+                    id: action.cast_sound,
+                    repeats: action.repeats,
+                },
+                action.cast_delay,
+            ),
+            (
+                Cue::Effect {
+                    id: action.impact_sound,
+                    repeats: action.repeats,
+                },
+                action.impact_delay,
+            ),
+        ];
+    }
+    let delay = match event {
+        SessionEvent::PlayerSequenceDelayed(_, delay) => u16::from(*delay),
+        _ => 0,
+    };
+    cue(game, event, level_up)
+        .map(|cue| (cue, delay))
+        .into_iter()
+        .collect()
+}
+
 // Original procedural one-shots for actions without frame sounds and worlds
 // without an installed cache. Each preset combines a swept resonance, a
 // second partial and a short noise transient. No samples or music required.
@@ -82,11 +116,12 @@ fn fallback(cue: Cue) -> Vec<f32> {
         Cue::Door { open: false, .. } => (380, 370., 98., 1.98, 0.26, 1.2),
         Cue::Weapon { sequence, .. } => return fallback(Cue::Action(sequence)),
         Cue::TreeFall => (680, 190., 42., 1.57, 0.84, 3.),
+        Cue::Effect { .. } => return Vec::new(),
         Cue::Level => (460, 1340., 1340., 2.72, 0.01, 5.),
         Cue::Action(879) => (165, 230., 78., 1.67, 0.75, 6.), // axe
         Cue::Action(625) => (310, 1580., 1380., 2.31, 0.52, 6.), // pickaxe
         Cue::Action(621 | 6605) => (360, 425., 115., 1.8, 0.95, 3.), // net
-        Cue::Action(733 | 897) => (440, 152., 55., 1.6, 0.97, 2.), // fire, cooking
+        Cue::Action(733 | 883 | 897) => (440, 152., 55., 1.6, 0.97, 2.), // fire, cooking
         Cue::Action(422 | 1665 | 1667 | 1062) => (180, 160., 52., 2.08, 0.58, 5.),
         Cue::Action(426 | 582 | 806 | 929 | 1074 | 2075 | 4230 | 7617) => {
             (230, 650., 104., 2.2, 0.53, 4.)
@@ -135,18 +170,26 @@ fn timeline(
             Some(start)
         })
         .enumerate();
-    for (ordinal, sound) in seq.sounds.iter().take(16).enumerate() {
+    for (ordinal, sound) in seq.sounds.iter().enumerate() {
         let Some((_, start)) = offsets.find(|&(i, _)| i == usize::from(sound.frame)) else {
             continue;
         };
-        if start >= HZ * 6 || sound.effects.is_empty() || (sound.loops == 0 && sound.radius == 0) {
+        if sound.effects.is_empty() || (sound.loops == 0 && sound.radius == 0) {
             continue;
         }
         let id = sound.effects[variation.wrapping_add(ordinal) % sound.effects.len()];
         let Some(samples) = read(id, sound.loops) else {
             continue;
         };
-        pcm.resize(pcm.len().max(start + samples.len()), 0.);
+        let Some(end) = start.checked_add(samples.len()) else {
+            continue;
+        };
+        if end > pcm.len() {
+            if pcm.try_reserve(end - pcm.len()).is_err() {
+                continue;
+            }
+            pcm.resize(end, 0.);
+        }
         for (dst, x) in pcm[start..].iter_mut().zip(samples) {
             *dst += x;
         }
@@ -170,6 +213,7 @@ fn direct_effect(cue: Cue, variation: usize) -> Option<u16> {
                 close
             }
         }
+        Cue::Effect { id, .. } => id,
         Cue::TreeFall => 2734,
         Cue::Weapon { sound, .. } => sound,
         Cue::Action(422) => 2566,
@@ -178,10 +222,11 @@ fn direct_effect(cue: Cue, variation: usize) -> Option<u16> {
         Cue::Action(1062) => 2537,
         Cue::Action(1074) => 2545,
         // Partial caches may have index 4 but no animation metadata.
-        Cue::Action(879) => 3038 + (variation % 5) as u16,
+        Cue::Action(879) => 3037 + (variation % 6) as u16,
         Cue::Action(625) => 3220 + (variation % 6) as u16,
-        Cue::Action(621) => 4990 + (variation % 6) as u16,
+        Cue::Action(621) => [4995, 4992, 4990, 4991, 4994, 4993][variation % 6],
         Cue::Action(733) => 2597,
+        Cue::Action(883 | 897) => 2577,
         _ => return None,
     })
 }
@@ -199,8 +244,15 @@ fn render(cue: Cue, cache: Option<&DiskCache>, variation: usize) -> Vec<f32> {
             }
         }
     }
+    // Gathering frame sounds repeat their loop region twice in the original
+    // sequence definition, including when only the effect index is installed.
+    let loops = match cue {
+        Cue::Effect { repeats, .. } => repeats,
+        Cue::Action(879 | 625 | 621 | 733) => 2,
+        _ => 1,
+    };
     direct_effect(cue, variation)
-        .and_then(|id| read(id, 1))
+        .and_then(|id| read(id, loops))
         .unwrap_or_else(|| fallback(cue))
 }
 
@@ -209,8 +261,20 @@ struct Voice {
     index: f64,
 }
 impl Voice {
+    fn new(samples: Vec<f32>, delay: u16) -> Self {
+        // Animation masks express their delay in 20 ms client ticks.
+        Self {
+            samples,
+            index: -(f64::from(delay) * HZ as f64 / 50.),
+        }
+    }
+
     fn mix(&mut self, chunk: &mut [f32], step: f64) -> bool {
         for x in chunk {
+            if self.index < 0. {
+                self.index += step;
+                continue;
+            }
             let i = self.index as usize;
             let Some(&a) = self.samples.get(i) else {
                 return false;
@@ -223,7 +287,7 @@ impl Voice {
     }
 }
 
-fn run(rx: mpsc::Receiver<Cue>, shared: Arc<Shared>, cache: Option<DiskCache>, rate: u32) {
+fn run(rx: mpsc::Receiver<(Cue, u16)>, shared: Arc<Shared>, cache: Option<DiskCache>, rate: u32) {
     let mut voices = Vec::<Voice>::new();
     let mut variation = 0usize;
     let step = HZ as f64 / f64::from(rate);
@@ -237,14 +301,14 @@ fn run(rx: mpsc::Receiver<Cue>, shared: Arc<Shared>, cache: Option<DiskCache>, r
             Duration::ZERO
         };
         match rx.recv_timeout(timeout) {
-            Ok(cue) => {
+            Ok((cue, delay)) => {
                 let samples = render(cue, cache.as_ref(), variation);
                 variation = variation.wrapping_add(1);
                 if !samples.is_empty() {
                     if voices.len() == 8 {
                         voices.remove(0);
                     }
-                    voices.push(Voice { samples, index: 0. });
+                    voices.push(Voice::new(samples, delay));
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
@@ -265,7 +329,7 @@ fn set_volume(shared: &Shared, value: u8) {
 }
 
 pub(crate) struct Effects {
-    tx: mpsc::SyncSender<Cue>,
+    tx: mpsc::SyncSender<(Cue, u16)>,
     shared: Arc<Shared>,
     _stream: cpal::Stream,
 }
@@ -314,8 +378,8 @@ impl Effects {
         if let SessionEvent::Options(options) = event {
             self.volume(options.effects);
         } else if game.options.effects > 0 {
-            if let Some(sound) = cue(game, event, level_up) {
-                let _ = self.tx.try_send(sound);
+            for effect in event_cues(game, event, level_up) {
+                let _ = self.tx.try_send(effect);
             }
         }
     }

@@ -15,6 +15,7 @@ pub struct SpriteCache {
     cache: Option<DiskCache>,
     packs: HashMap<u16, Option<Arc<SpritePack>>>,
     named: HashMap<&'static str, Option<u16>>,
+    hud_font: Option<Option<crate::bitmap_font::BitmapFont>>,
 }
 
 impl Default for SpriteCache {
@@ -29,11 +30,32 @@ impl SpriteCache {
             cache: cache_dir.and_then(DiskCache::open_optional),
             packs: HashMap::new(),
             named: HashMap::new(),
+            hud_font: None,
         }
     }
 
     pub fn has_cache(&self) -> bool {
         self.cache.is_some()
+    }
+
+    pub(crate) fn draw_hud_number(
+        &mut self,
+        screen: &mut Screen,
+        rect: [i32; 4],
+        value: u8,
+        color: u32,
+    ) -> bool {
+        let font = self.hud_font.get_or_insert_with(|| {
+            self.cache
+                .as_ref()
+                .and_then(crate::bitmap_font::BitmapFont::load)
+        });
+        if let Some(font) = font {
+            font.draw_number(screen, rect, value, color);
+            true
+        } else {
+            false
+        }
     }
 
     /// Sprite pack `group` (index 8), cached. `None` = absent/undecodable.

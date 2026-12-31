@@ -106,6 +106,42 @@ fn nearby_players_chat_movement_and_logout_over_tcp() {
     alice.send(Command::Logout);
 }
 
+#[test]
+fn current_prayer_points_reach_native_client_over_tcp() {
+    use rs2009_protocol::packets::skill_id;
+    let runtime = tokio::runtime::Runtime::new().expect("runtime");
+    let server = runtime.block_on(boot_server());
+    let mut peer = Peer::login(server.ports.0, "prayer_orb");
+    peer.wait(
+        |event| {
+            matches!(event, SessionEvent::Skill { skill, level: 1, xp: 0 }
+            if usize::from(*skill) == skill_id::PRAYER)
+        },
+        10,
+    )
+    .expect("initial prayer points");
+    peer.send(Command::Chat("::pray attack".into()));
+    peer.wait(
+        |event| matches!(event, SessionEvent::Message(text) if text.starts_with("Active prayers:")),
+        10,
+    )
+    .expect("prayer activated");
+    peer.wait(
+        |event| {
+            matches!(event, SessionEvent::Skill { skill, level: 0, xp: 0 }
+            if usize::from(*skill) == skill_id::PRAYER)
+        },
+        10,
+    )
+    .expect("drained prayer points with unchanged base experience");
+    peer.send(Command::Chat("::pray attack".into()));
+    peer.wait(
+        |event| matches!(event, SessionEvent::Message(text) if text == "You have no prayer points left."),
+        10,
+    ).expect("server and client agree that prayer is empty");
+    peer.send(Command::Logout);
+}
+
 // ---- player trade over two real connections (#101) -------------------------
 
 use rs2009_protocol::packets::{trade_action, InvItemView, TradeView};

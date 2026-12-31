@@ -67,12 +67,16 @@ pub struct Adventure {
     pub name: &'static str,
     pub qp: u16,
     pub xp: Xp,
+    /// Fractional tenth added to each completion XP reward before the world multiplier.
+    pub xp_tenths: u8,
     pub items: Items,
     pub min_qp: u16,
     pub requires: &'static [u8],
     pub skills: &'static [(usize, u8)],
     pub steps: &'static [Step],
-    /// Optional final dialogue choice of one XP reward, e.g. Tourist Trap.
+    /// Final dialogue steps giving one XP choice each. Their stage numbers
+    /// persist independently, so a player can pause between lessons.
+    pub lesson_count: usize,
     pub xp_choice: Xp,
     /// Optional final dialogue choice of one item, e.g. Roving Elves.
     pub item_choice: Items,
@@ -90,16 +94,25 @@ pub const fn quest(
         name,
         qp,
         xp,
+        xp_tenths: 0,
         items,
         steps,
         min_qp: 0,
         requires: &[],
         skills: &[],
+        lesson_count: 0,
         xp_choice: &[],
         item_choice: &[],
     }
 }
 impl Adventure {
+    pub const fn with_xp_tenths(self, xp_tenths: u8) -> Self {
+        assert!(xp_tenths < 10);
+        Self { xp_tenths, ..self }
+    }
+    pub fn base_xp(&self, xp: u32) -> f64 {
+        xp as f64 + self.xp_tenths as f64 / 10.0
+    }
     pub const fn gates(
         self,
         min_qp: u16,
@@ -113,8 +126,20 @@ impl Adventure {
             ..self
         }
     }
-    pub const fn choose_xp(self, xp_choice: Xp) -> Self {
-        Self { xp_choice, ..self }
+    pub const fn choose_xp(self, lesson_count: usize, xp_choice: Xp) -> Self {
+        assert!(lesson_count > 0 && lesson_count <= self.steps.len() && !xp_choice.is_empty());
+        Self {
+            lesson_count,
+            xp_choice,
+            ..self
+        }
+    }
+    pub fn lessons_at(&self, stage: usize) -> Xp {
+        if (self.steps.len() - self.lesson_count..self.steps.len()).contains(&stage) {
+            self.xp_choice
+        } else {
+            &[]
+        }
     }
     pub const fn choose_item(self, item_choice: Items) -> Self {
         Self {

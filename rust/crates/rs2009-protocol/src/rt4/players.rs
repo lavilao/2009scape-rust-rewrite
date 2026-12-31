@@ -19,6 +19,7 @@ pub struct Players {
 #[derive(Default)]
 pub struct Changes {
     pub local_animation: Option<masks::Animation>,
+    pub animations: Vec<(String, masks::Animation)>,
     pub local: Option<CharacterDesign>,
     pub nearby: Vec<NearbyPlayer>,
     /// The local speaker has an empty name, as in the native transport.
@@ -105,15 +106,19 @@ impl Players {
         let mut looks = HashMap::new();
         for id in extended {
             let update = masks::read(&mut bytes, codec)?;
-            if id == SELF {
-                changes.local_animation = update.animation;
-            }
             if let Some(body) = update.appearance {
                 let appearance = look::decode(&body)?;
                 if id == SELF {
                     changes.local = Some(appearance.1);
                 }
                 looks.insert(id, appearance);
+            }
+            if id == SELF {
+                changes.local_animation = update.animation;
+            } else if let Some(animation) = update.animation {
+                if let Some((name, _)) = looks.get(&id).or_else(|| self.looks.get(&id)) {
+                    changes.animations.push((name.clone(), animation));
+                }
             }
             if let Some(text) = update.speech {
                 if id == SELF {
@@ -150,6 +155,71 @@ impl Players {
 mod tests {
     use super::*;
     use crate::rt4::{broadcast::Broadcast, scene::appearance};
+    use crate::PacketWriter;
+
+    #[test]
+    fn remote_sequences_use_same_frame_appearance_and_commit_atomically() {
+        let mut scene = Scene::new(Tile {
+            x: 3222,
+            y: 3218,
+            plane: 0,
+        });
+        let mut players = Players::default();
+        let look = appearance("bob", CharacterDesign::default(), 3).unwrap();
+        let mut writer = PacketWriter::new();
+        writer.start_bit_access();
+        writer.write_bits(0, 1); // local unchanged
+        writer.write_bits(0, 8); // no retained players
+        writer.write_bits(7, 11);
+        writer.write_bits(1, 1); // new player's mask
+        writer.write_bits(1, 5);
+        writer.write_bits(0, 4);
+        writer.write_bits(0, 5);
+        writer.write_bits(2047, 11);
+        writer.finish_bit_access();
+        writer.write_u8(12); // sequence followed by appearance
+        writer.write_u16(879);
+        writer.write_u8(12);
+        writer.write_u8_c(look.len() as u8);
+        writer.write_bytes(&look);
+        let mut frame = writer.into_bytes();
+        frame.push(0);
+        assert!(players.update(&mut scene, &frame, None).is_err());
+        assert!(players.active.is_empty() && players.looks.is_empty());
+        frame.pop();
+        let update = players.update(&mut scene, &frame, None).unwrap();
+        assert_eq!(
+            update.animations,
+            [(
+                String::from("bob"),
+                masks::Animation {
+                    id: Some(879),
+                    delay: 12
+                }
+            )]
+        );
+        assert_eq!(update.nearby.len(), 1);
+        assert!(update.local_animation.is_none());
+
+        let mut writer = PacketWriter::new();
+        writer.start_bit_access();
+        writer.write_bits(0, 1);
+        writer.write_bits(1, 8);
+        writer.write_bits(1, 1);
+        writer.write_bits(0, 2);
+        writer.write_bits(2047, 11);
+        writer.finish_bit_access();
+        writer.write_u8(8);
+        writer.write_u16(u16::MAX);
+        writer.write_u8(0);
+        let update = players
+            .update(&mut scene, &writer.into_bytes(), None)
+            .unwrap();
+        assert_eq!(
+            update.animations,
+            [(String::from("bob"), masks::Animation { id: None, delay: 0 })]
+        );
+    }
 
     #[test]
     fn player_list_tracks_design_speech_and_departure() {

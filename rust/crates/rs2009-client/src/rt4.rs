@@ -27,7 +27,6 @@ struct State {
     zones: zones::Zones,
     chat_codec: Option<Huffman>,
     players: rt4::players::Players,
-    pending_action: Option<(tokio::time::Instant, u16)>,
     scene: Scene,
     npcs: Vec<NpcView>,
     inventory: Vec<InvItemView>,
@@ -121,14 +120,20 @@ impl State {
             SessionEvent::Nearby(update.nearby),
         ];
         if let Some(action) = update.local_animation {
-            self.pending_action = None;
             let id = action.id.unwrap_or(u16::MAX);
-            if action.delay == 0 || action.id.is_none() {
-                events.push(SessionEvent::PlayerSequence(id));
+            events.push(if action.delay == 0 || action.id.is_none() {
+                SessionEvent::PlayerSequence(id)
             } else {
-                let delay = Duration::from_millis(u64::from(action.delay) * 20);
-                self.pending_action = Some((tokio::time::Instant::now() + delay, id));
-            }
+                SessionEvent::PlayerSequenceDelayed(id, action.delay)
+            });
+        }
+        for (name, action) in update.animations {
+            let id = action.id.unwrap_or(u16::MAX);
+            events.push(if action.delay == 0 || action.id.is_none() {
+                SessionEvent::RemoteSequence(name, id)
+            } else {
+                SessionEvent::RemoteSequenceDelayed(name, id, action.delay)
+            });
         }
         if let Some(design) = update.local {
             events.push(SessionEvent::Intro {
@@ -327,16 +332,6 @@ pub(crate) async fn run(
             tokio::select! {
                 next = &mut receive => break next?,
                 _ = ping.tick() => write.write_all(&[93]).await?,
-                _ = async {
-                    match state.pending_action {
-                        Some((at,_)) => tokio::time::sleep_until(at).await,
-                        None => std::future::pending().await,
-                    }
-                } => {
-                    if let Some((_,id)) = state.pending_action.take() {
-                        let _ = events.send(SessionEvent::PlayerSequence(id));
-                    }
-                }
                 _ = poll.tick() => match commands.try_recv() {
                     Err(mpsc::TryRecvError::Empty) => (),
                     Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
@@ -376,6 +371,74 @@ pub(crate) async fn run(
 mod tests {
     use super::*;
 
+    fn remote_sequence(id: u16, delay: u8) -> Vec<u8> {
+        let mut writer = PacketWriter::new();
+        writer.start_bit_access();
+        writer.write_bits(0, 1);
+        writer.write_bits(1, 8);
+        writer.write_bits(1, 1);
+        writer.write_bits(0, 2);
+        writer.write_bits(2047, 11);
+        writer.finish_bit_access();
+        writer.write_u8(8);
+        writer.write_u16(id);
+        writer.write_u8(delay);
+        writer.into_bytes()
+    }
+
+    #[test]
+    fn remote_actions_delay_cancel_and_expire_on_departure() {
+        let mut state = State::default();
+        state.scene = Scene::new(scene::Tile {
+            x: 3222,
+            y: 3218,
+            plane: 0,
+        });
+        let mut writer = rt4::broadcast::Broadcast::default();
+        let arrival = writer
+            .encode(
+                &state.scene,
+                false,
+                None,
+                &[rs2009_protocol::packets::NearbyPlayer {
+                    name: "bob".into(),
+                    x: 3223,
+                    y: 3218,
+                    plane: 0,
+                    design: Default::default(),
+                }],
+                None,
+                None,
+            )
+            .unwrap();
+        state.player_events(&arrival, "alice").unwrap();
+        let events = state
+            .player_events(&remote_sequence(879, 0), "alice")
+            .unwrap();
+        assert!(events.contains(&SessionEvent::RemoteSequence("bob".into(), 879)));
+        assert!(!events
+            .iter()
+            .any(|event| matches!(event, SessionEvent::PlayerSequence(_))));
+        let delayed = state
+            .player_events(&remote_sequence(625, 12), "alice")
+            .unwrap();
+        assert!(delayed.contains(&SessionEvent::RemoteSequenceDelayed("bob".into(), 625, 12)));
+        assert!(!delayed.contains(&SessionEvent::RemoteSequence("bob".into(), u16::MAX)));
+        // Rejected frames produce no UI events. The renderer retains its action state.
+        let mut bad = remote_sequence(879, 0);
+        bad.push(0);
+        assert!(state.player_events(&bad, "alice").is_err());
+        let events = state
+            .player_events(&remote_sequence(u16::MAX, 10), "alice")
+            .unwrap();
+        assert!(events.contains(&SessionEvent::RemoteSequence("bob".into(), u16::MAX)));
+        let departure = writer
+            .encode(&state.scene, false, None, &[], None, None)
+            .unwrap();
+        let departed = state.player_events(&departure, "alice").unwrap();
+        assert!(departed.contains(&SessionEvent::Nearby(Vec::new())));
+    }
+
     #[test]
     fn public_chat_uses_the_original_opcode_and_cache_codec() {
         let mut state = State::default();
@@ -400,14 +463,14 @@ mod tests {
         assert_eq!(data, [0x80, 0x1f, 0xfc, 8, 3, 111, 0]);
         let events = state.player_events(&data, "Test").unwrap();
         assert!(events.contains(&SessionEvent::PlayerSequence(879)));
-        state
+        let delayed = state
             .player_events(&writer.local_sequence(625, 12), "Test")
             .unwrap();
-        assert_eq!(state.pending_action.unwrap().1, 625);
+        assert!(delayed.contains(&SessionEvent::PlayerSequenceDelayed(625, 12)));
+        assert!(!delayed.contains(&SessionEvent::PlayerSequence(u16::MAX)));
         let cancel = state
             .player_events(&writer.local_sequence(u16::MAX, 0), "Test")
             .unwrap();
-        assert!(state.pending_action.is_none());
         assert!(cancel.contains(&SessionEvent::PlayerSequence(u16::MAX)));
         for (native, wire) in [(21, 22), (22, 21), (23, 23)] {
             let data = rt4::skill(native, 5, 388);

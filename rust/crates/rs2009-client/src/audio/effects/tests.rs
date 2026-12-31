@@ -2,10 +2,44 @@ use super::*;
 use rs2009_protocol::{model::FrameSound, packets::ObjectView, PacketWriter};
 
 #[test]
+fn delayed_action_masks_keep_their_cue_and_wait_before_mixing() {
+    let game = GameState::new(None, String::new(), String::new());
+    for sequence in [879, 625, 711, 422] {
+        assert_eq!(
+            cue(
+                &game,
+                &SessionEvent::PlayerSequenceDelayed(sequence, 2),
+                false
+            ),
+            cue(&game, &SessionEvent::PlayerSequence(sequence), false),
+        );
+    }
+    assert_eq!(
+        cue(
+            &game,
+            &SessionEvent::PlayerSequenceDelayed(u16::MAX, 2),
+            false
+        ),
+        None
+    );
+    let mut voice = Voice::new(vec![1., 1.], 2);
+    let mut first = vec![0.; HZ * 2 / 50 - 1];
+    assert!(voice.mix(&mut first, 1.));
+    assert!(first.iter().all(|x| *x == 0.));
+    let mut last = [0.; 4];
+    assert!(!voice.mix(&mut last, 1.));
+    assert_eq!(last, [0., 0.45, 0.45, 0.]);
+    let mut mixed = [0.25; 3];
+    let mut waiting = Voice::new(vec![1.], 2);
+    assert!(waiting.mix(&mut mixed, 1.));
+    assert_eq!(mixed, [0.25; 3]);
+}
+
+#[test]
 fn local_actions_play_distinct_non_silent_effects_without_a_cache() {
     let game = GameState::new(None, String::new(), String::new());
     for id in [
-        879, 625, 621, 733, 897, 422, 426, 711, 4230, 1667, 1062, 1074,
+        879, 625, 621, 733, 883, 897, 422, 426, 711, 4230, 1667, 1062, 1074,
     ] {
         let event = SessionEvent::PlayerSequence(id);
         let action = cue(&game, &event, false).unwrap();
@@ -235,13 +269,13 @@ fn weapon_effects_respect_equipment_and_special_attacks() {
             name: String::new(),
         }];
         assert_eq!(effect(&game, sequence), Some(expected));
-        assert_eq!(effect(&game, 879), Some(3038));
+        assert_eq!(effect(&game, 879), Some(3037));
     }
     assert_eq!(
-        (0..6)
+        (0..7)
             .map(|i| direct_effect(Cue::Action(879), i).unwrap())
             .collect::<Vec<_>>(),
-        [3038, 3039, 3040, 3041, 3042, 3038]
+        [3037, 3038, 3039, 3040, 3041, 3042, 3037]
     );
     assert_eq!(direct_effect(Cue::Action(625), 5), Some(3225));
 }
@@ -348,4 +382,163 @@ fn door_prefers_its_local_index_four_effect_and_falls_back_for_missing_files() {
     assert_eq!(opened, synth::decode(&data, 1).unwrap());
     assert_ne!(opened, fallback(open));
     assert_eq!(closed, fallback(close));
+}
+
+#[test]
+fn frame_sounds_continue_after_six_seconds() {
+    let seq = SeqDef {
+        frame_lengths: vec![200, 200, 1],
+        sounds: vec![FrameSound {
+            frame: 2,
+            effects: vec![3220],
+            loops: 2,
+            radius: 0,
+        }],
+        ..Default::default()
+    };
+    let pcm = timeline(&seq, 0, |id, loops| {
+        assert_eq!((id, loops), (3220, 2));
+        Some(vec![0.75; 3])
+    });
+    assert_eq!(pcm.len(), HZ * 8 + 3);
+    assert!(pcm[..HZ * 8].iter().all(|x| *x == 0.));
+    assert_eq!(pcm[HZ * 8..], [0.75; 3]);
+}
+
+#[test]
+fn cooking_uses_the_original_frying_effect_for_range_and_fire() {
+    for sequence in [883, 897] {
+        assert_eq!(direct_effect(Cue::Action(sequence), 0), Some(2577));
+    }
+}
+
+#[test]
+#[ignore = "requires authorized original index-4 effects in RS2009_CACHE"]
+fn original_action_effects_render_from_cache_without_procedural_fallback() {
+    let dir = std::env::var_os("RS2009_CACHE").expect("set RS2009_CACHE to the cache directory");
+    let cache = DiskCache::open(Path::new(&dir)).unwrap();
+    let mut cases = vec![(Cue::TreeFall, 0, 2734, 1)];
+    for (object, open_id, close_id) in [(12348, 62, 60), (3015, 67, 66), (3020, 71, 70)] {
+        cases.push((Cue::Door { object, open: true }, 0, open_id, 1));
+        cases.push((
+            Cue::Door {
+                object,
+                open: false,
+            },
+            0,
+            close_id,
+            1,
+        ));
+    }
+    for (sequence, ids, loops) in [
+        (879, vec![3037, 3038, 3039, 3040, 3041, 3042], 2),
+        (625, vec![3220, 3221, 3222, 3223, 3224, 3225], 2),
+        (621, vec![4995, 4992, 4990, 4991, 4994, 4993], 2),
+        (733, vec![2597], 2),
+        (883, vec![2577], 1),
+        (897, vec![2577], 1),
+        (422, vec![2566], 1),
+        (1665, vec![2714], 1),
+        (1667, vec![2715], 1),
+        (1062, vec![2537], 1),
+        (1074, vec![2545], 1),
+    ] {
+        for (variation, id) in ids.into_iter().enumerate() {
+            cases.push((Cue::Action(sequence), variation, id, loops));
+        }
+    }
+    let configured = (0..=u16::MAX)
+        .filter_map(weapons::attack)
+        .collect::<std::collections::BTreeSet<_>>();
+    for sound in configured {
+        cases.push((
+            Cue::Weapon {
+                sequence: 422,
+                sound,
+            },
+            0,
+            sound,
+            1,
+        ));
+    }
+    for (cue, variation, id, loops) in cases {
+        let raw = cache
+            .read_data(4, id)
+            .unwrap_or_else(|err| panic!("effect {id}: {err}"));
+        let expected = synth::decode(&raw, loops).unwrap_or_else(|| panic!("effect {id}"));
+        assert!(expected.iter().any(|x| *x != 0.), "silent effect {id}");
+        assert_eq!(render(cue, Some(&cache), variation), expected, "{cue:?}");
+        assert_ne!(expected, fallback(cue), "{cue:?}");
+    }
+}
+
+#[test]
+fn explicit_spell_sounds_replace_generic_magic_and_keep_server_timing() {
+    let game = GameState::new(None, String::new(), String::new());
+    let action = rs2009_protocol::packets::SpellSequence {
+        sequence: 711,
+        cast_sound: 220,
+        impact_sound: 227,
+        cast_delay: 20,
+        impact_delay: 320,
+        repeats: 1,
+    };
+    let event = SessionEvent::SpellSequence(action);
+    assert_eq!(cue(&game, &event, false), None);
+    assert_eq!(
+        event_cues(&game, &event, false),
+        vec![
+            (
+                Cue::Effect {
+                    id: 220,
+                    repeats: 1
+                },
+                20
+            ),
+            (
+                Cue::Effect {
+                    id: 227,
+                    repeats: 1
+                },
+                320
+            ),
+        ]
+    );
+    for (effect, _) in event_cues(&game, &event, false) {
+        assert!(render(effect, None, 0).is_empty());
+    }
+    let mut impact = Voice::new(vec![1.], action.impact_delay);
+    let mut before = vec![0.; HZ * 320 / 50];
+    assert!(impact.mix(&mut before, 1.));
+    assert!(before.iter().all(|sample| *sample == 0.));
+    let mut after = [0.; 1];
+    assert!(!impact.mix(&mut after, 1.));
+    assert_eq!(after, [0.45]);
+}
+
+#[test]
+fn explicit_effects_use_original_samples_and_repeats_without_missing_file_fallback() {
+    use std::fs;
+    let dir =
+        std::env::temp_dir().join(format!("rs2009-explicit-spell-sfx-{}", std::process::id()));
+    fs::create_dir(&dir).unwrap();
+    let data = synthetic_effect();
+    let mut block = vec![0; 1040];
+    block[520..528].copy_from_slice(&[0, 71, 0, 0, 0, 0, 0, 4]);
+    block[529..533].copy_from_slice(&(data.len() as u32).to_be_bytes());
+    block[533..533 + data.len()].copy_from_slice(&data);
+    let mut index = vec![0; 71 * 6];
+    index.extend([0, 0, (data.len() + 5) as u8, 0, 0, 1]);
+    fs::write(dir.join("main_file_cache.dat2"), block).unwrap();
+    fs::write(dir.join("main_file_cache.idx4"), index).unwrap();
+    let cache = DiskCache::open(&dir).unwrap();
+    for repeats in [1, 2, 3] {
+        let effect = Cue::Effect { id: 71, repeats };
+        assert_eq!(
+            render(effect, Some(&cache), 0),
+            synth::decode(&data, repeats).unwrap()
+        );
+    }
+    assert!(render(Cue::Effect { id: 72, repeats: 1 }, Some(&cache), 0).is_empty());
+    fs::remove_dir_all(dir).unwrap();
 }

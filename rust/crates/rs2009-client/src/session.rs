@@ -355,6 +355,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             let xp = r.read_i32().ok()?;
             Some(SessionEvent::Skill { skill, level, xp })
         }
+        packets::OPCODE_SPELL_SEQUENCE => {
+            packets::SpellSequence::decode(payload).map(SessionEvent::SpellSequence)
+        }
         packets::OPCODE_PLAYER_SEQUENCE => packets::decode_player_sequence(payload)
             .ok()
             .map(SessionEvent::PlayerSequence),
@@ -582,6 +585,23 @@ mod tests {
                 item_id: 526
             }
         );
+    }
+
+    #[test]
+    fn spell_action_preserves_server_sounds_and_delays() {
+        let action = packets::SpellSequence {
+            sequence: 711,
+            cast_sound: 160,
+            impact_sound: 161,
+            cast_delay: 20,
+            impact_delay: 320,
+            repeats: 1,
+        };
+        assert_eq!(
+            decode_event(packets::OPCODE_SPELL_SEQUENCE, &action.frame()[1..]),
+            Some(SessionEvent::SpellSequence(action))
+        );
+        assert!(decode_event(packets::OPCODE_SPELL_SEQUENCE, &[0; 11]).is_none());
     }
 
     #[test]

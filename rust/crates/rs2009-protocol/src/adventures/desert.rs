@@ -38,9 +38,10 @@ pub(super) const QUESTS: &[Adventure] = &[
             .trade(&[], &[(1842, 1)]),
         talk(841, "Mine cart driver", 3288, 3022, "Load Ana's barrel onto the last cart for Shantay Pass.")
             .trade(&[(1842, 1)], &[]),
-        talk(61571, "Irena", 3301, 3112, "Reunite Ana with Irena and choose a lesson."),
+        talk(61571, "Irena", 3301, 3112, "Reunite Ana with Irena and choose your first lesson."),
+        talk(61571, "Irena", 3301, 3112, "Choose a second lesson. You may practice the same skill again."),
     ]).gates(0, &[], &[(FLETCHING, 10), (SMITHING, 20)])
-        .choose_xp(&[(SMITHING, 4650), (THIEVING, 4650)]),
+        .choose_xp(2, &[(FLETCHING, 4650), (AGILITY, 4650), (SMITHING, 4650), (THIEVING, 4650)]),
 
     quest(HELPER, "Icthlarin's Little Helper", 2,
         &[(AGILITY, 4000), (WOODCUTTING, 4000), (THIEVING, 4500)], &[(1561, 1), (4677, 1)], &[
@@ -67,7 +68,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         talk(61575, "Father Reen", 3272, 3157, "Bring Silverlight in your pack to temper it into Darklight.")
             .trade(&[(2402, 1)], &[]),
     ]).gates(0, &[GOLEM, DEMON_SLAYER], &[])
-        .choose_xp(&[(ATTACK, 10000), (STRENGTH, 10000), (DEFENCE, 10000), (RANGED, 10000)]),
+        .choose_xp(1, &[(ATTACK, 10000), (STRENGTH, 10000), (DEFENCE, 10000), (RANGED, 10000)]),
 
     quest(TREASURE, "Desert Treasure", 3, &[(MAGIC, 20000)], &[(4657, 1)], &[
         talk(1918, "Archaeologist", 3180, 3043, "Trace the four missing stones on a Bedabin rubbing."),
@@ -142,7 +143,18 @@ mod tests {
     fn desert_unlocks_and_rewards_match_their_save_ids() {
         let route = |id| QUESTS.iter().find(|q| q.id == id).unwrap();
         assert_eq!(route(207).xp, &[(CRAFTING, 1000), (THIEVING, 1000)]);
-        assert_eq!(route(208).xp_choice, &[(SMITHING, 4650), (THIEVING, 4650)]);
+        let tourist = route(208);
+        let lessons = [
+            (FLETCHING, 4650),
+            (AGILITY, 4650),
+            (SMITHING, 4650),
+            (THIEVING, 4650),
+        ];
+        assert!(tourist.lessons_at(6).is_empty());
+        assert_eq!(tourist.lessons_at(7), &lessons);
+        assert_eq!(tourist.lessons_at(8), &lessons);
+        assert!(tourist.lessons_at(100).is_empty());
+        assert_eq!(route(25).lesson_count, 1);
         assert_eq!(route(208).items, &[(4611, 1)]);
         assert!(route(209).items.contains(&(1561, 1)));
         assert_eq!(route(25).steps.last().unwrap().take, &[(2402, 1)]);

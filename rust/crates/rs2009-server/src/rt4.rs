@@ -201,6 +201,10 @@ pub async fn serve(
                             if let Ok(text) = packets::decode_chat(&frame[1..]) {
                                 chat(&mut out, &text)?;
                             }
+                        } else if frame.first() == Some(&packets::OPCODE_SPELL_SEQUENCE) {
+                            if let Some(action) = packets::SpellSequence::decode(&frame[1..]) {
+                                send(&mut out,225,&state.players.local_sequence(action.sequence,0))?;
+                            }
                         } else if frame.first() == Some(&packets::OPCODE_PLAYER_SEQUENCE) {
                             if let Ok(id) = packets::decode_player_sequence(&frame[1..]) {
                                 send(&mut out,225,&state.players.local_sequence(id,0))?;
@@ -353,12 +357,8 @@ impl View {
         }
         self.zones.update(w, self.scene, out)?;
         let mut panels = Vec::new();
-        for (id, &base) in p.skills.levels().iter().enumerate() {
-            let level = match id {
-                packets::skill_id::HITPOINTS => p.current_hp.clamp(0, 255) as u8,
-                packets::skill_id::PRAYER => p.prayer_points,
-                _ => base,
-            };
+        for id in 0..p.skills.levels().len() {
+            let level = p.visible_skill_level(id);
             send(
                 &mut panels,
                 38,

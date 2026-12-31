@@ -1,0 +1,149 @@
+#!/usr/bin/env python3
+"""Fetch selected original HUD sprites and action effects using HTTP Range.
+
+Requires a trusted local Git checkout of 2009Scape, including its LFS pointers.
+Only indexes 4, 8, 13 and 255 and their selected sectors are requested. The sparse
+dat2 output contains holes for all other sectors. No full dat2 is downloaded.
+"""
+
+import argparse
+import bz2
+import gzip
+import hashlib
+import json
+import re
+import struct
+import subprocess
+import urllib.request
+from pathlib import Path
+
+REVISION = '88f3482b0f86f9d8e22bab6172950c664d512d33'
+BATCH_URL = 'https://gitlab.com/2009scape/2009scape.git/info/lfs/objects/batch'
+HUD = [169, 423, 494, 1017, 1018, 1019, 1024, 1129, 1130, 1186,
+       1197, 1198, 1200, 1206, 1208, 1209, 1244, 1245, 1457]
+# Named non-musical effects used by doors, configured weapon attacks, gathering
+# and cooking. These are oscillator definitions from index 4.
+EFFECTS = [60, 62, 66, 67, 70, 71, 395, 1316, 1320, 1323, 1332,
+           2500, 2503, 2504, 2508, 2517, 2520, 2537, 2545, 2547, 2555,
+           2566, 2577, 2597, 2700, 2704, 2714, 2715, 2720, 2734,
+           3037, 3038, 3039, 3040, 3041, 3042,
+           3220, 3221, 3222, 3223, 3224, 3225, 3731, 3846,
+           4990, 4991, 4992, 4993, 4994, 4995]
+
+
+def pointer(checkout, filename):
+    text = subprocess.check_output(
+        ['git', '-C', str(checkout), 'show',
+         f'{REVISION}:Server/data/cache/{filename}'], text=True)
+    oid = re.search(r'^oid sha256:([0-9a-f]{64})$', text, re.M).group(1)
+    size = int(re.search(r'^size ([0-9]+)$', text, re.M).group(1))
+    return {'oid': oid, 'size': size}
+
+
+def read_range(obj, first, last):
+    action = obj['actions']['download']
+    headers = dict(action.get('header', {}))
+    headers['Range'] = f'bytes={first}-{last}'
+    request = urllib.request.Request(action['href'], headers=headers)
+    with urllib.request.urlopen(request, timeout=40) as response:
+        expected = f'bytes {first}-{last}/{obj["size"]}'
+        if response.status != 206 or response.headers.get('Content-Range') != expected:
+            raise ValueError('Server did not honor HTTP Range, response was closed')
+        data = response.read(last - first + 2)
+        if len(data) != last - first + 1:
+            raise ValueError('Incorrect HTTP Range response length')
+        return data
+
+
+def decompress(data):
+    kind = data[0]
+    length = int.from_bytes(data[1:5], 'big')
+    if kind == 0:
+        return data[5:5 + length]
+    compressed = data[9:9 + length]
+    if kind == 1:
+        result = bz2.decompress(b'BZh1' + compressed)
+    elif kind == 2:
+        result = gzip.decompress(compressed)
+    else:
+        raise ValueError(f'Unexpected container compression {kind}')
+    if len(result) != int.from_bytes(data[5:9], 'big'):
+        raise ValueError('Incorrect decompressed container length')
+    return result
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('checkout', type=Path)
+    parser.add_argument('output', type=Path)
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+    files = ['main_file_cache.dat2'] + [f'main_file_cache.idx{i}' for i in (4, 8, 13, 255)]
+    pointers = {name: pointer(args.checkout, name) for name in files}
+    request = urllib.request.Request(
+        BATCH_URL, data=json.dumps({'operation': 'download', 'transfers': ['basic'],
+                                  'objects': list(pointers.values())}).encode(),
+        headers={'Accept': 'application/vnd.git-lfs+json',
+                 'Content-Type': 'application/vnd.git-lfs+json'})
+    with urllib.request.urlopen(request, timeout=40) as response:
+        objects = {obj['oid']: obj for obj in json.load(response)['objects']}
+    for obj in objects.values():
+        if 'error' in obj:
+            raise ValueError(f'LFS object unavailable {obj["error"]}')
+    for name in files[1:]:
+        obj = objects[pointers[name]['oid']]
+        path = args.output / name
+        data = path.read_bytes() if path.exists() else read_range(obj, 0, obj['size'] - 1)
+        if hashlib.sha256(data).hexdigest() != obj['oid']:
+            raise ValueError(f'Incorrect index hash for {name}')
+        path.write_bytes(data)
+
+    dat2 = objects[pointers[files[0]]['oid']]
+    sparse_path = args.output / files[0]
+    sparse_path.touch(exist_ok=True)
+    records = []
+    selected = [(255, group) for group in (4, 8, 13)]
+    selected += [(13, 494)]  # p11_full metrics, paired with index-8 glyphs
+    selected += [(8, group) for group in HUD] + [(4, group) for group in EFFECTS]
+    for index, group in selected:
+        idx = (args.output / f'main_file_cache.idx{index}').read_bytes()
+        entry = idx[group * 6:group * 6 + 6]
+        size = int.from_bytes(entry[:3], 'big')
+        sector = int.from_bytes(entry[3:], 'big')
+        if not size or not sector:
+            raise ValueError(f'Missing index {index} group {group}')
+        container = bytearray()
+        sectors = []
+        while len(container) < size:
+            if sector in sectors or not 0 < sector * 520 < dat2['size']:
+                raise ValueError('Invalid sector chain')
+            sectors.append(sector)
+            path = args.output / f'sector-{sector}.bin'
+            block = path.read_bytes() if path.exists() else read_range(
+                dat2, sector * 520, sector * 520 + 519)
+            if len(block) != 520 or struct.unpack('>HH', block[:4]) != (group, len(sectors) - 1) or block[7] != index:
+                raise ValueError(f'Invalid sector header for index {index} group {group}')
+            path.write_bytes(block)
+            with sparse_path.open('r+b') as sparse:
+                sparse.seek(sector * 520)
+                sparse.write(block)
+            container.extend(block[8:8 + min(size - len(container), 512)])
+            sector = int.from_bytes(block[4:7], 'big')
+        raw = decompress(bytes(container))
+        (args.output / f'index-{index}-group-{group}.bin').write_bytes(raw)
+        if index == 4:
+            effects = args.output / 'effects'
+            effects.mkdir(exist_ok=True)
+            (effects / f'cache-{group}.sfx').write_bytes(raw)
+        records.append({'index': index, 'group': group, 'sectors': sectors,
+                        'container_bytes': size, 'decoded_bytes': len(raw),
+                        'sha256': hashlib.sha256(raw).hexdigest()})
+        print(f'Extracted index {index}, group {group}, {len(raw)} bytes', flush=True)
+    manifest = {'revision': REVISION, 'pointers': pointers, 'groups': records,
+                'downloaded_sector_bytes': 520 * len({s for r in records for s in r['sectors']})}
+    (args.output / 'selected-manifest.json').write_text(json.dumps(manifest, indent=2))
+    print(f'Total selected dat2 bytes {manifest["downloaded_sector_bytes"]}')
+
+
+if __name__ == '__main__':
+    main()

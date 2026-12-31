@@ -157,13 +157,25 @@ impl GameState {
             notes.push((GREEN, "Quest complete".into()));
         }
         let mut rewards = vec![format!("{} QP", q.qp)];
-        rewards.extend(q.xp.iter().map(|&(id, n)| format!("{n} {} XP", skill(id))));
+        rewards.extend(q.xp.iter().map(|&(id, n)| {
+            let amount = if q.xp_tenths == 0 {
+                n.to_string()
+            } else {
+                format!("{n}.{}", q.xp_tenths)
+            };
+            format!("{amount} {} XP", skill(id))
+        }));
         if !q.items.is_empty() {
             rewards.push(items(q.items));
         }
         if !q.xp_choice.is_empty() {
+            let prefix = if q.lesson_count == 1 {
+                "one of".to_string()
+            } else {
+                format!("{} lessons, each one of", q.lesson_count)
+            };
             rewards.push(format!(
-                "one of {}",
+                "{prefix} {}",
                 q.xp_choice
                     .iter()
                     .map(|&(id, n)| format!("{n} {} XP", skill(id)))
@@ -297,6 +309,31 @@ impl GameState {
 mod tests {
     use super::*;
     use crate::game::SessionEvent;
+    #[test]
+    fn journal_shows_each_lesson_and_fractional_completion_xp() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        let rewards = |id| {
+            let quest = adventures::find(id).unwrap();
+            let view = QuestView {
+                quest: id,
+                stage: 0,
+                name: quest.name.into(),
+            };
+            game.notes(&view).pop().unwrap().1
+        };
+        let tourist = rewards(208);
+        assert!(tourist.contains("2 lessons"));
+        for skill in ["Fletching", "Agility", "Smithing", "Thieving"] {
+            assert!(tourist.contains(&format!("4650 {skill} XP")));
+        }
+        let shadow = rewards(25);
+        assert!(!shadow.contains("2 lessons"));
+        assert!(shadow.contains("one of 10000 Attack XP"));
+        let trials = rewards(44);
+        assert!(trials.contains("2812.4 Strength XP"));
+        assert!(trials.contains("2812.4 Woodcutting XP"));
+    }
+
     #[test]
     fn priest_in_peril_explains_both_essence_deliveries() {
         let game = GameState::new(None, "World".into(), "player".into());

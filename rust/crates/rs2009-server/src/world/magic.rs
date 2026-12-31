@@ -482,6 +482,52 @@ pub(super) fn combat(p: &mut Player, spell: u8, npc: u16, tick: u64) -> Result<(
     Ok((spell, max))
 }
 
+/// Elemental spell audio from AirSpell, WaterSpell, EarthSpell and FireSpell
+/// at reference revision 88f3482b. CombatSpell adds 20 client cycles to each
+/// sound. MagicSwingHandler returns 2 + ceil(Euclidean distance / 2) ticks.
+/// CombatPulse visualizes the impact one tick earlier, then applies damage
+/// on the following tick. Each server tick is 30 client cycles.
+/// Native combat has no separate accuracy flag. Zero damage selects splash,
+/// including accurate zero-damage hits that the reference can distinguish.
+/// This schedules audio only. Native combat still resolves damage immediately.
+pub(super) fn combat_audio(
+    spell: Spell,
+    from: Position,
+    target: Position,
+    hit: bool,
+) -> Option<rs2009_protocol::packets::SpellSequence> {
+    let cast_sound = match spell.name {
+        "Wind Strike" => 220,
+        "Wind Bolt" => 218,
+        "Wind Blast" => 216,
+        "Wind Wave" => 222,
+        "Water Strike" => 211,
+        "Water Bolt" => 209,
+        "Water Blast" => 207,
+        "Water Wave" => 213,
+        "Earth Strike" => 132,
+        "Earth Bolt" => 130,
+        "Earth Blast" => 128,
+        "Earth Wave" => 134,
+        "Fire Strike" => 160,
+        "Fire Bolt" => 157,
+        "Fire Blast" => 155,
+        "Fire Wave" => 162,
+        _ => return None,
+    };
+    let dx = f64::from(from.x.abs_diff(target.x));
+    let dy = f64::from(from.y.abs_diff(target.y));
+    let visual_ticks = 1 + (dx.hypot(dy) * 0.5).ceil() as u16;
+    Some(rs2009_protocol::packets::SpellSequence {
+        sequence: spell.sequence,
+        cast_sound,
+        impact_sound: if hit { cast_sound + 1 } else { 227 },
+        cast_delay: 20,
+        impact_delay: visual_ticks.saturating_mul(30).saturating_add(20),
+        repeats: 1,
+    })
+}
+
 pub(super) fn impact(
     p: &mut Player,
     npc: &mut LiveNpc,

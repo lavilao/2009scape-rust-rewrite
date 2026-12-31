@@ -4,7 +4,8 @@ use rs2009_protocol::buffer::PacketReader as Reader;
 use std::sync::LazyLock;
 
 pub(super) const HZ: usize = 22_050;
-const LIMIT: usize = HZ * 6;
+// The Java instrument synthesizer has a 220,500-sample work buffer.
+const MAX_INSTRUMENT_SAMPLES: usize = HZ * 10;
 fn samples(ms: u16) -> usize {
     usize::from(ms) * HZ / 1000
 }
@@ -281,16 +282,17 @@ fn tone(r: &mut Reader<'_>, out: &mut Vec<i8>) -> Option<()> {
     let feedback = i32::from(r.read_smart().ok()?);
     let duration = r.read_u16().ok()?;
     let offset = r.read_u16().ok()?;
-    let end = samples(offset.checked_add(duration)?);
-    if end > LIMIT {
+    let len = samples(duration);
+    if len > MAX_INSTRUMENT_SAMPLES {
         return None;
     }
+    // Java adds these as ints. The sum can exceed the u16 field range.
+    let end = (usize::from(offset) + usize::from(duration)) * HZ / 1000;
     out.resize(out.len().max(end), 0);
     if duration < 10 {
         // Consume the filter definition even when this instrument is silent.
         return filter(r, &mut []);
     }
-    let len = samples(duration);
     // The integer sample count is divided back by the duration. Rounding at
     // this point also affects the delays and oscillator phase increments.
     let rate = len as f64 / f64::from(duration);
@@ -369,9 +371,6 @@ pub(super) fn decode(data: &[u8], loops: u8) -> Option<Vec<f32>> {
     if loops > 1 && begin < end && end <= pcm.len() {
         let tail = pcm.split_off(end);
         for _ in 1..loops {
-            if pcm.len() + end - begin + tail.len() > LIMIT {
-                break;
-            }
             pcm.extend_from_within(begin..end);
         }
         pcm.extend(tail);

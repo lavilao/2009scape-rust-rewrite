@@ -43,10 +43,21 @@ directory containing `main_file_cache.dat2` to exercise a real dictionary.
 
 The [offline length audit](rt4-audit.md) checks both framing tables. The
 player and NPC mask readers decode hit, animation, forced chat, target and
-spot effect fields. The client applies local player action animations and
-NPC type and health changes. Rendering all remote effects, full equipment,
-interface coverage and extended gameplay with both original programs remain
-open in #105.
+spot effect fields. The client applies local and nearby player action animations,
+including server delays in 20 ms client cycles and sequence cancellation. The
+renderer applies the original priority comparison before replacing an action,
+including a pending action. Same-ID requests use the cache's replay mode to
+restart frames and delay, reset the loop count, or retain playback. The final
+frame rewinds by the cache's replay offset up to its replay count. Delayed actions
+use the movement pose until their delay expires. Nearby actions disappear with
+their actors when they leave visibility. Invalid player frames leave the scene
+and action state intact. These rules follow `Player.animate`, `SeqType.decode`
+and `NpcList.method879` in original revision
+`88f3482b0f86f9d8e22bab6172950c664d512d33`. Tests cover exact frame boundaries,
+priority during delay, cancellation, tail rewinds, and replay modes 0, 1 and 2.
+The client also applies NPC type and health changes. Movement precedence while
+an action is active, the remaining remote effects, full equipment, interface
+coverage and extended gameplay with both original programs remain open in #105.
 
 ## Compare offline gameplay frames
 

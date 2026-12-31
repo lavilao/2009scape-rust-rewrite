@@ -1360,7 +1360,7 @@ pub struct FrameSound {
 }
 
 /// An animation sequence (config group 12).
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct SeqDef {
     /// `(skeleton_id << 16) | frame_index` per keyframe.
     pub frame_ids: Vec<u32>,
@@ -1368,15 +1368,32 @@ pub struct SeqDef {
     pub frame_lengths: Vec<u32>,
     pub sounds: Vec<FrameSound>,
     pub max_loops: u8,
+    /// Number of frames to rewind after the final frame. Absent sequences end.
+    pub replay_offset: Option<u16>,
+    /// A new action can replace the current action when its priority is at least equal.
+    pub priority: u8,
+    /// Repeated action requests restart (1), reset the loop count (2), or do nothing.
+    pub replay_mode: u8,
+}
+
+impl Default for SeqDef {
+    fn default() -> Self {
+        Self {
+            frame_ids: Vec::new(),
+            frame_lengths: Vec::new(),
+            sounds: Vec::new(),
+            max_loops: 99,
+            replay_offset: None,
+            priority: 5,
+            replay_mode: 2,
+        }
+    }
 }
 
 /// Decodes an animation sequence (config group 12).
 pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
     let mut d = Cursor::new(data, 0);
-    let mut def = SeqDef {
-        max_loops: 99,
-        ..Default::default()
-    };
+    let mut def = SeqDef::default();
     loop {
         let op = d.u8()? as u8;
         if op == 0 {
@@ -1400,8 +1417,9 @@ pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
                     *id |= skel << 16;
                 }
             }
-            2 | 6 | 7 => {
-                let _ = d.u16()?; // frame step / off-hand / main-hand
+            2 => def.replay_offset = Some(d.u16()? as u16),
+            6 | 7 => {
+                let _ = d.u16()?; // off-hand / main-hand
             }
             3 => {
                 let len = d.u8()? as usize;
@@ -1410,9 +1428,11 @@ pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
                 }
             }
             4 => {} // stretches
-            5 | 9 | 10 | 11 => {
-                let _ = d.u8()?; // forced priority / precedence / priority / reply
+            5 => def.priority = d.u8()? as u8,
+            9 | 10 => {
+                let _ = d.u8()?; // movement precedence
             }
+            11 => def.replay_mode = d.u8()? as u8,
             8 => def.max_loops = d.u8()? as u8,
             12 => {
                 let len = d.u8()? as usize;
@@ -1444,7 +1464,7 @@ pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
                     }
                 }
             }
-            14 => {}
+            14..=16 => {} // transform flags and tweening
             _ => {
                 return Err(CacheError::CorruptPayload(format!(
                     "unknown seq def opcode {op}"
@@ -1943,6 +1963,29 @@ mod tests {
         let def = decode_seq_def(&data).unwrap();
         assert_eq!(def.frame_lengths, vec![4, 8]);
         assert_eq!(def.frame_ids, vec![(1 << 16) | 1, (2 << 16) | 2]);
+    }
+
+    #[test]
+    fn sequence_priority_and_replay_fields_keep_original_defaults_and_opcodes() {
+        let defaults = decode_seq_def(&[0]).unwrap();
+        assert_eq!(
+            (defaults.priority, defaults.replay_mode, defaults.max_loops),
+            (5, 2, 99)
+        );
+        assert_eq!(defaults.replay_offset, None);
+        let configured = decode_seq_def(&[2, 1, 2, 5, 7, 8, 3, 11, 1, 15, 16, 0]).unwrap();
+        assert_eq!(configured.replay_offset, Some(258));
+        assert_eq!(
+            (
+                configured.priority,
+                configured.replay_mode,
+                configured.max_loops
+            ),
+            (7, 1, 3)
+        );
+        for data in [vec![2, 1], vec![5], vec![8], vec![11]] {
+            assert!(decode_seq_def(&data).is_err());
+        }
     }
 
     #[test]
