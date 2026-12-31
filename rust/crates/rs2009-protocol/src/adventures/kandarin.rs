@@ -21,7 +21,6 @@ const FIGHT_ARENA: u8 = 70;
 const GUTHIX: u8 = 71;
 
 // Non-stackable rewards need one entry per inventory slot.
-const PEARLS: Items = &[(413, 1); 24];
 const GUTHIX_LAMP: (u16, u32) = (62250, 1);
 const GUTHIX_REWARDS: Items = &[
     GUTHIX_LAMP,
@@ -31,6 +30,8 @@ const GUTHIX_REWARDS: Items = &[
     (14525, 1),
     (14527, 1),
     (14533, 1),
+    // The unfinished upstream quest lists this amount on its reward screen.
+    (995, 5000),
 ];
 
 #[rustfmt::skip]
@@ -57,7 +58,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         talk(364, "King Lathas", 2577, 3298, "You found our secret. The quarantine is a cover for closing the western road."),
     ]).gates(0, &[PLAGUE], &[]),
     quest(WATERFALL, "Waterfall Quest", 2, &[(ATTACK, 13750), (STRENGTH, 13750)],
-        &[(1617, 1), (1617, 1), (2357, 1), (2357, 1), (299, 40)], &[
+        &[(1601, 1), (1601, 1), (2357, 1), (2357, 1), (299, 40)], &[
         talk(61902, "Almera", 2521, 3495, "My son rode a raft into the rapids. Find him before the next surge."),
         inspect(61806, "Torn raft", 2516, 3482, "A wet rope stretches across the shallows to a ledge."),
         talk(61903, "Hudon", 2514, 3477, "I can climb out. There's a carving here about a pebble and an elven queen."),
@@ -69,7 +70,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         talk(61902, "Almera", 2521, 3495, "Hudon got home dry for once. Share the treasure he left on the bank."),
     ]),
     quest(VILLAGE, "Tree Gnome Village", 2, &[(ATTACK, 11450)],
-        &[(589, 1), (2357, 1), (2357, 1), (2357, 1), (2357, 1), (2357, 1), (2357, 1)], &[
+        &[(589, 1)], &[
         talk(469, "King Bolren", 2542, 3169, "Our spirit tree has lost its orbs. Join Commander Montai at the front."),
         talk(470, "Commander Montai", 2519, 3212, "Bring six logs to shore up the defences. Then ask our scouts about the ballista.")
             .trade(&[(1511, 6)], &[]),
@@ -153,8 +154,8 @@ pub(super) const QUESTS: &[Adventure] = &[
             .puzzle(&["Anna", "David", "Frank"], 1),
         talk(61908, "Sinclair guard", 2740, 3561, "The unused poison settles it. The family has put up a reward for you."),
     ]),
-    // A fixed Aquarius observation gives water runes with the base Crafting reward.
-    quest(57, "Observatory Quest", 2, &[(CRAFTING, 2250)], &[(555, 25)], &[
+    // A fixed Aquarius observation gives water runes and an uncut sapphire.
+    quest(57, "Observatory Quest", 2, &[(CRAFTING, 2250)], &[(555, 25), (1623, 1)], &[
         talk(61910, "Observatory professor", 2440, 3188, "Goblins broke the telescope. Bring a bronze bar for a new tube."),
         inspect(61833, "Telescope bench", 2437, 3186, "You shape the bronze into a tube. The lens mould is missing.")
             .trade(&[(2349, 1)], &[]),
@@ -164,7 +165,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         inspect(61836, "Observatory telescope", 2441, 3161, "One pattern stands out. A figure pours water from an upturned jar."),
         talk(61910, "Observatory professor", 2440, 3188, "Which constellation did you find?")
             .puzzle(&["The Scales", "The Archer", "The Water Bearer"], 2),
-        talk(61910, "Observatory professor", 2440, 3188, "Aquarius! These water runes seem appropriate."),
+        talk(61910, "Observatory professor", 2440, 3188, "Aquarius! Take these water runes and an uncut sapphire."),
     ]),
     quest(58, "Hazeel Cult", 1, &[(THIEVING, 1500)], &[(995, 2000)], &[
         talk(885, "Ceril Carnillean", 2565, 3271, "Our heirloom armour is gone. Someone left muddy footprints by the south wall."),
@@ -220,14 +221,14 @@ pub(super) const QUESTS: &[Adventure] = &[
         talk(61919, "Zavistic Rarve", 2595, 3087, "We can use that recording. I'll enchant the sandpit for Bert."),
         talk(61918, "Bert", 2549, 3101, "An honest shift and a pit that fills itself! I might actually see the sunset."),
     ]).gates(0, &[], &[(THIEVING, 17), (CRAFTING, 49)]),
-    quest(63, "Sea Slug", 1, &[(FISHING, 7175)], PEARLS, &[
+    quest(63, "Sea Slug", 1, &[(FISHING, 7175)], &[(413, 1)], &[
         talk(696, "Caroline", 2716, 3303, "Kennith and his father went out to the fishing platform. Neither has come back."),
         talk(698, "Holgart", 2718, 3301, "I'll take you out. Those fishermen have been acting strangely."),
         inspect(61853, "Fishing platform", 2725, 3299, "A pale slug retreats from the lantern flame. Something scratches at the hatch."),
         talk(61921, "Kennith", 2729, 3300, "The slugs are everywhere. How will we keep them away?")
             .puzzle(&["Light a torch", "Use a net", "Douse the lantern"], 0),
         inspect(61854, "Crane controls", 2727, 3302, "Torch in hand, you swing the crane over the hatch and lower Kennith to safety."),
-        talk(698, "Holgart", 2718, 3301, "Kennith is safe ashore. Leave room for two dozen pearls before you see Caroline."),
+        talk(698, "Holgart", 2718, 3301, "Kennith is safe ashore. Caroline is waiting for you."),
         talk(696, "Caroline", 2716, 3303, "My son is home! Take these pearls from our catch."),
     ]).gates(0, &[], &[(FIREMAKING, 30)]),
     quest(64, "Dwarf Cannon", 1, &[(CRAFTING, 750)], &[], &[
@@ -333,7 +334,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         defeat(8349, "Tormented demon", 3248, 3197, "The first demon drops. A second one blocks the way out."),
         defeat(8358, "Tormented demon", 3250, 3199, "The second demon falls. Lucien has escaped with the Stone."),
         talk(61935, "Radimus Erkle", 2725, 3348, "We must prepare for his return. Choose a piece of dragon armour from the wreckage."),
-    ]).gates(270, &[IKOV, 34, 31], &[(SUMMONING, 23), (HUNTER, 55), (THIEVING, 60),
+    ]).gates(270, &[IKOV, 34, 31, ZOGRE, 62], &[(SUMMONING, 23), (HUNTER, 55), (THIEVING, 60),
                                     (DEFENCE, 65), (HERBLORE, 65), (FARMING, 65), (MAGIC, 75)])
         .choose_item(&[(14472, 1), (14474, 1), (14476, 1)]),
 ];
@@ -374,9 +375,10 @@ mod tests {
         assert_eq!(find(BARBARIAN).unwrap().qp, 0);
         let q = find(GUTHIX).unwrap();
         assert_eq!(q.min_qp, 270);
-        assert!(q.requires.contains(&IKOV));
+        assert_eq!(q.requires, &[IKOV, 34, 31, ZOGRE, 62]);
         assert_eq!(q.items.iter().filter(|&&i| i == (62250, 1)).count(), 4);
         assert_eq!(q.item_choice, &[(14472, 1), (14474, 1), (14476, 1)]);
+        assert!(q.items.contains(&(995, 5000)));
     }
 
     #[test]
@@ -384,11 +386,16 @@ mod tests {
         let waterfall = find(WATERFALL).unwrap();
         assert_eq!(waterfall.qp, 2);
         assert_eq!(waterfall.xp, &[(ATTACK, 13750), (STRENGTH, 13750)]);
+        assert_eq!(
+            waterfall.items,
+            &[(1601, 1), (1601, 1), (2357, 1), (2357, 1), (299, 40)]
+        );
         let merlin = find(MERLIN).unwrap();
         assert_eq!((merlin.qp, merlin.items[0]), (6, (35, 1)));
         let fishing = find(FISHING_CONTEST).unwrap();
         assert_eq!((fishing.qp, fishing.xp[0]), (1, (FISHING, 2437)));
-        assert_eq!(find(VILLAGE).unwrap().items.len(), 7);
-        assert_eq!(find(63).unwrap().items, &[(413, 1); 24]);
+        assert_eq!(find(VILLAGE).unwrap().items, &[(589, 1)]);
+        assert_eq!(find(57).unwrap().items, &[(555, 25), (1623, 1)]);
+        assert_eq!(find(63).unwrap().items, &[(413, 1)]);
     }
 }

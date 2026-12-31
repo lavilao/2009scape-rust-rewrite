@@ -1,0 +1,236 @@
+use super::*;
+use packets::skill_id::{ATTACK, CRAFTING, FISHING, STRENGTH};
+use std::collections::BTreeMap;
+
+fn inventory(w: &WorldState) -> BTreeMap<u16, u32> {
+    let mut totals = BTreeMap::new();
+    for item in &w.players[USER].inventory {
+        *totals.entry(item.id).or_default() += item.amount;
+    }
+    totals
+}
+
+#[test]
+fn corrected_rewards_retry_with_space_and_survive_relogin_without_duplicates() {
+    let mut w = world();
+    w.props.xp_rates_enabled = false;
+    w.props.default_xp_rate = 1.0;
+    // Exercise the final world dialogue, with independent expected payouts.
+    // This deliberately seeds progress; it does not test traversal or combat.
+    let cases: &[(u8, u16, &[(u16, u32)], &[(usize, u32)])] = &[
+        (
+            51,
+            2,
+            &[(1601, 2), (2357, 2), (299, 40)],
+            &[(ATTACK, 13750), (STRENGTH, 13750)],
+        ),
+        (201, 2, &[(589, 1)], &[(ATTACK, 11450)]),
+        (57, 2, &[(555, 25), (1623, 1)], &[(CRAFTING, 2250)]),
+        (63, 1, &[(413, 1)], &[(FISHING, 7175)]),
+    ];
+    for &(id, qp, items, xp) in cases {
+        let q = adventures::find(id).unwrap();
+        let step = q.steps.last().unwrap();
+        let p = w.players.get_mut(USER).unwrap();
+        p.inventory.clear();
+        p.equipment.clear();
+        p.quest_points = 0;
+        p.skills = SkillSet::from_xp([0; 24]);
+        p.quests.insert(id, (q.steps.len() - 1) as u8);
+        for _ in 0..28 {
+            assert!(p.add_item(526, 1));
+        }
+        let before = p.inventory.clone();
+        interact(&mut w, step, 0);
+        let p = &w.players[USER];
+        assert_eq!(p.inventory, before, "{} full pack", q.name);
+        assert_eq!(p.quest_points, 0);
+        assert_eq!(p.skills.xp, [0; 24]);
+        assert_eq!(p.stage(id), (q.steps.len() - 1) as u8);
+        // Leave enough room for the first items but not the whole reward.
+        // In particular, Aquarius must roll back its rune stack if the
+        // newly restored sapphire has no slot.
+        let partial_slots = match id {
+            51 => Some(24),
+            57 => Some(27),
+            _ => None,
+        };
+        if let Some(occupied) = partial_slots {
+            w.players
+                .get_mut(USER)
+                .unwrap()
+                .inventory
+                .truncate(occupied);
+            let crowded = w.players[USER].inventory.clone();
+            interact(&mut w, step, 0);
+            assert_eq!(w.players[USER].inventory, crowded);
+            assert_eq!(w.players[USER].quest_points, 0);
+            assert_eq!(w.players[USER].skills.xp, [0; 24]);
+        }
+        let before = w.players[USER].inventory.clone();
+        w.logout_player(USER).unwrap();
+        w.login_player(USER, "pw").unwrap();
+        assert_eq!(w.players[USER].inventory, before);
+        assert_eq!(w.players[USER].stage(id), (q.steps.len() - 1) as u8);
+        w.players.get_mut(USER).unwrap().inventory.clear();
+        interact(&mut w, step, 0);
+        let expected_items: BTreeMap<_, _> = items.iter().copied().collect();
+        let mut expected_xp = [0; 24];
+        for &(skill, gain) in xp {
+            expected_xp[skill] = gain;
+        }
+        assert_eq!(inventory(&w), expected_items, "{} payout", q.name);
+        assert_eq!(w.players[USER].quest_points, qp);
+        assert_eq!(w.players[USER].skills.xp, expected_xp);
+        assert_eq!(w.players[USER].stage(id), STAGE_COMPLETE);
+        w.dialogue_choice(USER, 0);
+        w.logout_player(USER).unwrap();
+        w.login_player(USER, "pw").unwrap();
+        interact(&mut w, step, 0);
+        assert_eq!(inventory(&w), expected_items, "{} duplicate", q.name);
+        assert_eq!(w.players[USER].quest_points, qp);
+        assert_eq!(w.players[USER].skills.xp, expected_xp);
+        assert_eq!(w.players[USER].stage(id), STAGE_COMPLETE);
+    }
+}
+
+#[test]
+fn guthix_start_checks_269_270_points_and_every_available_prerequisite() {
+    let mut w = world();
+    let q = adventures::find(71).unwrap();
+    let p = w.players.get_mut(USER).unwrap();
+    p.skills = SkillSet::from_xp([14_000_000; 24]);
+    p.quest_points = 269;
+    for id in [61, 34, 31, 67, 62] {
+        p.quests.insert(id, STAGE_COMPLETE);
+    }
+    assert_eq!(p.can_start(q), Err("You need 270 quest points.".into()));
+    interact(&mut w, &q.steps[0], 0);
+    assert_eq!(w.players[USER].stage(q.id), 0);
+    w.players.get_mut(USER).unwrap().quest_points = 270;
+    for id in [61, 34, 31, 67, 62] {
+        let p = w.players.get_mut(USER).unwrap();
+        p.quests.remove(&id);
+        let name = adventures::find(id).unwrap().name;
+        assert_eq!(p.can_start(q), Err(format!("Complete {name} first.")));
+        interact(&mut w, &q.steps[0], 0);
+        assert_eq!(w.players[USER].stage(q.id), 0);
+        let p = w.players.get_mut(USER).unwrap();
+        p.quests.insert(id, 1);
+        assert!(p.can_start(q).is_err(), "incomplete prerequisite {id}");
+        p.quests.insert(id, STAGE_COMPLETE);
+    }
+    assert!(w.players[USER].can_start(q).is_ok());
+    interact(&mut w, &q.steps[0], 0);
+    assert_eq!(w.players[USER].stage(q.id), 1);
+}
+
+#[test]
+fn guthix_all_armour_choices_pay_atomically_once_across_relogin() {
+    let mut w = world();
+    let q = adventures::find(71).unwrap();
+    let step = q.steps.last().unwrap();
+    for (choice, armour) in [14472, 14474, 14476].into_iter().enumerate() {
+        let p = w.players.get_mut(USER).unwrap();
+        p.inventory.clear();
+        p.equipment.clear();
+        p.quest_points = 270;
+        p.quests.insert(q.id, (q.steps.len() - 1) as u8);
+        let xp = p.skills.xp;
+        // Eight spaces fit all fixed rewards, then the armour choice must
+        // roll them back too. A fully occupied pack also rejects the claim.
+        for _ in 0..28 {
+            assert!(p.add_item(526, 1));
+        }
+        let full = p.inventory.clone();
+        interact(&mut w, step, choice as u8);
+        assert_eq!(w.players[USER].inventory, full);
+        w.players.get_mut(USER).unwrap().inventory.truncate(20);
+        let crowded = w.players[USER].inventory.clone();
+        interact(&mut w, step, choice as u8);
+        assert_eq!(w.players[USER].inventory, crowded);
+        assert_eq!(w.players[USER].quest_points, 270);
+        assert_eq!(w.players[USER].stage(q.id), (q.steps.len() - 1) as u8);
+        w.logout_player(USER).unwrap();
+        w.login_player(USER, "pw").unwrap();
+        assert_eq!(w.players[USER].inventory, crowded);
+        assert_eq!(w.players[USER].stage(q.id), (q.steps.len() - 1) as u8);
+        w.players.get_mut(USER).unwrap().inventory.clear();
+        interact(&mut w, step, 3);
+        assert!(w.players[USER].inventory.is_empty());
+        assert_eq!(w.players[USER].quest_points, 270);
+        interact(&mut w, step, choice as u8);
+        let expected: BTreeMap<_, _> = [
+            (62250, 4),
+            (14525, 1),
+            (14527, 1),
+            (14533, 1),
+            (995, 5000),
+            (armour, 1),
+        ]
+        .into_iter()
+        .collect();
+        assert_eq!(inventory(&w), expected);
+        assert_eq!(w.players[USER].inventory.len(), 9);
+        assert_eq!(w.players[USER].quest_points, 275);
+        assert_eq!(w.players[USER].skills.xp, xp, "XP waits for lamp claims");
+        w.dialogue_choice(USER, choice as u8);
+        w.logout_player(USER).unwrap();
+        w.login_player(USER, "pw").unwrap();
+        interact(&mut w, step, choice as u8);
+        assert_eq!(inventory(&w), expected);
+        assert_eq!(w.players[USER].stage(q.id), STAGE_COMPLETE);
+        assert_eq!(w.players[USER].quest_points, 275);
+        assert_eq!(w.players[USER].skills.xp, xp);
+    }
+}
+
+fn claim_guthix_lamp(w: &mut WorldState) {
+    let slot = w.players[USER]
+        .inventory
+        .iter()
+        .position(|s| s.id == 62250)
+        .unwrap() as u8;
+    assert!(w.item_action(USER, slot, packets::item_action::RUB));
+    w.dialogue_choice(USER, 0); // Combat
+    w.dialogue_choice(USER, 0); // Attack
+}
+
+#[test]
+fn guthix_four_lamps_require_level_65_and_each_claim_persists() {
+    let mut w = world();
+    w.props.xp_rates_enabled = false;
+    w.props.default_xp_rate = 1.0;
+    let q = adventures::find(71).unwrap();
+    let p = w.players.get_mut(USER).unwrap();
+    p.inventory.clear();
+    p.quests.insert(q.id, (q.steps.len() - 1) as u8);
+    let threshold = crate::skills::xp_for_level(65);
+    p.skills.xp[ATTACK] = threshold - 1;
+    p.skills = SkillSet::from_xp(p.skills.xp);
+    interact(&mut w, q.steps.last().unwrap(), 0);
+    claim_guthix_lamp(&mut w);
+    assert_eq!(w.players[USER].skills.xp[ATTACK], threshold - 1);
+    assert_eq!(w.players[USER].count_item(62250), 4);
+    let p = w.players.get_mut(USER).unwrap();
+    p.skills.xp[ATTACK] = threshold;
+    p.skills = SkillSet::from_xp(p.skills.xp);
+    for claimed in 1..=4 {
+        claim_guthix_lamp(&mut w);
+        let expected = threshold + claimed * 100_000;
+        assert_eq!(w.players[USER].skills.xp[ATTACK], expected);
+        assert_eq!(w.players[USER].count_item(62250), 4 - claimed);
+        w.dialogue_choice(USER, 0);
+        assert_eq!(w.players[USER].skills.xp[ATTACK], expected);
+        assert_eq!(w.players[USER].count_item(62250), 4 - claimed);
+        w.logout_player(USER).unwrap();
+        w.login_player(USER, "pw").unwrap();
+        assert_eq!(w.players[USER].skills.xp[ATTACK], expected);
+        assert_eq!(w.players[USER].count_item(62250), 4 - claimed);
+    }
+    interact(&mut w, q.steps.last().unwrap(), 0);
+    assert_eq!(w.players[USER].count_item(62250), 0);
+    assert_eq!(w.players[USER].count_item(995), 5000);
+    assert_eq!(w.players[USER].quest_points, 5);
+    assert_eq!(w.players[USER].skills.xp[ATTACK], threshold + 400_000);
+}
