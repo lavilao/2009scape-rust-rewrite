@@ -333,10 +333,10 @@ pub(super) const QUESTS: &[Adventure] = &[
         defeat(61938, "Balance Elemental", 3245, 3196, "The guardian dissolves. The Stone of Jas pulses as Lucien appears."),
         defeat(8349, "Tormented demon", 3248, 3197, "The first demon drops. A second one blocks the way out."),
         defeat(8358, "Tormented demon", 3250, 3199, "The second demon falls. Lucien has escaped with the Stone."),
-        talk(61935, "Radimus Erkle", 2725, 3348, "We must prepare for his return. Choose a piece of dragon armour from the wreckage."),
+        talk(61935, "Radimus Erkle", 2725, 3348, "We must prepare for his return. Take the piece of dragon metal recovered from the wreckage."),
     ]).gates(270, &[IKOV, 34, 31, ZOGRE, 62], &[(SUMMONING, 23), (HUNTER, 55), (THIEVING, 60),
                                     (DEFENCE, 65), (HERBLORE, 65), (FARMING, 65), (MAGIC, 75)])
-        .choose_item(&[(14472, 1), (14474, 1), (14476, 1)]),
+        .random_item(&[(14472, 1), (14474, 1), (14476, 1)]),
 ];
 
 #[cfg(test)]
@@ -377,7 +377,8 @@ mod tests {
         assert_eq!(q.min_qp, 270);
         assert_eq!(q.requires, &[IKOV, 34, 31, ZOGRE, 62]);
         assert_eq!(q.items.iter().filter(|&&i| i == (62250, 1)).count(), 4);
-        assert_eq!(q.item_choice, &[(14472, 1), (14474, 1), (14476, 1)]);
+        assert!(q.item_choice.is_empty());
+        assert_eq!(q.random_items, &[(14472, 1), (14474, 1), (14476, 1)]);
         assert!(q.items.contains(&(995, 5000)));
     }
 
