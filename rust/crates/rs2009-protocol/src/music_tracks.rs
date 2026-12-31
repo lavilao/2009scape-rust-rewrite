@@ -361,9 +361,11 @@ mod tests {
             .chain(zones::ZONES.iter().map(|zone| zone.track))
             .filter(|&id| track_metadata(id).is_none())
             .collect();
-        // 232 is a blank reference row. 592 and 595 are absent in this
-        // revision's text dump, although the region configuration uses them.
-        assert_eq!(missing, [232, 592, 595].into());
+        // 232 is a blank reference row. Enum metadata supplies the names
+        // for 592 and 595 that are absent from the loose text dump.
+        assert_eq!(missing, [232].into());
+        assert_eq!(track_metadata(592).unwrap().name, "Winter Funfare");
+        assert_eq!(track_metadata(595).unwrap().name, "Cavernous Mythology");
     }
 
     #[test]
