@@ -1,4 +1,5 @@
 //! Regional objectives use the existing journal, NPC, object and dialogue packets.
+pub(super) mod death_plateau;
 pub(super) mod links;
 use super::{chebyshev, packets, remove_items, Player, Position, WorldState};
 use crate::quests::STAGE_COMPLETE;
@@ -12,14 +13,16 @@ fn tile(x: u16, y: u16) -> Position {
 pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
     let mut seen = HashSet::new();
     adventures::all()
+        .filter(|q| q.id != 20)
         .flat_map(|q| q.steps)
         .filter(move |s| (s.kind == Kind::Inspect) == objects && seen.insert((s.id, s.x, s.y)))
         .map(|s| (s.id, tile(s.x, s.y)))
+        .chain(death_plateau::sites(objects))
 }
 pub(super) fn on_site(id: u16, pos: Position) -> bool {
     static ACTORS: std::sync::LazyLock<HashSet<(u16, u16, u16)>> =
         std::sync::LazyLock::new(|| sites(false).map(|(id, p)| (id, p.x, p.y)).collect());
-    pos.plane == 0 && ACTORS.contains(&(id, pos.x, pos.y))
+    death_plateau::on_site(id, pos) || pos.plane == 0 && ACTORS.contains(&(id, pos.x, pos.y))
 }
 impl Player {
     pub(crate) fn journal(&self) -> Vec<packets::QuestView> {
@@ -125,7 +128,12 @@ impl WorldState {
         {
             return false;
         }
+        if kind == Kind::Talk && self.plateau_talk(user, id, pos, index) {
+            return true;
+        }
+        let p = &self.players[user];
         let matches = adventures::all()
+            .filter(|q| q.id != 20)
             .filter_map(|q| {
                 let i = p.stage(q.id) as usize;
                 q.steps
@@ -154,7 +162,7 @@ impl WorldState {
         }
         let Some((q, i)) = matches else {
             if kind != Kind::Defeat {
-                for q in adventures::all() {
+                for q in adventures::all().filter(|q| q.id != 20) {
                     let i = p.stage(q.id) as usize;
                     if !(1..q.steps.len()).contains(&i) {
                         continue;

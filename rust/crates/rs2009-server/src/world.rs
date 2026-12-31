@@ -1012,6 +1012,7 @@ impl WorldState {
                         despawn_at: u64::MAX, // quest items never despawn
                     });
                 }
+                items.extend(adventures::death_plateau::ground_items());
                 // condition slice (#75): antipoison + weapon poison on the
                 // Lumbridge Castle kitchen table so the feature is reachable
                 for &(item_id, amount, x, y) in crate::conditions::CONDITION_GROUND_ITEMS {
@@ -1377,6 +1378,7 @@ impl WorldState {
     /// Keeps the quest ground items (eggs, the ghost's skull) on the map:
     /// respawns them (without the initial broadcast) when missing.
     fn tick_quest_ground_items(&mut self) {
+        self.plateau_ground_items();
         if self.tick_count % 500 != 499 {
             return;
         }
@@ -2197,6 +2199,9 @@ impl WorldState {
             }
         }
         if let Some((obj_id, _)) = obj_here {
+            if self.plateau_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if crate::thieving::stall_for(obj_id).is_some() {
                 return self.steal_from_stall(username, x, y, obj_id);
             }
@@ -2350,6 +2355,9 @@ impl WorldState {
                     return true;
                 }
                 OBJECT_ANVIL => {
+                    if self.plateau_smith_menu(username, Position { x, y, plane }) {
+                        return true;
+                    }
                     let outcome = {
                         let Some(player) = self.players.get_mut(username) else {
                             return false;
@@ -2726,6 +2734,7 @@ impl WorldState {
         }
         for (name, pos) in moved {
             self.diary_event(&name, diary::Event::Walk(pos));
+            self.plateau_walk(&name, pos);
             self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
         }
         for (name, action) in arrivals {
@@ -3993,6 +4002,9 @@ impl WorldState {
             packets::item_action::LIGHT => self.light_item(username, slot),
             packets::item_action::EXTINGUISH => self.extinguish_source(username, slot),
             packets::item_action::CHECK => {
+                if self.plateau_read(username, slot) {
+                    return true;
+                }
                 if self.check_activity_item(username, slot) {
                     return true;
                 }
@@ -5826,6 +5838,10 @@ impl WorldState {
         let Some((index, quest, node_id)) = state else {
             return;
         };
+        if quest == 20 {
+            self.plateau_reply(username, index, node_id, option);
+            return;
+        }
         if let Some(q) = rs2009_protocol::adventures::find(quest) {
             self.adventure_reply(username, index, q, node_id as usize, option as usize);
             return;

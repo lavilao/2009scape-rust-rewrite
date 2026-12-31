@@ -94,6 +94,31 @@ impl GameState {
             }
             return rows;
         };
+        if view.quest == adventures::death_plateau::ID && view.stage != 100 {
+            let q = &adventures::death_plateau::QUEST;
+            let s = &q.steps[usize::from(view.stage).min(26)];
+            let mut notes = vec![
+                (CYAN, format!("{} ({}, {})", s.label, s.x, s.y)),
+                (WHITE, s.text.into()),
+            ];
+            if view.stage >= 19 {
+                notes.push((GREEN, "Equipment room unlocked.".into()));
+            }
+            if view.stage >= 25 {
+                notes.push((GREEN, "Tenzing supplied; secret way map obtained.".into()));
+            }
+            if view.stage == 26 {
+                notes.push((
+                    GREEN,
+                    "Secret path checked: safe for the Imperial Guard.".into(),
+                ));
+            }
+            notes.push((
+                GOLD,
+                "Reward: 1 QP, 3,000 Attack XP, steel claws, claw smithing.".into(),
+            ));
+            return notes;
+        }
         let i = view.stage as usize;
         let mut notes = Vec::new();
         if let Some(s) = q.steps.get(i) {
@@ -309,6 +334,26 @@ impl GameState {
 mod tests {
     use super::*;
     use crate::game::SessionEvent;
+    #[test]
+    fn death_plateau_journal_keeps_original_stages_and_path_survey_visible() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        let notes = |stage| {
+            game.notes(&QuestView {
+                quest: 20,
+                stage,
+                name: "Death Plateau".into(),
+            })
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join(" ")
+        };
+        assert!(notes(12).contains("Asgarnian ale"));
+        assert!(notes(25).contains("2866, 3609"));
+        assert!(!notes(25).contains("Secret path checked"));
+        assert!(notes(26).contains("Secret path checked"));
+        assert!(notes(100).contains("Quest complete"));
+    }
     #[test]
     fn journal_shows_each_lesson_and_fractional_completion_xp() {
         let game = GameState::new(None, "World".into(), "player".into());
