@@ -30,6 +30,8 @@ valid loop-start metadata determine getStart in 20 ms ticks, independently of
 any silence caused by envelopes/gates. The existing effects-volume
 control applies to both local and positional sounds. Muting skips future triggers
 while continuing to apply action controls, preventing stale actions on unmute.
+A queued request that reaches its start time while muted is discarded. Unmuting
+before a queued request is due still allows it to start normally.
 
 Cache reads and synthesis stay on the worker. Control messages use a lossless
 channel, so a full sound-request burst cannot discard cancellation/movement.

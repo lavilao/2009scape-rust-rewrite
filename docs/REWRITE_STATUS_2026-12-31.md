@@ -4,6 +4,21 @@ La integración continúa en `main`. Esta actualización sustituye las cantidade
 de incidencias pendientes del informe del día anterior. El objetivo completo
 sigue pendiente.
 
+## Versión jugable
+
+El cliente nativo dispone de menú principal, formulario de entrada y ajustes.
+El mundo local permite explorar, combatir, entrenar habilidades, comerciar,
+guardar el personaje y recorrer el contenido ya implementado. La versión
+continúa en desarrollo y conserva las limitaciones de contenido e
+interoperabilidad detalladas al final de este informe.
+
+La comprobación de arranque abrió la ventana con el renderizador de software
+y sin caché. Dos sesiones consecutivas con una cuenta desechable validaron
+entrada, inventario, movimiento y salida. La segunda sesión recuperó la
+posición guardada. Estos recorridos comprueban el inicio de la experiencia.
+La verificación visual del mundo completo y el recorrido ordinario de todas
+las misiones siguen pendientes.
+
 ## Referencia utilizada
 
 El código de contenido y del cliente se contrasta con 2009Scape, revisión
@@ -40,21 +55,55 @@ Los recursos de referencia permanecen fuera del repositorio.
 - Las pistas usan identificadores y destinos originales dentro de una ruta
   seleccionada por nivel. La migración conserva inventario, banco y carga
   de familiares. Los mapas y puzles tienen una presentación nativa propia.
+  La incidencia #102 quedó cerrada tras validar el recorrido actualizado por TCP.
+- Los desbloqueos cubren 499 de los 576 archivos con nombre mediante reglas
+  de área, misión y entrada a actividades. Quedan 77 sin regla nativa, incluidos
+  dos expresamente no disponibles en los metadatos originales.
 - El catálogo incorpora 576 archivos con nombre verificados contra el volcado
   de texto y los enums originales. La auditoría solicita exclusivamente
   metadatos y no descarga archivos musicales.
 - Kandarin corrige recompensas de Waterfall, Tree Gnome Village, Observatory
   y Sea Slug. WGS comprueba cinco requisitos disponibles y conserva el mínimo
-  de 270 QP. Sus dependencias ausentes siguen pendientes.
+  de 270 QP. Sus dependencias ausentes siguen pendientes. La pieza de dragón
+  se selecciona en el servidor. Las probabilidades iguales son una adaptación
+  propia, cuya distribución histórica no se ha verificado.
+- Plague City concede el pergamino original y guarda por separado el aprendizaje
+  de Ardougne Teleport. Edmond repone un pergamino perdido aún sin leer.
+- Death Plateau incorpora las etapas originales, la colocación de bolas,
+  apuestas, intercambios, comprobación del camino y fabricación de garras.
+  Tenzing conserva la venta de botas por 12 monedas tras completar la misión.
+  Las partidas antiguas conservan la misión completada. Su progreso parcial
+  de la ruta condensada anterior se reinicia al cargar.
+- Witch's House incorpora los puzles de seguridad, la patrulla, cuatro formas
+  privadas del experimento y la entrega final. El guardado conserva las formas
+  derrotadas y la victoria. La retirada del experimento invalida los impactos
+  mágicos pendientes dirigidos a su encarnación anterior. La visibilidad
+  entre setos y algunas posiciones de acceso usan adaptaciones nativas documentadas.
+- Zogre concede tres chompies cocinados y dos super restore(3) al comenzar.
+  Las provisiones se entregan una sola vez con comprobación de capacidad.
+- El audio distingue solicitudes pendientes y voces en reproducción. Respeta
+  el retraso intrínseco, evita sintetizar acciones rechazadas y descarta
+  sonidos cuyo volumen está silenciado al llegar su inicio.
 
 ## Verificación de esta integración
 
-La última ejecución completa terminó con 816 pruebas aprobadas, una fallida
-y 36 omitidas. El único fallo fue la prueba TCP de pistas, que aún esperaba
-el recorrido anterior. Pasaron 221 pruebas unitarias del cliente, 25 pruebas
-TCP, 158 del protocolo y 367 del servidor, además de configuración y base de
-datos. La prueba TCP actualizada pasó después en una ejecución específica
-de 35,86 segundos. La nueva integración completa sigue en validación.
+La ejecución del checkpoint 71c9afa aprobó 245 pruebas unitarias del cliente,
+26 pruebas TCP, 160 del protocolo, 26 de base de datos, 14 de configuración y
+7 del launcher. El reinicio del entorno interrumpió la ejecución durante las
+pruebas del servidor. No se conserva un resultado final del workspace ni de
+los objetivos de documentación, por lo que esa ejecución se considera incompleta.
+La repetición mantiene su registro fuera del almacenamiento temporal.
+
+Se repitieron seis pruebas opcionales con recursos originales seleccionados.
+Pasaron la reproducción de efectos de acciones, los glifos numéricos, el pie
+del chat, el HUD fijo, el papel del chat y los rellenos de los orbes. El menú
+y las dos sesiones consecutivas de entrada, movimiento y guardado también
+pasaron con los binarios de este checkpoint. Estas comprobaciones no recorren
+visualmente el mundo completo.
+
+Después de corregir los dos hallazgos de revisión, pasaron las nueve pruebas
+específicas de Death Plateau. Incluyen compra atómica, reconexión y sustitución
+de los menús pendientes de lámparas, joyería y fabricación de arcos.
 
 La verificación específica del HUD pasó 26 pruebas con recursos originales.
 La suite completa del cliente de ese checkpoint pasó 221 pruebas, con 24
@@ -68,8 +117,8 @@ repetición sin red utilizando los sectores de metadatos locales.
 
 ## Seguimiento de las incidencias
 
-La última consulta confirmada de GitHub devuelve diez incidencias abiertas.
-La incidencia #62 está cerrada como completada.
+La última consulta confirmada de GitHub devuelve nueve incidencias abiertas.
+Las incidencias #62 y #102 están cerradas como completadas.
 
 | Incidencias | Trabajo pendiente |
 | --- | --- |
@@ -77,7 +126,6 @@ La incidencia #62 está cerrada como completada.
 | #80 | Verificar los requisitos y recompensas restantes de Kandarin. WGS conserva dependencias ausentes y una fuente original inacabada |
 | #81, #83, #86, #87 | Completar etapas, mapas e interacciones originales. Las rutas condensadas siguen siendo parciales |
 | #89 | Completar desbloqueos por región y misión. Los enums contienen 576 archivos con nombre |
-| #102 | Terminar la validación TCP del recorrido actualizado y publicar la implementación verificada |
 | #105 | Completar codecs y verificar sesiones jugables con los programas Java originales |
 | #71 | Cerrar la matriz global tras completar y verificar las áreas anteriores |
 
