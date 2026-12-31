@@ -261,6 +261,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub death_plateau: DeathPlateau,
     #[serde(default)]
+    pub witch_house: WitchHouse,
+    #[serde(default)]
     pub unlocked_music: std::collections::BTreeSet<u16>,
     #[serde(default)]
     pub diaries: Diaries,
@@ -315,6 +317,21 @@ pub struct PlayerSave {
     /// Remaining teleblock ticks (#75).
     #[serde(default)]
     pub teleblock_ticks: u16,
+}
+
+/// Source quest stage stays 10 while its independent security/combat flags advance.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WitchHouse {
+    pub source_stages: bool,
+    pub diary_read: bool,
+    pub house: bool,
+    pub cellar: bool,
+    pub garden: bool,
+    pub shed: bool,
+    pub magnet_attached: bool,
+    /// Next experiment form, 0..4; four means all defeated.
+    pub form: u8,
 }
 
 /// Persistent private puzzle placements and Harold's finite wager bankroll.
@@ -415,6 +432,7 @@ impl Default for PlayerSave {
             quest_points: 0,
             tears_at: 0,
             death_plateau: DeathPlateau::default(),
+            witch_house: WitchHouse::default(),
             unlocked_music: Default::default(),
             diaries: Diaries::default(),
             slayer: Slayer::default(),
@@ -768,5 +786,34 @@ mod death_plateau_tests {
         old.as_object_mut().unwrap().remove("death_plateau");
         let loaded: PlayerSave = serde_json::from_value(old).unwrap();
         assert_eq!(loaded.death_plateau, DeathPlateau::default());
+    }
+}
+
+#[cfg(test)]
+mod witch_house_tests {
+    use super::*;
+    #[test]
+    fn witch_house_independent_flags_and_next_form_roundtrip_with_old_save_defaults() {
+        let mut save = PlayerSave::default();
+        save.witch_house = WitchHouse {
+            source_stages: true,
+            diary_read: true,
+            house: true,
+            cellar: true,
+            garden: true,
+            shed: true,
+            magnet_attached: true,
+            form: 3,
+        };
+        save.quests.push((24, 10));
+        let json = serde_json::to_string(&save).unwrap();
+        assert_eq!(serde_json::from_str::<PlayerSave>(&json).unwrap(), save);
+        let mut old = serde_json::to_value(&save).unwrap();
+        old.as_object_mut().unwrap().remove("witch_house");
+        let loaded: PlayerSave = serde_json::from_value(old).unwrap();
+        assert_eq!(loaded.witch_house, WitchHouse::default());
+        let partial: WitchHouse = serde_json::from_str(r#"{"diary_read":true}"#).unwrap();
+        assert!(partial.diary_read);
+        assert_eq!(partial.form, 0);
     }
 }

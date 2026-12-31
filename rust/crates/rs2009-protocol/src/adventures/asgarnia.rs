@@ -1,5 +1,5 @@
-//! Asgarnian adventure catalog. Death Plateau uses its source-backed state
-//! machine; the other routes retain their existing objective definitions.
+//! Asgarnian adventure catalog. Death Plateau and Witch's House have dedicated
+//! source-backed state machines; other routes retain their objective definitions.
 use super::*;
 
 const DEATH_PLATEAU: u8 = 20;
@@ -15,10 +15,6 @@ const fn achietties(text: &'static str) -> Step {
 const fn tiffy(text: &'static str) -> Step {
     talk(2290, "Sir Tiffy Cashien", 2997, 3373, text)
 }
-const fn boy(text: &'static str) -> Step {
-    talk(895, "Boy", 2929, 3456, text)
-}
-
 pub(super) const QUESTS: &[Adventure] = &[
     super::death_plateau::QUEST,
     quest(
@@ -202,80 +198,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         ],
     )
     .gates(0, &[DEATH_PLATEAU], &[(AGILITY, 15)]),
-    quest(
-        24,
-        "Witch's House",
-        4,
-        &[(HITPOINTS, 6_325)],
-        &[],
-        &[
-            boy("The witch locked my ball in her shed. Something inside is bouncing it!"),
-            inspect(
-                61517,
-                "Loose flowerpot",
-                2901,
-                3454,
-                "A key under the pot opens the front door of the haunted house.",
-            ),
-            inspect(
-                61518,
-                "Whispering diary",
-                2903,
-                3460,
-                "Pages turn by themselves. One describes a magnetic latch and a mouse.",
-            ),
-            inspect(
-                61519,
-                "Mouse hole",
-                2907,
-                3462,
-                "A mouse drags a magnet wrapped in cheese past the latch. The door opens.",
-            ),
-            inspect(
-                61520,
-                "Garden fountain",
-                2911,
-                3466,
-                "You find a key in the fountain. A creature rushes out of the shed.",
-            ),
-            defeat(
-                897,
-                "Witch's experiment",
-                2915,
-                3467,
-                "Stop the creature at the shed door.",
-            ),
-            defeat(
-                898,
-                "Witch's experiment",
-                2917,
-                3467,
-                "Defeat its spider form beside the shed.",
-            ),
-            defeat(
-                899,
-                "Witch's experiment",
-                2919,
-                3467,
-                "Face the bear that bursts out of the web.",
-            ),
-            defeat(
-                900,
-                "Witch's experiment",
-                2921,
-                3467,
-                "Defeat the final wolf form by the garden wall.",
-            ),
-            inspect(
-                61521,
-                "Garden shed",
-                2916,
-                3469,
-                "The bouncing stops. You find the boy's ball behind an overturned bucket.",
-            ),
-            boy("That's my ball! Those bite marks are new. I'll move the goalposts."),
-        ],
-    ),
+    super::witch_house::QUEST,
 ];
 
 #[cfg(test)]
@@ -300,7 +223,7 @@ mod tests {
             assert_eq!(q.steps.last().unwrap().kind, Kind::Talk);
             assert!(q.steps.len() < 100);
             points += q.qp;
-            if q.id == DEATH_PLATEAU {
+            if matches!(q.id, DEATH_PLATEAU | 24) {
                 continue;
             }
             for s in q.steps {
