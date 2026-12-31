@@ -158,13 +158,86 @@ fn frame_offsets_variants_and_mixing_use_source_ticks() {
         ..Default::default()
     };
     let pcm = timeline(&seq, 1, |id, loops| match (id, loops) {
-        (33, 1) => Some(vec![0.25; 1000]),
+        (33, 1) => Some(vec![0.25; 1500]),
         (53, 2) => Some(vec![0.5; 4]),
         _ => None,
     });
-    assert_eq!(pcm[881], 0.25);
-    assert_eq!(&pcm[882..886], &[0.75; 4]);
-    assert_eq!(pcm[886], 0.25);
+    assert_eq!(pcm.len(), 1500);
+    assert_eq!(pcm[1322], 0.25);
+    assert_eq!(&pcm[1323..1327], &[0.75; 4]);
+    assert_eq!(pcm[1327], 0.25);
+}
+
+#[test]
+fn generic_attack_timeline_cannot_override_the_equipped_weapon_sound() {
+    let seq = SeqDef {
+        frame_lengths: vec![2],
+        sounds: vec![FrameSound {
+            frame: 0,
+            effects: vec![2566],
+            loops: 1,
+            radius: 0,
+        }],
+        ..Default::default()
+    };
+    let read = |id, loops| {
+        assert_eq!(loops, 1);
+        match id {
+            2566 => Some(vec![0.25]),
+            2500 => Some(vec![0.75]),
+            _ => panic!("unexpected effect {id}"),
+        }
+    };
+    assert_eq!(
+        render_original(Cue::Action(422), 0, Some(&seq), read),
+        [0.25]
+    );
+    assert_eq!(
+        render_original(
+            Cue::Weapon {
+                sequence: 422,
+                sound: 2500
+            },
+            0,
+            Some(&seq),
+            read,
+        ),
+        [0.75]
+    );
+}
+
+#[test]
+fn delayed_cached_actions_play_frame_zero_immediately_and_delay_later_frames() {
+    for first_length in [0, 1, 2] {
+        let seq = SeqDef {
+            frame_lengths: vec![first_length, 2],
+            sounds: vec![
+                FrameSound {
+                    frame: 0,
+                    effects: vec![33],
+                    loops: 1,
+                    radius: 0,
+                },
+                FrameSound {
+                    frame: 1,
+                    effects: vec![34],
+                    loops: 1,
+                    radius: 0,
+                },
+            ],
+            ..Default::default()
+        };
+        for delay in [0, 2, 255] {
+            let pcm = timeline_delayed(&seq, 0, delay, |id, _| {
+                Some(vec![if id == 33 { 0.25 } else { 0.75 }])
+            });
+            let second =
+                (usize::try_from(first_length).unwrap() + 1 + usize::from(delay)) * HZ / 50;
+            assert_eq!(pcm[0], 0.25);
+            assert!(pcm[1..second].iter().all(|sample| *sample == 0.));
+            assert_eq!(&pcm[second..], [0.75]);
+        }
+    }
 }
 
 #[test]
@@ -400,9 +473,9 @@ fn frame_sounds_continue_after_six_seconds() {
         assert_eq!((id, loops), (3220, 2));
         Some(vec![0.75; 3])
     });
-    assert_eq!(pcm.len(), HZ * 8 + 3);
-    assert!(pcm[..HZ * 8].iter().all(|x| *x == 0.));
-    assert_eq!(pcm[HZ * 8..], [0.75; 3]);
+    assert_eq!(pcm.len(), HZ * 8 + HZ / 50 + 3);
+    assert!(pcm[..HZ * 8 + HZ / 50].iter().all(|x| *x == 0.));
+    assert_eq!(pcm[HZ * 8 + HZ / 50..], [0.75; 3]);
 }
 
 #[test]

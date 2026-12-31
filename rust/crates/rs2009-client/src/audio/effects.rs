@@ -158,15 +158,33 @@ fn fallback(cue: Cue) -> Vec<f32> {
 fn timeline(
     seq: &SeqDef,
     variation: usize,
+    read: impl FnMut(u16, u8) -> Option<Vec<f32>>,
+) -> Vec<f32> {
+    timeline_delayed(seq, variation, 0, read)
+}
+
+fn timeline_delayed(
+    seq: &SeqDef,
+    variation: usize,
+    delay: u16,
     mut read: impl FnMut(u16, u8) -> Option<Vec<f32>>,
 ) -> Vec<f32> {
     let mut pcm = Vec::<f32>::new();
     let mut offsets = seq
         .frame_lengths
         .iter()
-        .scan(0usize, |at, &ticks| {
+        .enumerate()
+        .scan(0usize, |at, (frame, &ticks)| {
             let start = *at;
-            *at = at.saturating_add((ticks as usize).max(1) * HZ / 50);
+            // NpcList.method879 increments before comparing strictly greater.
+            // The initial frame starts at cycle zero and later frames at one.
+            let ticks = usize::try_from(ticks).unwrap_or(usize::MAX);
+            let ticks = if frame == 0 {
+                ticks.saturating_add(1)
+            } else {
+                ticks.max(1)
+            };
+            *at = at.saturating_add(ticks.saturating_mul(HZ / 50));
             Some(start)
         })
         .enumerate();
@@ -174,6 +192,14 @@ fn timeline(
         let Some((_, start)) = offsets.find(|&(i, _)| i == usize::from(sound.frame)) else {
             continue;
         };
+        // Player.animate triggers frame zero as soon as the request is
+        // accepted. Its delay postpones advancement to subsequent frames.
+        let start = start
+            + if sound.frame == 0 {
+                0
+            } else {
+                usize::from(delay) * HZ / 50
+            };
         if sound.effects.is_empty() || (sound.loops == 0 && sound.radius == 0) {
             continue;
         }
@@ -236,9 +262,25 @@ fn render(cue: Cue, cache: Option<&DiskCache>, variation: usize) -> Vec<f32> {
         return fallback(cue);
     };
     let read = |id, loops| synth::decode(&cache.read_data(4, id).ok()?, loops);
-    if let Cue::Action(id) | Cue::Weapon { sequence: id, .. } = cue {
-        if let Ok(Some(seq)) = cache.seq_def(id) {
-            let pcm = timeline(&seq, variation, read);
+    let sequence = match cue {
+        Cue::Action(id) => cache.seq_def(id).ok().flatten(),
+        _ => None,
+    };
+    render_original(cue, variation, sequence.as_ref(), read)
+}
+
+fn render_original(
+    cue: Cue,
+    variation: usize,
+    sequence: Option<&SeqDef>,
+    mut read: impl FnMut(u16, u8) -> Option<Vec<f32>>,
+) -> Vec<f32> {
+    // Native generic attack animations do not identify the equipped weapon.
+    // Their cached timeline can contain an unarmed attack, so a weapon cue
+    // must retain the equipment-specific effect selected from item configs.
+    if let Cue::Action(_) = cue {
+        if let Some(seq) = sequence {
+            let pcm = timeline(seq, variation, &mut read);
             if !pcm.is_empty() {
                 return pcm;
             }
@@ -259,6 +301,25 @@ fn render(cue: Cue, cache: Option<&DiskCache>, variation: usize) -> Vec<f32> {
 struct Voice {
     samples: Vec<f32>,
     index: f64,
+}
+
+fn render_scheduled(
+    cue: Cue,
+    cache: Option<&DiskCache>,
+    variation: usize,
+    delay: u16,
+) -> (Vec<f32>, u16) {
+    if let (Cue::Action(id), Some(cache)) = (cue, cache) {
+        if let Ok(Some(seq)) = cache.seq_def(id) {
+            let pcm = timeline_delayed(&seq, variation, delay, |id, loops| {
+                synth::decode(&cache.read_data(4, id).ok()?, loops)
+            });
+            if !pcm.is_empty() {
+                return (pcm, 0);
+            }
+        }
+    }
+    (render(cue, cache, variation), delay)
 }
 impl Voice {
     fn new(samples: Vec<f32>, delay: u16) -> Self {
@@ -302,7 +363,7 @@ fn run(rx: mpsc::Receiver<(Cue, u16)>, shared: Arc<Shared>, cache: Option<DiskCa
         };
         match rx.recv_timeout(timeout) {
             Ok((cue, delay)) => {
-                let samples = render(cue, cache.as_ref(), variation);
+                let (samples, delay) = render_scheduled(cue, cache.as_ref(), variation, delay);
                 variation = variation.wrapping_add(1);
                 if !samples.is_empty() {
                     if voices.len() == 8 {
