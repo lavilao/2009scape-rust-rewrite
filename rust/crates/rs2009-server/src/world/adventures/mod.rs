@@ -17,6 +17,7 @@ fn tile(x: u16, y: u16) -> Position {
 }
 pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
     let mut seen = HashSet::new();
+    let mut seen_sites = HashSet::new();
     adventures::all()
         .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24))
         .flat_map(|q| q.steps)
@@ -27,6 +28,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
         .chain(recruitment_drive::sites(objects))
         .chain(troll_stronghold::sites(objects))
         .chain(heroes::sites(objects))
+        .filter(move |(id, pos)| seen_sites.insert((*id, pos.x, pos.y, pos.plane)))
 }
 pub(super) fn on_site(id: u16, pos: Position) -> bool {
     static ACTORS: std::sync::LazyLock<HashSet<(u16, u16, u16)>> =

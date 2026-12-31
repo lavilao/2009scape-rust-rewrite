@@ -573,11 +573,11 @@ impl WorldState {
                 );
                 return true;
             }
-            1759 | 1755 => {
+            554 | 669 => {
                 self.teleport_player_plane(
                     user,
                     2884,
-                    if id == 1759 { 9798 } else { 3398 },
+                    if id == 554 { 9798 } else { 3398 },
                     0,
                     "You use the Taverley dungeon ladder.",
                 );

@@ -386,7 +386,7 @@ fn druidic_ritual_four_enchanted_meats_source_stages_and_rewards() {
     talk(&mut w, 454, 0);
     assert_eq!(w.players[U].stage(19), 20);
     obj(&mut w, 1739);
-    obj(&mut w, 1759);
+    obj(&mut w, 554);
     assert_eq!(w.players[U].position.y, 9798);
     for (id, meat) in [(81, 2132), (86, 2134), (105, 2136), (41, 2138)] {
         assert!(crate::world::roll_npc_drops(id).contains(&(meat, 1)));
@@ -401,7 +401,7 @@ fn druidic_ritual_four_enchanted_meats_source_stages_and_rewards() {
     for id in 522..=525 {
         assert_eq!(w.players[U].count_item(id), 1);
     }
-    obj(&mut w, 1755);
+    obj(&mut w, 669);
     talk(&mut w, 454, 0);
     assert_eq!(w.players[U].stage(19), 99);
     w.logout_player(U).unwrap();

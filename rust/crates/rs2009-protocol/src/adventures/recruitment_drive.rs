@@ -324,7 +324,7 @@ pub const OBJECTS: &[(Step, u8)] = &[
     ),
     (
         inspect(
-            1759,
+            554,
             "Taverley dungeon ladder",
             2884,
             3397,
@@ -334,7 +334,7 @@ pub const OBJECTS: &[(Step, u8)] = &[
     ),
     (
         inspect(
-            1755,
+            669,
             "Dungeon exit ladder",
             2884,
             9797,

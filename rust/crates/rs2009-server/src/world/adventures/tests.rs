@@ -569,3 +569,31 @@ fn verified_quest_rewards_apply_the_world_rate_and_survive_relogin() {
         assert_eq!(w.players[USER].stage(id), STAGE_COMPLETE);
     }
 }
+
+#[test]
+fn taverley_dungeon_ladders_are_shared_by_druidic_and_heroes() {
+    let mut w = world();
+    for (id, y) in [(554, 3397), (669, 9797)] {
+        assert_eq!(
+            w.objects
+                .iter()
+                .filter(|o| o.obj_id == id && o.position == tile(2884, y))
+                .count(),
+            1
+        );
+        assert_eq!(
+            sites(true)
+                .filter(|site| *site == (id, tile(2884, y)))
+                .count(),
+            1
+        );
+    }
+    w.players.get_mut(USER).unwrap().position = tile(2885, 3397);
+    assert!(w.object_action(USER, 2884, 3397));
+    assert_eq!(w.players[USER].position, tile(2884, 9798));
+    w.players.get_mut(USER).unwrap().position = tile(2885, 9797);
+    assert!(w.object_action(USER, 2884, 9797));
+    assert_eq!(w.players[USER].position, tile(2884, 3398));
+    assert_eq!(w.players[USER].stage(19), 0);
+    assert_eq!(w.players[USER].stage(21), 0);
+}
