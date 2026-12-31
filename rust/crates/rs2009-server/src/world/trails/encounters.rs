@@ -131,6 +131,14 @@ impl WorldState {
             "wants to talk to you."
         };
         self.message(name, &format!("{} {action}", def.name));
+        // Title Fight belongs to the original underground challenge area.
+        // Native encounters use a shared surface arena. Discover only after
+        // allocating the invited opponent, including deferred/relogin spawns.
+        if (rs2009_protocol::activities::CHAMPION..rs2009_protocol::activities::QUALIFIER)
+            .contains(&e.npc)
+        {
+            self.discover_music_track(name, 525);
+        }
     }
 
     pub(in crate::world) fn remove_encounter(&mut self, name: &str) {

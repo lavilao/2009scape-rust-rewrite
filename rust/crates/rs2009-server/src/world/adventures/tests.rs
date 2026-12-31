@@ -106,7 +106,7 @@ fn every_route_uses_world_actions_and_pays_once() {
         rows.iter().map(|q| q.quest).collect::<HashSet<_>>().len(),
         rows.len()
     );
-    for q in adventures::all().filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24)) {
+    for q in adventures::all().filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28)) {
         let p = w.players.get_mut(USER).unwrap();
         p.inventory.clear();
         p.equipment.clear();
@@ -198,7 +198,7 @@ fn entrances_require_progress_and_retain_a_way_back() {
     }
 }
 #[test]
-fn full_pack_failure_and_invalid_replies_preserve_progress() {
+fn gertrude_invalid_replies_preserve_progress_and_full_pack_reward_is_delivered() {
     let mut w = world();
     let q = adventures::find(27).unwrap();
     interact(&mut w, &q.steps[0], 254);
@@ -208,20 +208,19 @@ fn full_pack_failure_and_invalid_replies_preserve_progress() {
     interact(&mut w, &q.steps[0], 0);
     let p = w.players.get_mut(USER).unwrap();
     p.inventory.clear();
-    interact(&mut w, &q.steps[1], 0);
-    assert_eq!(w.players[USER].stage(27), 1);
+    interact(&mut w, &q.steps[10], 0);
+    assert_eq!(w.players[USER].stage(27), 10);
     let p = w.players.get_mut(USER).unwrap();
     p.quests.insert(27, (q.steps.len() - 1) as u8);
     for _ in 0..27 {
         assert!(p.add_item(526, 1));
     }
-    let before = p.inventory.clone();
+    assert!(p.add_item(526, 1));
     let step = q.steps.last().unwrap();
     interact(&mut w, step, 0);
-    assert_eq!(w.players[USER].inventory, before);
-    assert_eq!(w.players[USER].quest_points, 0);
-    w.players.get_mut(USER).unwrap().inventory.clear();
-    interact(&mut w, step, 0);
+    assert_eq!(w.players[USER].stage(27), 100);
+    assert!(w.ground_items.iter().any(|g| g.item_id == 1897));
+    assert!(w.ground_items.iter().any(|g| g.item_id == 2003));
     assert!(w.players[USER].summoning.cat.is_some());
     assert_eq!(w.players[USER].quest_points, 1);
 }

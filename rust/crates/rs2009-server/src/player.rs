@@ -90,6 +90,10 @@ pub struct Player {
     pub(crate) death_plateau: rs2009_db::saves::DeathPlateau,
     pub(crate) heroes: rs2009_db::saves::Heroes,
     pub(crate) witch_house: rs2009_db::saves::WitchHouse,
+    pub(crate) gertrude: rs2009_db::saves::GertrudeCat,
+    pub(crate) lost_city: rs2009_db::saves::LostCity,
+    pub(crate) lost_spirit: Option<u16>,
+    pub(crate) lost_shamus_until: u64,
     pub(crate) recruitment_drive: rs2009_db::saves::RecruitmentDrive,
     pub(crate) recruitment: crate::world::adventures::recruitment_drive::Trial,
     pub(crate) troll_stronghold: rs2009_db::saves::TrollStronghold,
@@ -179,6 +183,19 @@ impl Player {
             save.quests.retain(|&(id, stage)| id != 20 || stage == 100);
             save.death_plateau.source_stages = true;
         }
+        if !save.lost_city.source_stages {
+            save.quests.retain(|&(id, stage)| id != 28 || stage == 100);
+            save.lost_city.source_stages = true;
+        }
+        save.quests
+            .retain(|&(id, stage)| id != 28 || matches!(stage, 0 | 10 | 20 | 21 | 100));
+        if !save.gertrude.source_stages {
+            save.quests.retain(|&(id, stage)| id != 27 || stage == 100);
+            save.gertrude.source_stages = true;
+        }
+        save.quests.retain(|&(id, stage)| {
+            id != 27 || matches!(stage, 0 | 10 | 20 | 30 | 40 | 50 | 60 | 100)
+        });
         if !save.witch_house.source_stages {
             save.quests.retain(|&(id, stage)| id != 24 || stage == 100);
             save.witch_house.source_stages = true;
@@ -275,6 +292,10 @@ impl Player {
             tears_at: save.tears_at,
             death_plateau: save.death_plateau.clone(),
             witch_house: save.witch_house.clone(),
+            gertrude: save.gertrude.clone(),
+            lost_city: save.lost_city.clone(),
+            lost_spirit: None,
+            lost_shamus_until: 0,
             recruitment_drive: save.recruitment_drive.clone(),
             recruitment: Default::default(),
             troll_stronghold: save.troll_stronghold.clone(),
@@ -373,6 +394,8 @@ impl Player {
             tears_at: self.tears_at,
             death_plateau: self.death_plateau.clone(),
             witch_house: self.witch_house.clone(),
+            gertrude: self.gertrude.clone(),
+            lost_city: self.lost_city.clone(),
             recruitment_drive: self.recruitment_drive.clone(),
             troll_stronghold: self.troll_stronghold.clone(),
             heroes: self.heroes.clone(),

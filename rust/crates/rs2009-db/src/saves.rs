@@ -271,6 +271,10 @@ pub struct PlayerSave {
     #[serde(default)]
     pub witch_house: WitchHouse,
     #[serde(default)]
+    pub gertrude: GertrudeCat,
+    #[serde(default)]
+    pub lost_city: LostCity,
+    #[serde(default)]
     pub recruitment_drive: RecruitmentDrive,
     #[serde(default)]
     pub troll_stronghold: TrollStronghold,
@@ -362,6 +366,22 @@ pub struct Heroes {
     pub side_door: bool,
     pub grip_defeated: bool,
     pub treasure_door: bool,
+}
+
+/// Original Gertrude stages and the repeatable crate-search clue.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GertrudeCat {
+    pub source_stages: bool,
+    /// Hearing the kittens enables the next successful crate search.
+    pub kitten_heard: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+/// Distinguishes original Lost City stages from the former condensed route.
+pub struct LostCity {
+    pub source_stages: bool,
 }
 
 /// Source quest stage stays 10 while its independent security/combat flags advance.
@@ -490,6 +510,8 @@ impl Default for PlayerSave {
             tears_at: 0,
             death_plateau: DeathPlateau::default(),
             witch_house: WitchHouse::default(),
+            gertrude: GertrudeCat::default(),
+            lost_city: LostCity::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
             heroes: Heroes::default(),
@@ -940,5 +962,38 @@ mod heroes_tests {
         let partial: Heroes = serde_json::from_str(r#"{"rock_mined":true}"#).unwrap();
         assert!(partial.rock_mined);
         assert!(!partial.cupboard);
+    }
+    #[test]
+    fn lost_city_source_stage_marker_roundtrips_and_old_saves_default() {
+        let mut save = PlayerSave::default();
+        save.lost_city.source_stages = true;
+        save.quests.push((28, 21));
+        let json = serde_json::to_string(&save).unwrap();
+        assert_eq!(serde_json::from_str::<PlayerSave>(&json).unwrap(), save);
+        let mut old = serde_json::to_value(&save).unwrap();
+        old.as_object_mut().unwrap().remove("lost_city");
+        let parsed: PlayerSave = serde_json::from_value(old).unwrap();
+        assert_eq!(parsed.lost_city, LostCity::default());
+    }
+}
+
+#[cfg(test)]
+mod gertrude_tests {
+    use super::*;
+    #[test]
+    fn gertrude_clue_and_source_stages_roundtrip_and_old_saves_default() {
+        let mut save = PlayerSave::default();
+        save.quests = vec![(27, 40)];
+        save.gertrude = GertrudeCat {
+            source_stages: true,
+            kitten_heard: true,
+        };
+        let mut value = serde_json::to_value(&save).unwrap();
+        let loaded: PlayerSave = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.gertrude, save.gertrude);
+        assert_eq!(loaded.quests, save.quests);
+        value.as_object_mut().unwrap().remove("gertrude");
+        let old: PlayerSave = serde_json::from_value(value).unwrap();
+        assert_eq!(old.gertrude, GertrudeCat::default());
     }
 }

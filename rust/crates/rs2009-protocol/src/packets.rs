@@ -541,6 +541,126 @@ fn spell_sequence_round_trip_keeps_effects_repeats_and_long_delays() {
     );
 }
 
+/// Native positional index-4 effect. Source is a fixed tile; delays are 20 ms
+/// cycles from receipt. Radius/repeats use the original zone-audio wire ranges.
+pub const OPCODE_POSITIONAL_EFFECT: u8 = 131;
+/// Native spell animation only. Explicit positional effects supply its audio.
+pub const OPCODE_SPELL_ANIMATION: u8 = 132;
+
+pub fn encode_spell_animation(sequence: u16) -> Vec<u8> {
+    let [hi, lo] = sequence.to_be_bytes();
+    vec![OPCODE_SPELL_ANIMATION, hi, lo]
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PositionalEffect {
+    pub sound: u16,
+    pub x: u16,
+    pub y: u16,
+    pub plane: u8,
+    pub radius: u8,
+    pub repeats: u8,
+    pub delay: u16,
+}
+impl PositionalEffect {
+    pub fn frame(self) -> Vec<u8> {
+        let mut frame = vec![OPCODE_POSITIONAL_EFFECT];
+        for value in [self.sound, self.x, self.y] {
+            frame.extend(value.to_be_bytes());
+        }
+        frame.extend([self.plane, self.radius, self.repeats]);
+        frame.extend(self.delay.to_be_bytes());
+        frame
+    }
+
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        let [a, b, c, d, e, f, plane, radius, repeats, g, h] = *payload else {
+            return None;
+        };
+        let sound = u16::from_be_bytes([a, b]);
+        if sound == u16::MAX
+            || plane > 3
+            || !(1..=15).contains(&radius)
+            || !(1..=7).contains(&repeats)
+        {
+            return None;
+        }
+        Some(Self {
+            sound,
+            x: u16::from_be_bytes([c, d]),
+            y: u16::from_be_bytes([e, f]),
+            plane,
+            radius,
+            repeats,
+            delay: u16::from_be_bytes([g, h]),
+        })
+    }
+}
+
+#[test]
+fn positional_effect_round_trip_and_strict_validation() {
+    let effect = PositionalEffect {
+        sound: 227,
+        x: 3200,
+        y: 3201,
+        plane: 3,
+        radius: 8,
+        repeats: 1,
+        delay: 320,
+    };
+    let frame = effect.frame();
+    assert_eq!(frame[0], OPCODE_POSITIONAL_EFFECT);
+    assert_eq!(PositionalEffect::decode(&frame[1..]), Some(effect));
+    for len in 0..11 {
+        assert_eq!(PositionalEffect::decode(&frame[1..1 + len]), None);
+    }
+    let mut trailing = frame[1..].to_vec();
+    trailing.push(0);
+    assert_eq!(PositionalEffect::decode(&trailing), None);
+    for invalid in [
+        PositionalEffect {
+            sound: u16::MAX,
+            ..effect
+        },
+        PositionalEffect { plane: 4, ..effect },
+        PositionalEffect {
+            radius: 0,
+            ..effect
+        },
+        PositionalEffect {
+            radius: 16,
+            ..effect
+        },
+        PositionalEffect {
+            repeats: 0,
+            ..effect
+        },
+        PositionalEffect {
+            repeats: 8,
+            ..effect
+        },
+    ] {
+        assert_eq!(PositionalEffect::decode(&invalid.frame()[1..]), None);
+    }
+    let boundary = PositionalEffect {
+        sound: 0,
+        x: u16::MAX,
+        y: 0,
+        plane: 0,
+        radius: 15,
+        repeats: 7,
+        delay: u16::MAX,
+    };
+    assert_eq!(
+        PositionalEffect::decode(&boundary.frame()[1..]),
+        Some(boundary)
+    );
+    assert_eq!(
+        decode_player_sequence(&encode_spell_animation(711)[1..]),
+        Ok(711)
+    );
+}
+
 /// Skill id constants for [`encode_skill_update`].
 pub mod skill_id {
     pub const ATTACK: usize = 0;

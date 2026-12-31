@@ -35,6 +35,7 @@ pub(super) enum Command {
     Nearby(Vec<(String, Position)>),
     Listener(Position),
     Independent(Cue, u16),
+    Positional(rs2009_protocol::packets::PositionalEffect),
     Enabled(bool),
     Reset,
 }
@@ -260,6 +261,17 @@ impl Runtime {
                     source: None,
                 });
             }
+            Command::Positional(effect) if self.enabled => {
+                // Explicit world effects have no actor lifetime. Capture the source
+                // once, then resolve listener distance only when the sound starts.
+                if let Some((samples, start)) = cache
+                    .and_then(|cache| cache.read_data(4, effect.sound).ok())
+                    .and_then(|data| synth::decode_with_start(&data, effect.repeats))
+                {
+                    self.positional(effect, samples, start);
+                }
+            }
+            Command::Positional(_) => {}
             Command::Independent(_, _) => {}
             Command::Enabled(enabled) => self.enabled = enabled,
             Command::Reset => {
@@ -415,6 +427,23 @@ impl Runtime {
             samples,
             until_start: f64::from(delay) * (HZ / 50) as f64,
             source: None,
+        });
+    }
+
+    fn positional(
+        &mut self,
+        effect: rs2009_protocol::packets::PositionalEffect,
+        samples: Vec<f32>,
+        intrinsic_start: u16,
+    ) {
+        self.enqueue(Pending {
+            samples,
+            until_start: (f64::from(effect.delay) + f64::from(intrinsic_start)) * (HZ / 50) as f64,
+            source: Some((
+                Actor::Local,
+                Position::new(effect.x, effect.y, effect.plane),
+                effect.radius,
+            )),
         });
     }
 
@@ -944,6 +973,92 @@ mod tests {
             let tail = pull(&mut runtime, HZ / 5);
             assert_eq!(nonzero(&tail).is_empty(), !enter);
         }
+    }
+
+    fn world_effect() -> rs2009_protocol::packets::PositionalEffect {
+        rs2009_protocol::packets::PositionalEffect {
+            sound: 220,
+            x: 100,
+            y: 100,
+            plane: 0,
+            radius: 8,
+            repeats: 1,
+            delay: 20,
+        }
+    }
+
+    #[test]
+    fn positional_effects_capture_source_and_resolve_listener_after_both_delays() {
+        for (listener, gain) in [
+            (Position::new(100, 100, 0), 1.),
+            (Position::new(102, 103, 0), 0.5),
+            (Position::new(108, 100, 0), 0.125),
+            (Position::new(108, 101, 0), 0.),
+            (Position::new(100, 100, 1), 0.),
+        ] {
+            let mut runtime = Runtime::default();
+            let mut effect = world_effect();
+            command(&mut runtime, Command::Listener(Position::new(200, 200, 0)));
+            runtime.positional(effect, vec![1.], 10);
+            assert!(nonzero(&pull(&mut runtime, 20 * HZ / 50)).is_empty());
+            // Actor snapshots, movement and action clears cannot drag or cancel
+            // a location event. Only the listener at onset controls its gain.
+            effect.x = 200;
+            command(
+                &mut runtime,
+                Command::Nearby(vec![("bob".into(), Position::new(effect.x, 200, 0))]),
+            );
+            command(&mut runtime, Command::Movement(Actor::Local));
+            command(
+                &mut runtime,
+                Command::Action {
+                    actor: Actor::Local,
+                    id: u16::MAX,
+                    delay: 0,
+                    cue: None,
+                },
+            );
+            command(&mut runtime, Command::Listener(listener));
+            assert!(nonzero(&pull(&mut runtime, 10 * HZ / 50)).is_empty());
+            assert_eq!(pull(&mut runtime, 1), [0.45 * gain]);
+            assert!(runtime.pending.is_empty());
+        }
+        let mut runtime = Runtime::default();
+        command(&mut runtime, Command::Listener(Position::new(100, 100, 0)));
+        runtime.positional(world_effect(), vec![1.], 0);
+        pull(&mut runtime, 10 * HZ / 50);
+        command(&mut runtime, Command::Listener(Position::new(200, 200, 0)));
+        assert!(nonzero(&pull(&mut runtime, 11 * HZ / 50)).is_empty());
+    }
+
+    #[test]
+    fn positional_effects_obey_mute_reset_pending_cap_and_missing_cache_silence() {
+        for reset in [false, true] {
+            let mut runtime = Runtime::default();
+            runtime.positional(world_effect(), vec![1.], 5);
+            pull(&mut runtime, HZ / 50);
+            command(
+                &mut runtime,
+                if reset {
+                    Command::Reset
+                } else {
+                    Command::Enabled(false)
+                },
+            );
+            assert!(nonzero(&pull(&mut runtime, HZ)).is_empty());
+            assert!(runtime.pending.is_empty());
+            command(&mut runtime, Command::Enabled(true));
+            assert!(nonzero(&pull(&mut runtime, HZ)).is_empty());
+        }
+        let mut runtime = Runtime::default();
+        command(&mut runtime, Command::Positional(world_effect()));
+        assert!(!runtime.has_work()); // no invented fallback for explicit IDs
+        for _ in 0..51 {
+            runtime.positional(world_effect(), vec![1.], 0);
+        }
+        assert_eq!(runtime.pending.len(), 50);
+        pull(&mut runtime, HZ);
+        assert!(runtime.pending.is_empty());
     }
 
     #[test]

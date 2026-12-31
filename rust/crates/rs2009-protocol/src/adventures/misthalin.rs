@@ -2,35 +2,15 @@
 //! unique prop cannot strand a character. Hand-ins use replaceable supplies.
 use super::*;
 
-const GERTRUDE: u8 = 27;
 const ICTHLARINS_LITTLE_HELPER: u8 = 209;
 const RUNE_MYSTERIES: u8 = 5;
 const GOBLIN_DIPLOMACY: u8 = 7;
 
 #[rustfmt::skip]
 pub(super) const QUESTS: &[Adventure] = &[
-    quest(GERTRUDE, "Gertrude's Cat", 1, &[(COOKING, 1525)], &[(1555, 1), (1897, 1), (2003, 1)], &[
-        talk(780, "Gertrude", 3150, 3413, "Ask Gertrude about the empty basket by her stove."),
-        talk(781, "Shilop", 3221, 3434, "Pay Shilop 100 coins to reveal his secret hideout.").trade(&[(995, 100)], &[]),
-        inspect(61600, "Doogle patch", 3152, 3404, "Rub doogle leaves into a sardine behind the house."),
-        talk(2997, "Gertrude's cat", 3308, 3511, "Bring a bucket of milk to the hungry cat at the mill.").trade(&[(1927, 1)], &[(1925, 1)]),
-        inspect(61601, "Mewing crate", 3305, 3505, "Trace the cries to a litter buried in the sawdust."),
-        talk(2997, "Gertrude's cat", 3308, 3511, "Fluffs is still watching the crate. What does she need?")
-            .puzzle(&["A second helping", "Her kittens beside her", "A collar"], 1),
-        talk(780, "Gertrude", 3150, 3413, "Tell Gertrude how the family got home. Adopt a kitten."),
-    ]),
+    super::gertrude::QUEST,
 
-    quest(28, "Lost City", 3, &[], &[(772, 1)], &[
-        talk(650, "Warrior", 3148, 3205, "Find out why the adventurers are camped in the swamp."),
-        inspect(61602, "Shaking tree", 3141, 3210, "Shake the tree with the tiny footprints at its roots."),
-        talk(654, "Shamus", 3142, 3211, "Shamus speaks of a fairy door. Which wood opens it?")
-            .puzzle(&["Willow", "Oak", "Dramen"], 2),
-        talk(657, "Monk of Entrana", 3048, 3236, "Ask the monk where the island's cutting took root."),
-        defeat(655, "Tree spirit", 3146, 3174, "Defeat the spirit guarding the dramen grove."),
-        inspect(61603, "Dramen tree", 3147, 3174, "Cut a branch and carve it to fit the shed's latch."),
-        inspect(61604, "Swamp shed", 3202, 3169, "Touch the carved wood to the shed door to see Zanaris."),
-        talk(654, "Shamus", 3142, 3211, "Show Shamus the marks on the wood to finish the staff."),
-    ]).gates(0, &[], &[(CRAFTING, 31), (WOODCUTTING, 36)]),
+    super::lost_city::QUEST,
 
     quest(204, "Priest in Peril", 1, &[(PRAYER, 1406)], &[(2952, 1)], &[
         talk(648, "King Roald", 3222, 3473, "Ask King Roald why the temple bells have fallen silent."),
@@ -156,7 +136,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         inspect(61629, "Unferth's chores", 2915, 3558, "Tidy the house, feed the fire and tend the garden."),
         inspect(61630, "Bedside jug", 2916, 3559, "Leave fresh water for the patient while Bob is away."),
         talk(2655, "Unferth", 2916, 3558, "Give Bob's message to Unferth and return his spare key."),
-    ]).gates(0, &[GERTRUDE, ICTHLARINS_LITTLE_HELPER], &[]),
+    ]).gates(0, &[super::gertrude::ID, ICTHLARINS_LITTLE_HELPER], &[]),
 ];
 
 #[cfg(test)]
@@ -175,7 +155,16 @@ mod tests {
             let q = get(id);
             assert!(starts.insert(q.steps[0].id), "{}", q.name);
             assert_eq!(q.steps[0].kind, Kind::Talk);
-            assert_eq!(q.steps.last().unwrap().kind, Kind::Talk);
+            assert_eq!(
+                q.steps.last().unwrap().kind,
+                if q.id == super::super::lost_city::ID {
+                    Kind::Inspect
+                } else {
+                    Kind::Talk
+                },
+                "{}",
+                q.name
+            );
             assert!(q.steps.len() < 100);
             for s in q.steps {
                 assert!(!s.text.is_empty() && !s.label.is_empty());
@@ -184,7 +173,7 @@ mod tests {
                     assert!((2..=4).contains(&s.answers.len()));
                     assert!(s.correct < s.answers.len());
                 }
-                if s.kind == Kind::Inspect {
+                if s.kind == Kind::Inspect && !matches!(q.id, 27 | 28) {
                     assert!((61600..61660).contains(&s.id));
                 }
             }
@@ -206,7 +195,11 @@ mod tests {
     #[test]
     fn misthalin_rewards_match_the_journal_and_unlock_keys() {
         assert!(get(27).items.contains(&(1555, 1)));
-        assert_eq!(get(28).items, [(772, 1)]);
+        assert!(
+            get(28).items.is_empty(),
+            "the dramen staff is crafted before completion"
+        );
+        assert_eq!(get(28).qp, 3);
         assert_eq!(get(29).xp, [(MINING, 15300), (HERBLORE, 2000)]);
         assert_eq!(get(30).requires, [5, 7]);
         assert_eq!(get(31).steps.last().unwrap().id, 2023);
@@ -240,7 +233,7 @@ mod actor_definition_tests {
         for (name, id) in [
             ("Gertrude", 780),
             ("Shamus", 654),
-            ("Tree spirit", 655),
+            ("Tree Spirit", 655),
             ("King Roald", 648),
             ("Examiner", 618),
             ("Mistag", 2084),
@@ -257,6 +250,7 @@ mod actor_definition_tests {
             let steps: Vec<_> = QUESTS
                 .iter()
                 .flat_map(|quest| quest.steps)
+                .chain(std::iter::once(&super::super::lost_city::SPIRIT))
                 .filter(|step| step.label == name)
                 .collect();
             assert!(!steps.is_empty(), "missing actor {name}");

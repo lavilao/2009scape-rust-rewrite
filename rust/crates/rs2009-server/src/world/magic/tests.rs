@@ -401,8 +401,15 @@ fn elemental_audio_matches_reference_ids_and_euclidean_impact_delays() {
     assert!(combat_audio(SPELLS[lookup("Varrock").unwrap()], from, from, true).is_none());
 }
 
+fn positional_frames(rx: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<packets::PositionalEffect> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|frame| frame[0] == packets::OPCODE_POSITIONAL_EFFECT)
+        .map(|frame| packets::PositionalEffect::decode(&frame[1..]).unwrap())
+        .collect()
+}
+
 #[test]
-fn native_elemental_cast_emits_one_explicit_action_and_no_generic_sequence() {
+fn native_elemental_cast_emits_once_and_impact_waits_for_visual_tick() {
     let mut w = world(99);
     let npc = w.npcs.iter_mut().find(|n| n.npc_id == 1).unwrap();
     npc.hp = 100;
@@ -413,6 +420,7 @@ fn native_elemental_cast_emits_one_explicit_action_and_no_generic_sequence() {
         y: pos.y + 2,
         ..pos
     };
+    let caster = player(&mut w).position;
     let (tx, mut rx) = mpsc::unbounded_channel();
     w.attach_session(USER, tx);
     let _ = std::iter::from_fn(|| rx.try_recv().ok()).count();
@@ -421,34 +429,43 @@ fn native_elemental_cast_emits_one_explicit_action_and_no_generic_sequence() {
     assert!(w.attack_npc(USER, id));
     w.step_tick();
     let frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-    let actions: Vec<_> = frames
-        .iter()
-        .filter(|frame| frame[0] == packets::OPCODE_SPELL_SEQUENCE)
-        .map(|frame| packets::SpellSequence::decode(&frame[1..]).unwrap())
-        .collect();
-    assert_eq!(actions.len(), 1);
-    let action = actions[0];
     assert_eq!(
-        (
-            action.sequence,
-            action.cast_sound,
-            action.cast_delay,
-            action.impact_delay,
-            action.repeats
-        ),
-        (711, 220, 20, 110, 1)
+        frames
+            .iter()
+            .filter(|frame| frame[0] == packets::OPCODE_SPELL_ANIMATION)
+            .count(),
+        1
     );
-    assert_eq!(w.npcs.iter().find(|n| n.index == id).unwrap().hp, 100);
-    let hit = w.spell_hits.last().unwrap();
-    assert_eq!(action.impact_sound, if hit.damage > 0 { 221 } else { 227 });
-    assert!(!frames
+    assert!(frames.contains(&packets::encode_spell_animation(711)));
+    let sounds: Vec<_> = frames
         .iter()
-        .any(|frame| frame[0] == packets::OPCODE_PLAYER_SEQUENCE));
-    for _ in 0..6 {
+        .filter(|frame| frame[0] == packets::OPCODE_POSITIONAL_EFFECT)
+        .map(|frame| packets::PositionalEffect::decode(&frame[1..]).unwrap())
+        .collect();
+    assert_eq!(sounds, [positional_effect(220, caster)]);
+    assert!(!frames.iter().any(|frame| matches!(
+        frame[0],
+        packets::OPCODE_SPELL_SEQUENCE | packets::OPCODE_PLAYER_SEQUENCE
+    )));
+    let hit = w.spell_hits.last().unwrap().clone();
+    player(&mut w).combat_target = None;
+    while w.tick_count < hit.at - 2 {
+        w.step_tick();
+        assert!(positional_frames(&mut rx).is_empty());
+    }
+    w.step_tick();
+    assert_eq!(w.npcs.iter().find(|n| n.index == id).unwrap().hp, 100);
+    assert_eq!(
+        positional_frames(&mut rx),
+        [positional_effect(
+            if hit.damage > 0 { 221 } else { 227 },
+            pos
+        )]
+    );
+    for _ in 0..4 {
         w.step_tick();
     }
-    assert!(!std::iter::from_fn(|| rx.try_recv().ok())
-        .any(|frame| frame[0] == packets::OPCODE_SPELL_SEQUENCE));
+    assert!(positional_frames(&mut rx).is_empty());
 }
 
 fn launch_at_distance(distance: u16) -> (WorldState, u16, PendingHit) {
@@ -761,7 +778,7 @@ fn combat_audio_all_shipped_spells_match_original_pairs_and_blitz_delay() {
 }
 
 #[test]
-fn combat_audio_curses_bind_and_ancients_use_explicit_world_actions() {
+fn combat_audio_curses_bind_and_ancients_use_positional_world_events() {
     for (name, book, cast_sound, impact_sound) in [
         ("Confuse", STANDARD, 119, 121),
         ("Bind", STANDARD, 101, 99),
@@ -779,6 +796,7 @@ fn combat_audio_curses_bind_and_ancients_use_explicit_world_actions() {
             y: pos.y + 2,
             ..pos
         };
+        let caster = player(&mut w).position;
         player(&mut w).spellbook = book;
         pack(&mut w, spell.runes);
         let (tx, mut rx) = mpsc::unbounded_channel();
@@ -787,42 +805,155 @@ fn combat_audio_curses_bind_and_ancients_use_explicit_world_actions() {
         cast(&mut w, name);
         assert!(w.attack_npc(USER, id), "{name}");
         w.step_tick();
-        let frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
-        let actions: Vec<_> = frames
-            .iter()
-            .filter(|frame| frame[0] == packets::OPCODE_SPELL_SEQUENCE)
-            .map(|frame| packets::SpellSequence::decode(&frame[1..]).unwrap())
-            .collect();
-        assert_eq!(actions.len(), 1, "{name}");
-        let pending = w.spell_hits.last().unwrap();
+        assert_eq!(
+            positional_frames(&mut rx),
+            [positional_effect(cast_sound, caster)],
+            "{name}"
+        );
+        let pending = w.spell_hits.last().unwrap().clone();
         let landed = pending.damage > 0 || matches!(spell.effect, Effect::Attack(0, _));
-        assert_eq!(
-            (
-                actions[0].sequence,
-                actions[0].cast_sound,
-                actions[0].impact_sound
-            ),
-            (
-                spell.sequence,
-                cast_sound,
-                if landed { impact_sound } else { 227 }
-            ),
-            "{name}"
-        );
-        assert_eq!(
-            actions[0].impact_delay,
-            if name.ends_with("Blitz") { 140 } else { 110 }
-        );
-        assert!(
-            !frames
-                .iter()
-                .any(|frame| frame[0] == packets::OPCODE_PLAYER_SEQUENCE),
-            "{name}"
-        );
-        assert_eq!(w.npcs.iter().find(|npc| npc.index == id).unwrap().hp, 100);
+        assert_eq!(pending.at, if name.ends_with("Blitz") { 6 } else { 5 });
         if matches!(spell.effect, Effect::Attack(0, _)) {
             assert_eq!(pending.damage, 0);
             assert!(w.hexes.get_mut(&id).unwrap().active(w.tick_count));
         }
+        player(&mut w).combat_target = None;
+        while w.tick_count < pending.at - 1 {
+            w.step_tick();
+        }
+        assert_eq!(
+            positional_frames(&mut rx),
+            [positional_effect(
+                if landed { impact_sound } else { 227 },
+                pos
+            )],
+            "{name}"
+        );
+        assert_eq!(w.npcs.iter().find(|npc| npc.index == id).unwrap().hp, 100);
+    }
+}
+
+fn audio_listener(
+    w: &mut WorldState,
+    name: &str,
+    position: Position,
+) -> mpsc::UnboundedReceiver<Vec<u8>> {
+    if name != USER {
+        w.login_player(name, "pw").unwrap();
+    }
+    w.players.get_mut(name).unwrap().position = position;
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    w.attach_session(name, tx);
+    let _ = std::iter::from_fn(|| rx.try_recv().ok()).count();
+    rx
+}
+
+#[test]
+fn positional_spell_broadcast_selects_nearby_sessions_again_at_moving_target_impact() {
+    let mut w = world(99);
+    let npc = w.npcs.iter_mut().find(|npc| npc.npc_id == 1).unwrap();
+    npc.hp = 100;
+    npc.wander_cooldown = 200;
+    let (id, origin) = (npc.index, npc.position);
+    w.npcs.retain(|npc| npc.index == id);
+    let caster = Position {
+        x: origin.x + 3,
+        ..origin
+    };
+    let mut own = audio_listener(&mut w, USER, caster);
+    let mut near = audio_listener(
+        &mut w,
+        "near",
+        Position {
+            x: caster.x + 8,
+            ..caster
+        },
+    );
+    let mut far = audio_listener(
+        &mut w,
+        "far",
+        Position {
+            x: caster.x + 9,
+            ..caster
+        },
+    );
+    let mut plane = audio_listener(&mut w, "plane", Position { plane: 1, ..caster });
+    let mut rt4 = audio_listener(&mut w, "legacy", caster);
+    w.rt4_sessions.insert("legacy".into());
+    pack(&mut w, &[(556, 1), (558, 1)]);
+    cast(&mut w, "Wind Strike");
+    assert!(w.attack_npc(USER, id));
+    w.step_tick();
+    assert_eq!(
+        positional_frames(&mut own),
+        [positional_effect(220, caster)]
+    );
+    assert_eq!(
+        positional_frames(&mut near),
+        [positional_effect(220, caster)]
+    );
+    assert!(positional_frames(&mut far).is_empty());
+    assert!(positional_frames(&mut plane).is_empty());
+    assert!(positional_frames(&mut rt4).is_empty());
+    let hit = w.spell_hits.last().unwrap().clone();
+    player(&mut w).combat_target = None;
+    // Both listener selection and source coordinates must be fresh at impact.
+    let moved = Position {
+        x: origin.x + 30,
+        y: origin.y + 1,
+        ..origin
+    };
+    w.npcs[0].position = moved;
+    w.players.get_mut("near").unwrap().position = Position {
+        x: moved.x + 1,
+        ..moved
+    };
+    w.players.get_mut("far").unwrap().position = moved;
+    w.players.get_mut("plane").unwrap().position = Position { plane: 1, ..moved };
+    while w.tick_count < hit.at - 1 {
+        w.step_tick();
+    }
+    let impact = positional_effect(if hit.damage > 0 { 221 } else { 227 }, moved);
+    assert!(positional_frames(&mut own).is_empty());
+    assert_eq!(positional_frames(&mut near), [impact]);
+    assert_eq!(positional_frames(&mut far), [impact]);
+    assert!(positional_frames(&mut plane).is_empty());
+    assert!(positional_frames(&mut rt4).is_empty());
+    for _ in 0..3 {
+        w.step_tick();
+    }
+    assert!(positional_frames(&mut own).is_empty());
+    assert!(positional_frames(&mut near).is_empty());
+    assert!(positional_frames(&mut far).is_empty());
+}
+
+#[test]
+fn positional_spell_impact_rejects_invalidated_target_and_caster() {
+    for reason in [
+        "dead",
+        "despawn",
+        "generation",
+        "caster_dead",
+        "logout",
+        "disconnect",
+    ] {
+        let (mut w, _, hit) = launch_at_distance(3);
+        player(&mut w).combat_target = None;
+        let source = w.npcs[0].position;
+        let mut listener = audio_listener(&mut w, "listener", source);
+        match reason {
+            "dead" => w.npcs[0].hp = 0,
+            "despawn" => w.npcs.clear(),
+            "generation" => *w.npc_generations.entry(hit.target).or_default() += 1,
+            "caster_dead" => w.kill_player(USER),
+            "logout" => {
+                w.logout_player(USER).unwrap();
+            }
+            _ => w.detach_session(USER),
+        }
+        while w.tick_count <= hit.at {
+            w.step_tick();
+        }
+        assert!(positional_frames(&mut listener).is_empty(), "{reason}");
     }
 }

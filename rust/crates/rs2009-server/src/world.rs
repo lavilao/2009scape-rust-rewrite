@@ -219,6 +219,9 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
             retaliates: false,
         };
     }
+    if let Some(def) = adventures::lost_city::combat_def(npc_id) {
+        return def;
+    }
     if let Some(def) = adventures::heroes::combat_def(npc_id) {
         return def;
     }
@@ -534,6 +537,8 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::troll_stronghold::sites(false))
         .filter(|(id, _)| *id != 644)
         .chain(adventures::heroes::sites(false))
+        .chain(adventures::lost_city::sites(false))
+        .chain(adventures::gertrude::sites(false))
         .collect();
     // curated actors (quest/shop/farm) are authoritative: drop every
     // upstream spawn that shares one of their ids, so tests and players
@@ -1329,6 +1334,7 @@ impl WorldState {
         self.tick_farming();
         self.tick_trails();
         self.witch_tick();
+        self.lost_tick();
         self.recruitment_tick();
         self.tick_music();
         self.tick_activities(activities::now());
@@ -2246,6 +2252,12 @@ impl WorldState {
             if self.heroes_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
+            if self.lost_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
+            if self.gertrude_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if self.witch_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -2949,6 +2961,9 @@ impl WorldState {
         let mut quest_updates: Vec<(String, u8, u8)> = Vec::new();
         let mut quest_teleports: Vec<(String, Position)> = Vec::new();
 
+        self.tick_spell_audio();
+        let mut spell_audio = Vec::new();
+
         // Due projectiles retain the original target even after movement or
         // a change to the caster's current combat selection.
         let (due, pending): (Vec<_>, Vec<_>) = std::mem::take(&mut self.spell_hits)
@@ -3223,10 +3238,13 @@ impl WorldState {
                         || matches!(spell.effect, rs2009_protocol::magic::Effect::Attack(0, _));
                     magic::combat_audio(spell, player.position, npc_pos, landed)
                 });
+                if let Some(audio) = audio {
+                    spell_audio.push(magic::positional_effect(audio.cast_sound, player.position));
+                }
                 animations.push((
                     name.clone(),
                     special.map_or(sequence, Special::sequence),
-                    audio,
+                    cast.is_some(),
                 ));
                 if let Some(spell) = cast {
                     // CombatPulse.addExperience runs at launch, before the delayed
@@ -3520,12 +3538,15 @@ impl WorldState {
         for (name, text) in chat {
             self.message(&name, &text);
         }
-        for (name, sequence, audio) in animations {
-            if let Some(action) = audio {
-                self.send_to(&name, &action.frame());
+        for (name, sequence, spell) in animations {
+            if spell {
+                self.send_to(&name, &packets::encode_spell_animation(sequence));
             } else {
                 self.play_sequence(&name, sequence);
             }
+        }
+        for effect in spell_audio {
+            self.broadcast_spell_audio(effect);
         }
         for (name, id, style) in tutorial_kills {
             self.tutorial_event(&name, tutorial::Action::Kill(id, style));
@@ -3660,6 +3681,9 @@ impl WorldState {
             return false;
         }
         if !self.heroes_can_attack(username, index) {
+            return false;
+        }
+        if !self.lost_can_attack(username, index) {
             return false;
         }
         if !self.witch_can_attack(username, index) {
@@ -4473,6 +4497,12 @@ impl WorldState {
             )
         };
         if self.recruitment_items(username, a, b) {
+            return true;
+        }
+        if self.gertrude_items(username, a, b) {
+            return true;
+        }
+        if self.lost_items(username, a, b) {
             return true;
         }
         if self.heroes_items(username, a, b) {
@@ -6058,6 +6088,14 @@ impl WorldState {
         }
         if quest == 21 {
             self.heroes_reply(username, index, node_id, option);
+            return;
+        }
+        if quest == 28 {
+            self.lost_reply(username, index, node_id, option);
+            return;
+        }
+        if quest == 27 {
+            self.gertrude_reply(username, index, node_id, option);
             return;
         }
         if quest == 24 {
@@ -7658,6 +7696,7 @@ impl WorldState {
         self.hunter_logout(username);
         self.remove_encounter(username);
         self.witch_cleanup(username);
+        self.lost_cleanup(username);
         self.players.remove(username);
         self.detach_session(username);
         Ok(true)

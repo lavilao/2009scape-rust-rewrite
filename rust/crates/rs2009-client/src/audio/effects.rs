@@ -132,6 +132,10 @@ fn event_commands(game: &GameState, event: &SessionEvent, level_up: bool) -> Vec
             };
             commands.push(action(Actor::Local, *id, delay, cue(game, event, level_up)));
         }
+        SessionEvent::PositionalEffect(effect) => commands.push(Command::Positional(*effect)),
+        SessionEvent::SpellAnimation(sequence) => {
+            commands.push(action(Actor::Local, *sequence, 0, None));
+        }
         SessionEvent::SpellSequence(spell) => {
             // Explicit effects are independent even if animation loses priority.
             commands.push(action(Actor::Local, spell.sequence, 0, None));

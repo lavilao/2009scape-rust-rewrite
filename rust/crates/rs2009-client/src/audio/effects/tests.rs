@@ -613,6 +613,30 @@ fn explicit_effects_use_original_samples_and_repeats_without_missing_file_fallba
         );
     }
     assert!(render(Cue::Effect { id: 72, repeats: 1 }, Some(&cache), 0).is_empty());
+    for (repeats, delay) in [(1, 2), (3, 320)] {
+        let mut runtime = Runtime::default();
+        let effect = rs2009_protocol::packets::PositionalEffect {
+            sound: 71,
+            x: 2,
+            y: 3,
+            plane: 0,
+            radius: 8,
+            repeats,
+            delay,
+        };
+        runtime.command(Command::Positional(effect), Some(&cache), &mut 0);
+        let (samples, intrinsic) = synth::decode_with_start(&data, repeats).unwrap();
+        let prefix = (usize::from(delay) + usize::from(intrinsic)) * (HZ / 50);
+        let mut actual = vec![0.; prefix + samples.len()];
+        runtime.mix(&mut actual, 1.);
+        assert!(actual[..prefix].iter().all(|sample| *sample == 0.));
+        let gain = 0.5; // source (2,3), listener (0,0), radius 8
+        let expected: Vec<_> = samples
+            .into_iter()
+            .map(|sample| sample * gain * 0.45)
+            .collect();
+        assert_eq!(actual[prefix..], expected);
+    }
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -714,4 +738,39 @@ fn intrinsic_start_uses_instrument_and_loop_metadata_instead_of_sample_silence()
         assert_eq!(start, expected);
         assert_eq!(&raw[usize::from(start) * HZ / 50..], &trimmed);
     }
+}
+
+#[test]
+fn positional_events_queue_exactly_one_effect_and_spell_animation_is_silent() {
+    let mut game = GameState::new(None, String::new(), String::new());
+    let effect = rs2009_protocol::packets::PositionalEffect {
+        sound: 220,
+        x: 3200,
+        y: 3202,
+        plane: 0,
+        radius: 8,
+        repeats: 1,
+        delay: 20,
+    };
+    let event = SessionEvent::PositionalEffect(effect);
+    let commands = event_commands(&game, &event, false);
+    assert_eq!(commands.len(), 3);
+    assert_eq!(commands[2], Command::Positional(effect));
+    let old_position = (game.player.x, game.player.y, game.player.plane);
+    game.handle_event(event);
+    assert_eq!(
+        (game.player.x, game.player.y, game.player.plane),
+        old_position
+    );
+    let commands = event_commands(&game, &SessionEvent::SpellAnimation(711), false);
+    assert_eq!(commands.len(), 3);
+    assert_eq!(
+        commands[2],
+        Command::Action {
+            actor: Actor::Local,
+            id: 711,
+            delay: 0,
+            cue: None,
+        }
+    );
 }

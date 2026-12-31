@@ -369,6 +369,35 @@ mod tests {
     }
 
     #[test]
+    fn native_rule_inventory_counts_named_entries_and_keeps_unavailable_locked() {
+        let mut ids: std::collections::BTreeSet<_> =
+            zones::REGIONS.iter().map(|&(_, id)| id).collect();
+        ids.extend(zones::ZONES.iter().map(|zone| zone.track));
+        ids.extend(automatic_tracks());
+        ids.extend(QUEST_TRACKS.iter().map(|&(_, id)| id));
+        // Successful POH, MTA room and invited Champion's Challenge entry.
+        ids.extend([454, 525, 533, 534, 535, 541]);
+        let named: std::collections::BTreeSet<_> = ids
+            .into_iter()
+            .filter(|&id| track_metadata(id).is_some())
+            .collect();
+        assert_eq!(named.len(), 501);
+        assert!(!named.contains(&556));
+        assert!(!named.contains(&557));
+        assert!(named.contains(&420));
+        assert!(named.contains(&525));
+        let pairs: std::collections::BTreeSet<_> = QUEST_TRACKS.iter().copied().collect();
+        assert_eq!(pairs.len(), QUEST_TRACKS.len());
+        for &(quest, _) in QUEST_TRACKS {
+            // Dragon Slayer belongs to the original classic quest module.
+            assert!(
+                quest == 18 || crate::adventures::find(quest).is_some(),
+                "quest {quest}"
+            );
+        }
+    }
+
+    #[test]
     fn unlock_snapshot_round_trips_archive_ids_and_rejects_partial_ids() {
         let ids = [0, 16, 62, 255, 256, u16::MAX].into();
         let encoded = frame(&ids);
@@ -406,6 +435,7 @@ pub const QUEST_TRACKS: &[(u8, u16)] = &[
     (25, 519),
     (25, 520), // Shadow of the Storm
     (29, 45),
+    (30, 420), // The Lost Tribe, goblin mines below Lumbridge
     (31, 397),
     (31, 398),
     (33, 565),

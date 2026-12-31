@@ -140,6 +140,8 @@ pub enum SessionEvent {
     Speech(String, String),
     PlayerSequence(u16),
     SpellSequence(rs2009_protocol::packets::SpellSequence),
+    SpellAnimation(u16),
+    PositionalEffect(rs2009_protocol::packets::PositionalEffect),
     PlayerSequenceDelayed(u16, u8),
     RemoteSequence(String, u16),
     RemoteSequenceDelayed(String, u16, u8),
@@ -1875,7 +1877,8 @@ impl GameState {
                 );
                 self.speech.insert(name, (strip_colour_tags(&text), 3000.0));
             }
-            SessionEvent::PlayerSequence(sequence) => {
+            SessionEvent::PositionalEffect(_) => {}
+            SessionEvent::PlayerSequence(sequence) | SessionEvent::SpellAnimation(sequence) => {
                 self.player_anim
                     .play_action_with_cache(sequence, 0, &mut self.models);
             }

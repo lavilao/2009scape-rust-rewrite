@@ -45,8 +45,10 @@ Los recursos de referencia permanecen fuera del repositorio.
 - Las secuencias conservan prioridad, repetición, cancelación y retrasos
   expresados en ciclos de cliente.
 - Los efectos sintetizados tienen comparación muestra a muestra con Java.
-  El audio específico de los hechizos elementales usa identificadores
-  explícitos y retrasos separados de lanzamiento e impacto.
+  El audio específico de los 41 hechizos de combate usa identificadores
+  explícitos y retrasos separados de lanzamiento e impacto. Los efectos
+  posicionales llegan a los oyentes del mismo plano dentro del radio original.
+  El impacto toma la posición vigente del objetivo antes de aplicar el daño.
 - El chat fijo utiliza las imágenes y estados originales de sus controles.
   La incidencia #62 se cerró después de verificar sus criterios publicados.
 - Los impactos mágicos conservan el objetivo elegido al lanzar el hechizo y
@@ -56,8 +58,8 @@ Los recursos de referencia permanecen fuera del repositorio.
   seleccionada por nivel. La migración conserva inventario, banco y carga
   de familiares. Los mapas y puzles tienen una presentación nativa propia.
   La incidencia #102 quedó cerrada tras validar el recorrido actualizado por TCP.
-- Los desbloqueos cubren 499 de los 576 archivos con nombre mediante reglas
-  de área, misión y entrada a actividades. Quedan 77 sin regla nativa, incluidos
+- Los desbloqueos cubren 501 de los 576 archivos con nombre mediante reglas
+  de área, misión y entrada a actividades. Quedan 75 sin regla nativa, incluidos
   dos expresamente no disponibles en los metadatos originales.
 - El catálogo incorpora 576 archivos con nombre verificados contra el volcado
   de texto y los enums originales. La auditoría solicita exclusivamente
@@ -99,23 +101,39 @@ Los recursos de referencia permanecen fuera del repositorio.
   el retraso intrínseco, evita sintetizar acciones rechazadas y descarta
   sonidos cuyo volumen está silenciado al llegar su inicio.
 
+- Gertrude’s Cat incorpora las etapas originales, leche, sardina preparada,
+  búsqueda y recuperación del gatito. La recompensa admite mochila llena y
+  utiliza el sistema de mascotas. Las entregas se hacen por diálogo hasta
+  disponer de un paquete de objeto sobre NPC.
+- Lost City incorpora el viaje a Entrana, restricciones de equipo y familiares,
+  el guardián privado, la fabricación del bastón y el acceso a Zanaris.
+  Conserva posiciones de acceso y transiciones nativas documentadas.
+
 ## Verificación de esta integración
 
-La repetición completa del checkpoint 71c9afa terminó correctamente. Aprobó
-245 pruebas unitarias del cliente, 26 pruebas TCP, 160 del protocolo, 396 del
-servidor, 26 de base de datos, 14 de configuración y 7 del launcher. También
-terminaron correctamente todos los objetivos de documentación. Las pruebas
-omitidas se mantienen separadas de estas cantidades. El registro persistente
-termina con WORKSPACE_EXIT=0.
+La ejecución completa de este lote aprobó 256 pruebas unitarias del cliente,
+26 pruebas TCP, 439 del servidor, 30 de base de datos, 14 de configuración y
+7 del launcher. Todos los objetivos de documentación terminaron correctamente.
+Las pruebas omitidas se mantienen separadas de estas cantidades.
 
-Este resultado completo corresponde al código anterior a Recruitment Drive,
-Troll Stronghold y Heroes' Quest. La integración de las tres ramas pasó
-99 pruebas distribuidas entre 59 de aventuras, 13 de guardado, 18 de
-definiciones del protocolo y 9 del diario del cliente. Incluye regresiones
-para las escaleras compartidas de Taverley y la búsqueda de todos los objetos
-de misión. Una revisión independiente de la integración no encontró problemas
-adicionales. La suite completa del workspace no se ha repetido tras estas
-tres incorporaciones.
+Esa ejecución detectó seis fallos del protocolo debidos al orden del catálogo
+de objetos y a comprobaciones anteriores de Lost City. Se corrigieron el orden
+y las comprobaciones de la interacción final, el bastón fabricado y el actor
+privado. La repetición completa del protocolo aprobó sus 165 pruebas, con siete
+omitidas. El registro general conserva WORKSPACE_EXIT=101 de la primera
+pasada. La repetición posterior del protocolo terminó con éxito. No se ha
+repetido el workspace completo después de estas correcciones.
+
+Los registros persistentes de esta verificación son
+misthalin-positional-workspace.log y protocol-integration-fixes-final.log,
+bajo ~/.cache/rs2009-validation/. Una revisión independiente de la integración
+no encontró defectos bloqueantes. Se corrigió la ubicación desactualizada del
+grove de dramen en la documentación regional.
+
+La auditoría de audio aprobó seis pruebas del extractor y contrastó los
+41 pares de lanzamiento e impacto con las clases originales. La auditoría del
+catálogo volvió a verificar sus 576 archivos con nombre. Estas comprobaciones
+usan metadatos de texto y no leen archivos musicales.
 
 Se repitieron seis pruebas opcionales con recursos originales seleccionados.
 Pasaron la reproducción de efectos de acciones, los glifos numéricos, el pie

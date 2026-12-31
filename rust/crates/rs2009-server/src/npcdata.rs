@@ -39,6 +39,18 @@ pub fn spawns() -> &'static [SpawnPoint] {
 
 /// Stats for one NPC id, when the upstream config has it.
 pub fn stats(npc_id: u16) -> Option<NpcStats> {
+    // Lost City guardian is spawned by its quest script and absent from the
+    // spawn-based extract. Pinned 88f3482 npc_configs.json supplies 64 HP and
+    // level 45 Strength/Defence. Keep the native max-hit and XP conversion.
+    if npc_id == 655 {
+        return Some(NpcStats {
+            name: "Tree Spirit",
+            max_hp: 64,
+            max_hit: 5,
+            defence: 45,
+            xp: 96.0,
+        });
+    }
     // Troll Stronghold quest actors: pinned 88f3482 npc_configs.json.
     // The bundled spawn-based extract contains stale Dad/Twig/Berry values.
     let troll = match npc_id {

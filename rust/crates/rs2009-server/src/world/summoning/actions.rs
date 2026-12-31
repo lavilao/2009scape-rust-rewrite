@@ -192,7 +192,14 @@ impl WorldState {
         else {
             return false;
         };
-        let result = if let Some(r) = RECIPES.iter().find(|r| r.kind.pouch == id) {
+        let result = if (1555..=1560).contains(&id) {
+            let result = self.summon_quest_kitten(name);
+            if result.is_ok() {
+                remove_items(self.players.get_mut(name).unwrap(), id, 1);
+                self.send_item_panels(name);
+            }
+            result
+        } else if let Some(r) = RECIPES.iter().find(|r| r.kind.pouch == id) {
             self.start_follower(name, Kind::Spirit(r))
         } else if scroll(id) {
             self.special(name, Some(id))

@@ -81,7 +81,7 @@ pub fn scroll(id: u16) -> bool {
 pub fn action(id: u16) -> Option<&'static str> {
     if scroll(id) {
         Some("Cast")
-    } else if FAMILIARS.iter().any(|f| f.pouch == id) {
+    } else if (1555..=1560).contains(&id) || FAMILIARS.iter().any(|f| f.pouch == id) {
         Some("Summon")
     } else {
         None

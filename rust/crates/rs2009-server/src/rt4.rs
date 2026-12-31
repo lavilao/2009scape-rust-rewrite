@@ -205,7 +205,7 @@ pub async fn serve(
                             if let Some(action) = packets::SpellSequence::decode(&frame[1..]) {
                                 send(&mut out,225,&state.players.local_sequence(action.sequence,0))?;
                             }
-                        } else if frame.first() == Some(&packets::OPCODE_PLAYER_SEQUENCE) {
+                        } else if matches!(frame.first(), Some(&packets::OPCODE_PLAYER_SEQUENCE) | Some(&packets::OPCODE_SPELL_ANIMATION)) {
                             if let Ok(id) = packets::decode_player_sequence(&frame[1..]) {
                                 send(&mut out,225,&state.players.local_sequence(id,0))?;
                             }

@@ -1,7 +1,9 @@
 //! Regional objectives use the existing journal, NPC, object and dialogue packets.
 pub(super) mod death_plateau;
+pub(super) mod gertrude;
 pub(super) mod heroes;
 pub(super) mod links;
+pub(super) mod lost_city;
 pub(crate) mod recruitment_drive;
 pub(super) mod troll_stronghold;
 pub(super) mod witch_house;
@@ -19,15 +21,17 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
     let mut seen = HashSet::new();
     let mut seen_sites = HashSet::new();
     adventures::all()
-        .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24))
+        .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28))
         .flat_map(|q| q.steps)
         .filter(move |s| (s.kind == Kind::Inspect) == objects && seen.insert((s.id, s.x, s.y)))
         .map(|s| (s.id, tile(s.x, s.y)))
         .chain(death_plateau::sites(objects))
         .chain(witch_house::sites(objects))
+        .chain(gertrude::sites(objects))
         .chain(recruitment_drive::sites(objects))
         .chain(troll_stronghold::sites(objects))
         .chain(heroes::sites(objects))
+        .chain(lost_city::sites(objects))
         .filter(move |(id, pos)| seen_sites.insert((*id, pos.x, pos.y, pos.plane)))
 }
 pub(super) fn on_site(id: u16, pos: Position) -> bool {
@@ -36,7 +40,9 @@ pub(super) fn on_site(id: u16, pos: Position) -> bool {
     recruitment_drive::sites(false).any(|s| s == (id, pos))
         || troll_stronghold::sites(false).any(|s| s == (id, pos))
         || heroes::sites(false).any(|s| s == (id, pos))
+        || lost_city::sites(false).any(|s| s == (id, pos))
         || witch_house::sites(false).any(|s| s == (id, pos))
+        || gertrude::sites(false).any(|s| s == (id, pos))
         || death_plateau::on_site(id, pos)
         || pos.plane == 0 && ACTORS.contains(&(id, pos.x, pos.y))
 }
@@ -162,6 +168,9 @@ impl WorldState {
         pos: Position,
         index: u16,
     ) -> bool {
+        if kind == Kind::Defeat && self.lost_defeat(user, id, pos, index) {
+            return true;
+        }
         if kind == Kind::Defeat && self.heroes_defeat(user, id, pos) {
             return true;
         }
@@ -183,6 +192,12 @@ impl WorldState {
             return true;
         }
         if kind == Kind::Talk && self.heroes_talk(user, id, pos, index) {
+            return true;
+        }
+        if kind == Kind::Talk && self.lost_talk(user, id, pos, index) {
+            return true;
+        }
+        if kind == Kind::Talk && self.gertrude_talk(user, id, pos, index) {
             return true;
         }
         if kind == Kind::Talk && self.witch_talk(user, id, pos, index) {
@@ -212,7 +227,7 @@ impl WorldState {
             return true;
         }
         let matches = adventures::all()
-            .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24))
+            .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28))
             .filter_map(|q| {
                 let i = p.stage(q.id) as usize;
                 q.steps
@@ -241,7 +256,8 @@ impl WorldState {
         }
         let Some((q, i)) = matches else {
             if kind != Kind::Defeat {
-                for q in adventures::all().filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24))
+                for q in adventures::all()
+                    .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28))
                 {
                     let i = p.stage(q.id) as usize;
                     if !(1..q.steps.len()).contains(&i) {

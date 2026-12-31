@@ -572,6 +572,80 @@ pub(super) fn combat_audio(
     })
 }
 
+/// CombatSpell.playGlobalAudio uses radius eight at the location of each
+/// event. Keep recipient selection at emission time; the client evaluates its
+/// listener again after the 20-cycle and intrinsic sound delays.
+pub(super) fn positional_effect(
+    sound: u16,
+    source: Position,
+) -> rs2009_protocol::packets::PositionalEffect {
+    rs2009_protocol::packets::PositionalEffect {
+        sound,
+        x: source.x,
+        y: source.y,
+        plane: source.plane,
+        radius: 8,
+        repeats: 1,
+        delay: 20,
+    }
+}
+
+impl WorldState {
+    pub(super) fn broadcast_spell_audio(&self, effect: rs2009_protocol::packets::PositionalEffect) {
+        let source = Position {
+            x: effect.x,
+            y: effect.y,
+            plane: effect.plane,
+        };
+        let frame = effect.frame();
+        for (name, tx) in &self.sessions {
+            if self.rt4_sessions.contains(name) {
+                // RT4 zone audio is not yet translated. Its cast animation is
+                // still forwarded by the existing sequence-mask path.
+                continue;
+            }
+            if self.players.get(name).is_some_and(|p| {
+                p.position.plane == source.plane
+                    && chebyshev(&p.position, &source) <= i32::from(effect.radius)
+            }) {
+                let _ = tx.send(frame.clone());
+            }
+        }
+    }
+
+    pub(super) fn tick_spell_audio(&self) {
+        for hit in &self.spell_hits {
+            // The server advances one tick at a time: emit once at the same
+            // T - 1 boundary as CombatPulse.visualizeImpact, before HP damage.
+            if hit.at.saturating_sub(1) != self.tick_count {
+                continue;
+            }
+            let Some(caster) = self
+                .players
+                .get(&hit.caster)
+                .filter(|p| p.uid == hit.caster_uid && p.current_hp > 0)
+            else {
+                continue;
+            };
+            let Some(target) = self.npcs.iter().find(|npc| {
+                npc.index == hit.target
+                    && npc.alive()
+                    && npc.hp > 0
+                    && self.npc_generations.get(&hit.target).copied().unwrap_or(0) == hit.generation
+            }) else {
+                continue;
+            };
+            if !self.troll_combat_allowed(&hit.caster, hit.target) {
+                continue;
+            }
+            let landed = hit.damage > 0 || matches!(hit.spell.effect, Effect::Attack(0, _));
+            if let Some(audio) = combat_audio(hit.spell, caster.position, target.position, landed) {
+                self.broadcast_spell_audio(positional_effect(audio.impact_sound, target.position));
+            }
+        }
+    }
+}
+
 pub(super) fn impact(
     p: &mut Player,
     npc: &mut LiveNpc,

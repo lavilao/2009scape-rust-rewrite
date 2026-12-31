@@ -95,7 +95,12 @@ mod tests {
         world.login_player(user, "pw").unwrap();
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         world.sessions.insert(user.into(), tx);
-        let grants: &[(u8, &[u16])] = &[(33, &[565, 600, 602]), (34, &[250]), (46, &[216])];
+        let grants: &[(u8, &[u16])] = &[
+            (30, &[420]),
+            (33, &[565, 600, 602]),
+            (34, &[250]),
+            (46, &[216]),
+        ];
         for &(quest, tracks) in grants {
             world.players.get_mut(user).unwrap().quests.insert(quest, 1);
             world.tick_music();

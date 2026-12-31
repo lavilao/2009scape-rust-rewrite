@@ -149,6 +149,38 @@ impl GameState {
             ));
             return notes;
         }
+        if view.quest == adventures::lost_city::ID {
+            let mut notes = if view.stage == 100 {
+                vec![(GREEN, "Quest complete. Zanaris is accessible through the swamp shed with a dramen staff equipped.".into())]
+            } else {
+                let step = &q.steps[usize::from(view.stage).min(21)];
+                vec![
+                    (CYAN, format!("{} ({}, {})", step.label, step.x, step.y)),
+                    (WHITE, step.text.into()),
+                ]
+            };
+            if view.stage == 0 {
+                notes.push((WHITE, "Completion needs level 31 Crafting, level 36 Woodcutting and victory over a level 101 Tree Spirit. You can start before reaching those skill levels.".into()));
+            }
+            if view.stage == 20 {
+                notes.push((WHITE, "Bank weapons, armour, axes and summoned familiars before boarding in Port Sarim (3048,3236). Bring a knife. Dungeon zombies can drop a bronze axe.".into()));
+                notes.push((WHITE, "The Entrana ladder drains prayer to two points and only goes down. The magic door exits to deep Wilderness.".into()));
+            }
+            if view.stage == 21 {
+                notes.push((GREEN, "The Tree Spirit is defeated. Cut a branch, use a knife on it, then enter the shed from the west with the staff equipped.".into()));
+            }
+            notes.push((GOLD, "Reward includes 3 QP and access to Zanaris.".into()));
+            return notes;
+        }
+        if view.quest == adventures::gertrude::ID && view.stage != 100 {
+            let s = &adventures::gertrude::QUEST.steps[usize::from(view.stage).min(60)];
+            return vec![
+                (CYAN, format!("{} ({}, {})", s.label, s.x, s.y)),
+                (WHITE, s.text.into()),
+                (WHITE, "Offer milk, seasoned sardine and the rescued kitten through Fluffs' dialogue upstairs. Make seasoned sardine by using doogle leaves on a raw sardine.".into()),
+                (GOLD, "Reward: 1 QP, 1,525 Cooking XP, a kitten, chocolate cake and stew.".into()),
+            ];
+        }
         if view.quest == 24 && view.stage != 100 {
             return vec![
                 (CYAN, "Witch's House: retrieve the boy's ball".into()),
@@ -427,6 +459,40 @@ mod tests {
     use super::*;
     use crate::game::SessionEvent;
     #[test]
+    fn gertrude_journal_has_original_stages_deliveries_and_rewards() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        for (stage, clue) in [
+            (0, "Gertrude"),
+            (10, "100 coins"),
+            (20, "milk"),
+            (30, "sardine"),
+            (40, "crates"),
+            (50, "kitten"),
+            (60, "Gertrude"),
+        ] {
+            let notes = game
+                .notes(&QuestView {
+                    quest: 27,
+                    stage,
+                    name: "Gertrude's Cat".into(),
+                })
+                .into_iter()
+                .map(|row| row.1)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(notes.contains(clue), "stage {stage}: {notes}");
+            assert!(notes.contains("dialogue"));
+            assert!(notes.contains("1,525"));
+        }
+        for id in 1555..=1560 {
+            assert_eq!(
+                crate::game::item_action_for(id),
+                rs2009_protocol::packets::item_action::SUMMON
+            );
+        }
+    }
+
+    #[test]
     fn heroes_journal_shows_all_three_independent_tasks_and_source_rewards() {
         let game = GameState::new(None, "World".into(), "player".into());
         let notes = game
@@ -655,5 +721,33 @@ mod tests {
         assert_eq!(g.quests_diary.offset, g.last_quest_page());
         g.journal_press(765, pt(40, h - 10), false);
         assert_eq!(g.quests_diary.offset, g.last_quest_page() - 12);
+    }
+    #[test]
+    fn lost_city_journal_explains_original_skill_boat_and_shed_requirements() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        for (stage, expected) in [
+            (0, vec!["31 Crafting", "36 Woodcutting", "101 Tree Spirit"]),
+            (10, vec!["Shamus", "tree"]),
+            (
+                20,
+                vec!["Port Sarim", "bronze axe", "Wilderness", "two points"],
+            ),
+            (21, vec!["defeated", "knife", "west", "equipped"]),
+            (100, vec!["Quest complete", "Zanaris", "3 QP"]),
+        ] {
+            let notes = game
+                .notes(&QuestView {
+                    quest: 28,
+                    stage,
+                    name: "Lost City".into(),
+                })
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+                .join(" ");
+            for text in expected {
+                assert!(notes.contains(text), "stage {stage} missing {text}");
+            }
+        }
     }
 }

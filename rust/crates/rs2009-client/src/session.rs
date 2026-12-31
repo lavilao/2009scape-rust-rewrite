@@ -355,6 +355,12 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             let xp = r.read_i32().ok()?;
             Some(SessionEvent::Skill { skill, level, xp })
         }
+        packets::OPCODE_POSITIONAL_EFFECT => {
+            packets::PositionalEffect::decode(payload).map(SessionEvent::PositionalEffect)
+        }
+        packets::OPCODE_SPELL_ANIMATION => packets::decode_player_sequence(payload)
+            .ok()
+            .map(SessionEvent::SpellAnimation),
         packets::OPCODE_SPELL_SEQUENCE => {
             packets::SpellSequence::decode(payload).map(SessionEvent::SpellSequence)
         }
@@ -602,6 +608,36 @@ mod tests {
             Some(SessionEvent::SpellSequence(action))
         );
         assert!(decode_event(packets::OPCODE_SPELL_SEQUENCE, &[0; 11]).is_none());
+    }
+
+    #[test]
+    fn positional_effect_and_silent_spell_animation_decode_strictly() {
+        let effect = packets::PositionalEffect {
+            sound: 227,
+            x: 3200,
+            y: 3201,
+            plane: 2,
+            radius: 8,
+            repeats: 1,
+            delay: 320,
+        };
+        assert_eq!(
+            decode_event(packets::OPCODE_POSITIONAL_EFFECT, &effect.frame()[1..]),
+            Some(SessionEvent::PositionalEffect(effect))
+        );
+        for payload in [&[][..], &[0; 10], &[0; 11], &[0; 12]] {
+            assert!(decode_event(packets::OPCODE_POSITIONAL_EFFECT, payload).is_none());
+        }
+        let mut bad = effect.frame()[1..].to_vec();
+        bad[6] = 4;
+        assert!(decode_event(packets::OPCODE_POSITIONAL_EFFECT, &bad).is_none());
+        assert_eq!(
+            decode_event(packets::OPCODE_SPELL_ANIMATION, &[2, 199]),
+            Some(SessionEvent::SpellAnimation(711))
+        );
+        for payload in [&[][..], &[2], &[2, 199, 0]] {
+            assert!(decode_event(packets::OPCODE_SPELL_ANIMATION, payload).is_none());
+        }
     }
 
     #[test]

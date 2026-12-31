@@ -255,3 +255,46 @@ fn no_partial_reward_when_stack_is_full() {
     assert_eq!(player(&mut w).count_item(ITEM_COINS), u32::MAX - 1);
     assert!(player(&mut w).activities.star_claim.is_none());
 }
+
+#[test]
+fn champion_music_requires_a_started_challenge_and_persists_once() {
+    let mut w = world();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    w.sessions.insert(USER.into(), tx);
+    let discoveries = |rx: &mut tokio::sync::mpsc::UnboundedReceiver<Vec<u8>>| {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|frame| frame[0] == rs2009_protocol::music_tracks::UNLOCKS)
+            .count()
+    };
+    act(&mut w, LARXUS, 1);
+    assert!(!w.players[USER].unlocked_music.contains(&525));
+    act(&mut w, LARXUS, 0);
+    assert!(w.players[USER].encounter_index.is_some());
+    assert!(!w.players[USER].unlocked_music.contains(&525));
+    assert_eq!(discoveries(&mut rx), 0);
+
+    // A scroll cannot turn an already running qualifier into a challenge.
+    assert!(player(&mut w).add_item(SCROLL, 1));
+    act(&mut w, LARXUS, 0);
+    assert!(!w.players[USER].unlocked_music.contains(&525));
+    assert_eq!(discoveries(&mut rx), 0);
+    w.remove_encounter(USER);
+    act(&mut w, LARXUS, 0);
+    assert!(w.players[USER].unlocked_music.contains(&525));
+    assert_eq!(discoveries(&mut rx), 1);
+    act(&mut w, LARXUS, 0);
+    assert_eq!(discoveries(&mut rx), 0);
+    relog(&mut w);
+    assert!(w.players[USER].unlocked_music.contains(&525));
+}
+
+#[test]
+fn restored_invited_challenge_grants_missing_music_to_an_older_save() {
+    let mut w = world();
+    assert!(player(&mut w).add_item(SCROLL, 1));
+    act(&mut w, LARXUS, 0);
+    assert!(player(&mut w).unlocked_music.remove(&525));
+    relog(&mut w);
+    assert!(w.players[USER].encounter_index.is_some());
+    assert!(w.players[USER].unlocked_music.contains(&525));
+}

@@ -165,9 +165,11 @@ pub use items::{item_label, ITEMS};
 mod asgarnia;
 pub mod death_plateau;
 mod desert;
+pub mod gertrude;
 pub mod heroes;
 mod islands;
 mod kandarin;
+pub mod lost_city;
 mod misthalin;
 pub mod recruitment_drive;
 pub mod troll_stronghold;
@@ -216,6 +218,19 @@ fn index(objects: bool) -> SiteIndex {
                 .map(|(s, _)| s),
         )
         .chain(heroes::ACTORS.iter().chain(heroes::OBJECTS).map(|(s, _)| s))
+        .chain(
+            lost_city::ACTORS
+                .iter()
+                .chain(lost_city::OBJECTS)
+                .map(|(s, _)| s),
+        )
+        .chain([&lost_city::SPIRIT])
+        .chain(
+            gertrude::ACTORS
+                .iter()
+                .chain(gertrude::OBJECTS)
+                .map(|(s, _)| s),
+        )
         .filter(|s| (s.kind == Kind::Inspect) == objects)
         .map(|s| (s.id, s))
         .collect()

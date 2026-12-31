@@ -38,7 +38,7 @@ No music files are included or downloaded by this audit.
 
 ## Native unlock coverage
 
-The rule inventory covers 499 of the 576 named archive IDs through area
+The rule inventory covers 501 of the 576 named archive IDs through area
 discovery, automatic grants, completed quests and activity entry. This is a
 count of distinct named IDs with a rule, so overlapping rules count once.
 It does not establish that every reference scene is implemented.
@@ -72,9 +72,9 @@ house entry hooks grant after successful arrival. A rejected level check,
 teleblock or portal proximity check grants nothing. Repeated discoveries
 send no duplicate `UNLOCKS` snapshot.
 
-The remaining 77 named IDs have no native unlock rule. Two are explicitly
+The remaining 75 named IDs have no native unlock rule. Two are explicitly
 unavailable in the reference metadata, 556 Sarah's Lullaby and 557 Historic
-Memories. The other 75 remain gaps, including quest scenes, activities and
+Memories. The other 73 remain gaps, including quest scenes, activities and
 holiday content. Their catalog hints remain visible when browsing locked
 entries. No additional unlock is inferred from a title or an audio file.
 
@@ -85,3 +85,17 @@ It never requests music archives.
     python3 rust/tests/music-enum-metadata.py /path/to/trusted/reference /tmp/rs530-enum-metadata
     python3 rust/tests/music-enum-metadata.py /path/to/trusted/reference /tmp/rs530-enum-metadata --offline
     python3 rust/tests/music-catalog-audit.py /path/to/trusted/reference --enum-metadata /tmp/rs530-enum-metadata
+
+## Additional quest and challenge discoveries
+
+The Lost Tribe now grants archive 420 on quest 30 completion. The pinned text
+metadata associates that entry with the goblin mines below Lumbridge. This uses
+the existing native completion convention while its quest route remains condensed.
+
+Starting an invited Champion's Challenge grants archive 525, Title Fight. The
+reference hint places it in the underground challenge area. The native private
+encounter shares the surface arena, so its successful start supplies the discovery
+trigger. Qualifiers, rejected options and attempts while another encounter is
+active grant nothing. Repeating the request sends no duplicate snapshot, and the
+unlock survives relogin. These two associations increase distinct coverage from
+499 to 501 named IDs. They use metadata only.

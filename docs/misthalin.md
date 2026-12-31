@@ -2,12 +2,12 @@
 
 Talk to the first character in each row and choose **Start**. Follow the next location in chat. Use **::pos** to check your tile. Stand next to scenery to inspect it. After an incorrect answer, speak to the character again. Bring supplies in your pack and leave room for the rewards.
 
-The twelve routes have 100 objectives. The table shows base XP before the world's multiplier.
+Gertrude's Cat and Lost City use dedicated source quest stages. The other routes remain condensed. The table shows base XP before the world's multiplier.
 
 | Quest | Start | Entry requirements and supplies | QP | Completion rewards |
 | --- | --- | --- | --- | --- |
-| Gertrude's Cat | Gertrude, 3150, 3413 | 100 coins and a bucket of milk | 1 | Kitten, chocolate cake, stew and 1,525 Cooking XP |
-| Lost City | Warrior, 3148, 3205 | 31 Crafting and 36 Woodcutting | 3 | Dramen staff |
+| Gertrude's Cat | Gertrude, 3150, 3413 | 100 coins, a bucket of milk, raw sardine and doogle leaves | 1 | Kitten, chocolate cake, stew and 1,525 Cooking XP |
+| Lost City | Warrior, 3148, 3205 | 31 Crafting to carve the staff, 36 Woodcutting to cut its branch | 3 | Access to Zanaris. The staff is crafted during the quest |
 | Priest in Peril | King Roald, 3222, 3473 | Two deliveries of 25 rune essence | 1 | Wolfbane, 1,406 Prayer XP and the Morytania travel prerequisite |
 | The Digsite | Examiner, 3362, 3344 | 10 Agility, 10 Herblore and 25 Thieving | 2 | Two gold bars, 15,300 Mining XP and 2,000 Herblore XP |
 | The Lost Tribe | Sigmund, 3210, 3220 | Rune Mysteries, Goblin Diplomacy, 13 Agility, 13 Thieving and 17 Mining | 1 | Ring of life, 3,000 Mining XP and the treaty with the cave goblins |
@@ -21,11 +21,11 @@ The twelve routes have 100 objectives. The table shows base XP before the world'
 
 ## First route
 
-Ask Gertrude about her empty cat basket. Pay Shilop by the Varrock fountain for a tip. Return to the doogle patch behind Gertrude's house, then take the milk to the sawmill northeast of Varrock. Look for the noisy crate near the cat and work out why she stays there. Once the family is reunited, return to Gertrude with three inventory spaces free.
+Ask Gertrude to help find Fluffs, then pay Shilop or Wilough 100 coins in Varrock market. Squeeze under the lumber yard fence and climb upstairs to Fluffs. Offer milk through her dialogue, then a seasoned sardine: use doogle leaves from the bush behind Gertrude's house on a raw sardine. Search the downstairs crates until you hear mewing, then search again to recover the kitten. Reunite it with Fluffs through her dialogue and return to Gertrude. A lost kitten can be recovered from the crates; withdraw a banked kitten first. See [source coverage](quests/gertrudes-cat.md).
 
 ## Native content
 
-The supplied files contain actor locations and item data. These quests use original journal text and condensed routes. The dramen grove, rift encounters and temple sequence take place on the surface. Narrative props such as the brooch and crest pieces are recorded as stages, so they cannot be lost. Supplies listed above are removed at their respective hand-ins. Rag and Bone Man covers the initial eight specimens. Optional follow-up collections and gauntlet enchantments are outside these routes.
+The supplied files contain actor locations and item data. Gertrude's Cat and Lost City have dedicated source state machines. Fluffs is upstairs in the lumber yard, and the dramen tree is in Entrana Dungeon at 2861,9734. The remaining quests retain condensed objectives and routes, including surface rift encounters and the temple sequence. Narrative props such as the brooch and crest pieces are recorded as stages, so they cannot be lost. Supplies listed above are removed at their respective hand-ins. Rag and Bone Man covers the initial eight specimens. Optional follow-up collections and gauntlet enchantments are outside these routes.
 
 ## Actor definitions
 
@@ -36,4 +36,4 @@ and Unferth. These IDs were checked against npc_configs.json and the quest
 dialogue handlers in 2009Scape commit
 88f3482b0f86f9d8e22bab6172950c664d512d33. Their original models can now
 be resolved by the installed cache. The condensed locations and objectives
-described above remain in use.
+remain in use for quests without dedicated source state machines.

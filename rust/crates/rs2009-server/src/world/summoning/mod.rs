@@ -231,6 +231,9 @@ pub(crate) struct Follower {
     viewers: HashSet<String>,
 }
 impl Follower {
+    pub(in crate::world) fn is_pet(&self) -> bool {
+        matches!(self.kind, Kind::Pet(_))
+    }
     fn view(&self) -> NpcView {
         NpcView {
             index: self.index,
@@ -299,6 +302,22 @@ impl WorldState {
                 .any(|p| p.follower.as_ref().is_some_and(|f| f.index == id))
                 && !self.npcs.iter().any(|n| n.index == id)
         })
+    }
+
+    /// Quest adoption uses the normal follower allocation, feeding and growth loop.
+    pub(in crate::world) fn summon_quest_kitten(&mut self, name: &str) -> Result<(), &'static str> {
+        let owner = self.players.get_mut(name).ok_or("Please log in.")?;
+        if owner.follower.is_some() {
+            return Err("Dismiss your current follower first.");
+        }
+        let previous = owner.summoning.cat.replace(Pet::default());
+        match self.start_follower(name, Kind::Pet(Species::Cat)) {
+            Ok(()) => Ok(()),
+            Err(reason) => {
+                self.players.get_mut(name).unwrap().summoning.cat = previous;
+                Err(reason)
+            }
+        }
     }
 
     fn start_follower(&mut self, name: &str, kind: Kind) -> Result<(), &'static str> {
