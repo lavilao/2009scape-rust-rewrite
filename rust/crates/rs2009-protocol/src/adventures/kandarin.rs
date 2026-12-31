@@ -309,7 +309,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         inspect(61883, "Guard equipment", 2615, 3190, "You take a spare Khazard uniform from the rack.")
             .trade(&[], &[(74, 1), (75, 1)]),
         talk(253, "Khazard Guard", 2616, 3172, "A mug of Khali brew makes the night watch go faster. The barkeep knows me."),
-        inspect(61884, "Arena bar", 2567, 3140, "You fetch the guard his drink and lift the keys as he nods off."),
+        inspect(61884, "Arena bar", 2566, 3140, "You fetch the guard his drink and lift the keys as he nods off."),
         inspect(61885, "Servil cell", 2617, 3168, "Jeremy escapes through the back. His father is already in the ring."),
         defeat(61932, "Khazard ogre", 2600, 3165, "The ogre falls and Justin slips past the gate."),
         defeat(61933, "Khazard scorpion", 2598, 3163, "You dodge the sting. The general unleashes his hound."),

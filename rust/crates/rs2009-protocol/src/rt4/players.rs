@@ -18,6 +18,7 @@ pub struct Players {
 
 #[derive(Default)]
 pub struct Changes {
+    pub local_animation: Option<masks::Animation>,
     pub local: Option<CharacterDesign>,
     pub nearby: Vec<NearbyPlayer>,
     /// The local speaker has an empty name, as in the native transport.
@@ -104,6 +105,9 @@ impl Players {
         let mut looks = HashMap::new();
         for id in extended {
             let update = masks::read(&mut bytes, codec)?;
+            if id == SELF {
+                changes.local_animation = update.animation;
+            }
             if let Some(body) = update.appearance {
                 let appearance = look::decode(&body)?;
                 if id == SELF {

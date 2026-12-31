@@ -7,6 +7,61 @@ fn world() -> WorldState {
     w.login_player(USER, "pw").unwrap();
     w
 }
+
+#[test]
+fn quest_enemies_keep_normal_combat_stats_when_available() {
+    use super::super::npc_def;
+    let goblin = npc_def(100);
+    assert_eq!((goblin.max_hp, goblin.max_hit, goblin.xp), (5, 1, 20.0));
+    for id in [677, 8349, 8358] {
+        let stats = crate::npcdata::stats(id).unwrap();
+        let def = npc_def(id);
+        assert_eq!(
+            (def.max_hp, def.max_hit, def.xp),
+            (stats.max_hp, stats.max_hit, stats.xp)
+        );
+    }
+    for s in adventures::all()
+        .flat_map(|q| q.steps)
+        .filter(|s| s.kind == Kind::Defeat)
+    {
+        let def = npc_def(s.id);
+        assert!(def.max_hp > 0, "{} must be attackable", s.label);
+        if crate::npcdata::stats(s.id).is_none_or(|d| d.max_hp == 0) {
+            assert_eq!((def.max_hp, def.max_hit, def.xp), (18, 3, 18.0));
+            assert!(def.retaliates);
+        }
+    }
+}
+
+#[test]
+fn rewards_send_updated_skill_levels_and_xp_immediately() {
+    let mut w = world();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    assert!(w.attach_session(USER, tx));
+    let mut updates = || {
+        std::iter::from_fn(|| rx.try_recv().ok())
+            .filter(|f| f.first() == Some(&packets::OPCODE_SKILLS))
+            .collect::<Vec<_>>()
+    };
+    let expected = |w: &WorldState, skill: usize| {
+        let skills = &w.players[USER].skills;
+        assert!(skills.xp[skill] > 0);
+        packets::encode_skill_update(skill, skills.levels()[skill], skills.xp[skill] as i32)
+    };
+    let q = adventures::find(27).unwrap();
+    let p = w.players.get_mut(USER).unwrap();
+    p.inventory.clear();
+    p.quests.insert(q.id, (q.steps.len() - 1) as u8);
+    p.quests.insert(31, STAGE_COMPLETE);
+    interact(&mut w, q.steps.last().unwrap(), 0);
+    assert_eq!(updates(), [expected(&w, packets::skill_id::COOKING)]);
+    w.weekly_tears(USER, 100);
+    assert_eq!(updates(), [expected(&w, packets::skill_id::ATTACK)]);
+    w.weekly_tears(USER, 101);
+    assert!(updates().is_empty());
+}
+
 fn interact(w: &mut WorldState, s: &Step, choice: u8) {
     let p = w.players.get_mut(USER).unwrap();
     p.position = tile(s.x - 1, s.y);
@@ -196,6 +251,8 @@ fn gates_lost_items_and_weekly_reward_survive_relogin() {
 #[test]
 fn scenery_does_not_intercept_existing_facilities() {
     let w = WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
+    let bar = adventures::scenery(61884).unwrap();
+    assert!(!w.npcs.iter().any(|n| n.spawn == tile(bar.x, bar.y)));
     let conflicts = sites(true)
         .chain(links::links())
         .filter_map(|(id, pos)| {

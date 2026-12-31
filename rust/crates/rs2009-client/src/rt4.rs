@@ -27,6 +27,7 @@ struct State {
     zones: zones::Zones,
     chat_codec: Option<Huffman>,
     players: rt4::players::Players,
+    pending_action: Option<(tokio::time::Instant, u16)>,
     scene: Scene,
     npcs: Vec<NpcView>,
     inventory: Vec<InvItemView>,
@@ -119,6 +120,16 @@ impl State {
             },
             SessionEvent::Nearby(update.nearby),
         ];
+        if let Some(action) = update.local_animation {
+            self.pending_action = None;
+            let id = action.id.unwrap_or(u16::MAX);
+            if action.delay == 0 || action.id.is_none() {
+                events.push(SessionEvent::PlayerSequence(id));
+            } else {
+                let delay = Duration::from_millis(u64::from(action.delay) * 20);
+                self.pending_action = Some((tokio::time::Instant::now() + delay, id));
+            }
+        }
         if let Some(design) = update.local {
             events.push(SessionEvent::Intro {
                 step: None,
@@ -152,7 +163,7 @@ impl State {
             38 => {
                 let level = r.read_u8_c()?;
                 let xp = r.read_u32()?.rotate_left(16) as i32;
-                let skill = r.read_u8()?;
+                let skill = rt4::swap_skill_slots(r.read_u8()?);
                 SessionEvent::Skill { skill, level, xp }
             }
             70 => SessionEvent::Message(r.read_jagstr()?),
@@ -316,8 +327,18 @@ pub(crate) async fn run(
             tokio::select! {
                 next = &mut receive => break next?,
                 _ = ping.tick() => write.write_all(&[93]).await?,
+                _ = async {
+                    match state.pending_action {
+                        Some((at,_)) => tokio::time::sleep_until(at).await,
+                        None => std::future::pending().await,
+                    }
+                } => {
+                    if let Some((_,id)) = state.pending_action.take() {
+                        let _ = events.send(SessionEvent::PlayerSequence(id));
+                    }
+                }
                 _ = poll.tick() => match commands.try_recv() {
-                    Ok(Command::PlayMusic(_)) | Err(mpsc::TryRecvError::Empty) => (),
+                    Err(mpsc::TryRecvError::Empty) => (),
                     Err(mpsc::TryRecvError::Disconnected) => return Ok(()),
                     Ok(cmd) => if let Some((op, body)) = state.encode(cmd) {
                         write.write_all(&rt4::frame(op, &body, &FROM_CLIENT)?).await?;
@@ -369,6 +390,37 @@ mod tests {
             Some((44, vec![b'h', b'e', b'l', b'p', 0]))
         );
         assert_eq!(state.encode(Command::Chat("x".repeat(81))), None);
+    }
+
+    #[test]
+    fn local_actions_and_skill_slots_match_rt4() {
+        let mut state = State::default();
+        let writer = rt4::broadcast::Broadcast::default();
+        let data = writer.local_sequence(879, 0);
+        assert_eq!(data, [0x80, 0x1f, 0xfc, 8, 3, 111, 0]);
+        let events = state.player_events(&data, "Test").unwrap();
+        assert!(events.contains(&SessionEvent::PlayerSequence(879)));
+        state
+            .player_events(&writer.local_sequence(625, 12), "Test")
+            .unwrap();
+        assert_eq!(state.pending_action.unwrap().1, 625);
+        let cancel = state
+            .player_events(&writer.local_sequence(u16::MAX, 0), "Test")
+            .unwrap();
+        assert!(state.pending_action.is_none());
+        assert!(cancel.contains(&SessionEvent::PlayerSequence(u16::MAX)));
+        for (native, wire) in [(21, 22), (22, 21), (23, 23)] {
+            let data = rt4::skill(native, 5, 388);
+            assert_eq!(data[5], wire);
+            assert_eq!(
+                state.receive(38, &data).unwrap(),
+                Some(SessionEvent::Skill {
+                    skill: native,
+                    level: 5,
+                    xp: 388
+                })
+            );
+        }
     }
 
     #[test]

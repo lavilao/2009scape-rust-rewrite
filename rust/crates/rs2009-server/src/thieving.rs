@@ -37,7 +37,7 @@ const HAM_LOOT: &[Loot] = &[
         id: rs2009_protocol::trails::EASY,
         min: 1,
         max: 1,
-        weight: 2.0,
+        weight: 1.0,
     },
     Loot {
         id: 995,
@@ -1317,8 +1317,17 @@ mod tests {
         assert!(pickpocket_for(0).is_none());
         assert!(!is_pickpocketable(0));
         assert!(is_pickpocketable(1));
-        // HAM tables carry the full 26-row loot list
-        assert_eq!(pickpocket_for(1714).unwrap().loot.len(), 26);
+        // Pickpockets.kt appends a single easy clue to the 26 ordinary rows.
+        for npc in [1714, 1715] {
+            let loot = pickpocket_for(npc).unwrap().loot;
+            assert_eq!(loot.len(), 27);
+            let mut clues = loot
+                .iter()
+                .filter(|row| row.id == rs2009_protocol::trails::EASY);
+            let clue = clues.next().unwrap();
+            assert_eq!((clue.min, clue.max, clue.weight), (1, 1, 1.0));
+            assert!(clues.next().is_none());
+        }
         // master farmer has all 38 seed rows
         assert_eq!(pickpocket_for(2234).unwrap().loot.len(), 38);
     }

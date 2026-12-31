@@ -41,6 +41,24 @@ pub struct Broadcast {
 }
 
 impl Broadcast {
+    /// A local-only mask between ticks. All already visible players must be
+    /// retained in the bit section, even though their locations did not change.
+    pub fn local_sequence(&self, id: u16, delay: u8) -> Vec<u8> {
+        let mut w = PacketWriter::new();
+        w.start_bit_access();
+        w.write_bits(4, 3);
+        w.write_bits(self.previous.len() as u32, 8);
+        for _ in &self.previous {
+            w.write_bits(0, 1);
+        }
+        w.write_bits(2047, 11);
+        w.finish_bit_access();
+        w.write_u8(8);
+        w.write_u16(id);
+        w.write_u8(delay);
+        w.into_bytes()
+    }
+
     pub fn encode(
         &mut self,
         scene: &Scene,
@@ -228,6 +246,26 @@ mod tests {
             y: 3221,
             plane: 0,
             design: CharacterDesign::default(),
+        }
+    }
+
+    #[test]
+    fn local_sequence_keeps_existing_players_and_can_be_cancelled() {
+        let mut view = Broadcast::default();
+        let mut scene = scene();
+        let mut reader = crate::rt4::players::Players::default();
+        let arrival = view
+            .encode(&scene, false, None, &[player("Bob")], None, None)
+            .unwrap();
+        let original = reader.update(&mut scene, &arrival, None).unwrap();
+        assert_eq!(original.nearby.len(), 1);
+        for id in [879, u16::MAX] {
+            let data = view.local_sequence(id, 2);
+            let updated = reader.update(&mut scene, &data, None).unwrap();
+            assert_eq!(updated.nearby, original.nearby);
+            let animation = updated.local_animation.unwrap();
+            assert_eq!(animation.delay, 2);
+            assert_eq!(animation.id, (id != u16::MAX).then_some(id));
         }
     }
 

@@ -3,6 +3,12 @@ use crate::movement::{step_allowed, OpenWorldMap, TileMap};
 use rs2009_db::saves::Encounter;
 
 pub(in crate::world) fn actor_def(id: u16) -> Option<NpcDef> {
+    if let Some(def) = crate::world::activities::actor(id) {
+        return Some(def);
+    }
+    if let Some(def) = crate::world::arenas::opponent(id) {
+        return Some(def);
+    }
     let name = npc_label(id)?;
     let (max_hp, max_hit) = match id {
         WIZARD => (30, 4),
@@ -48,7 +54,7 @@ pub(in crate::world) fn skill_tick(p: &mut Player) {
 }
 
 impl WorldState {
-    pub(super) fn start_encounter(&mut self, name: &str, id: u16) {
+    pub(in crate::world) fn start_encounter(&mut self, name: &str, id: u16) {
         let p = self.players.get_mut(name).unwrap();
         if p.trails.encounter.is_some() {
             self.message(name, "Deal with your current visitor first.");
@@ -167,7 +173,13 @@ impl WorldState {
             e.ticks = e.ticks.saturating_sub(1);
             e.hp = n.hp;
             if !n.alive() {
-                if e.npc == WIZARD && pack_count(p, 2725) > 0 {
+                if (rs2009_protocol::activities::CHAMPION..rs2009_protocol::activities::HOLIDAY)
+                    .contains(&n.npc_id)
+                {
+                    self.activity_victory(&name, n.npc_id);
+                } else if let Some(line) = crate::world::arenas::victory(p, n.npc_id) {
+                    self.message(&name, &line);
+                } else if n.npc_id == WIZARD && pack_count(p, 2725) > 0 {
                     p.trails.wizard_defeated = true;
                     self.message(&name, "The wizard falls. Dig again to claim the treasure.");
                 } else if n.npc_id == CHICKEN {

@@ -16,8 +16,9 @@ pub(crate) fn chatbox_rect(width: i32, height: i32, bottom_inset: i32) -> [i32; 
 }
 
 pub(crate) fn chat_content_rect([x, y, w, _]: [i32; 4]) -> [i32; 4] {
-    // Interface 752:8 embeds the 506x130 history/input interface 137.
-    [x + 6 * w / 519, y + 7, 506 * w / 519, 130]
+    // 752:8 is inset 6px horizontally and 7px from the top. Its size
+    // modes subtract 12 from the 519x142 paper on both axes.
+    [x + 6 * w / 519, y + 7, 507 * w / 519, 130]
 }
 
 pub(crate) fn draw_chatbox(

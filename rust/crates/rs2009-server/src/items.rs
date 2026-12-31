@@ -158,6 +158,25 @@ impl ItemDefs {
                 ..ItemDef::plain(id, label)
             });
         }
+        // Keep the same equipment requirements and weapon bonuses in test
+        // worlds and in deployments without an external item table.
+        static PRIZES: std::sync::LazyLock<Vec<ItemDef>> = std::sync::LazyLock::new(|| {
+            let rows: Vec<Value> =
+                serde_json::from_str(include_str!("../../../game/data/item_configs.json")).unwrap();
+            rows.iter()
+                .filter_map(|row| {
+                    let id = str_field(row, "id")?.parse().ok()?;
+                    rs2009_protocol::arenas::item(id)
+                        .or_else(|| rs2009_protocol::competition::item(id))
+                        .or_else(|| rs2009_protocol::activities::item(id))
+                        .or_else(|| rs2009_protocol::skilling_games::item(id))?;
+                    parse_entry(row)
+                })
+                .collect()
+        });
+        for prize in PRIZES.iter() {
+            defs.insert(prize.clone());
+        }
         // Keep casket prizes wearable on worlds without item_configs.json.
         for (id, equipment_slot, requirement) in [
             (2631, slot::HEAD, None),
@@ -267,6 +286,12 @@ impl ItemDefs {
     }
 
     fn add_cape_defs(&mut self) {
+        let cape = rs2009_protocol::activities::CAPE;
+        self.insert(ItemDef {
+            equipment_slot: slot::CAPE,
+            equipable: true,
+            ..ItemDef::plain(cape, rs2009_protocol::activities::item(cape).unwrap())
+        });
         for cape in rs2009_protocol::capes::CAPES {
             for id in cape.base..=cape.hood() {
                 let def = self
@@ -310,6 +335,9 @@ impl ItemDefs {
 
     /// Display name for any id ("Item" when unknown).
     pub fn name(&self, id: u16) -> &str {
+        if let Some(label) = rs2009_protocol::activities::item(id) {
+            return label;
+        }
         // The data file names every tier simply "Clue scroll" or "Casket".
         if let Some(label) = rs2009_protocol::trails::item_label(id) {
             return label;
@@ -419,7 +447,19 @@ mod tests {
         assert_eq!(defs.get(1540).unwrap().equipment_slot, slot::SHIELD);
         assert!(defs.get(2402).unwrap().equipable, "Silverlight equips");
         assert_eq!(defs.name(60_000), "Item", "unknown ids stay generic");
-        assert_eq!(defs.len(), 21);
+        // The fallback also includes quest gear and activity prizes.
+        for id in [
+            1277, 1205, 1351, 1265, 841, 1171, 1540, 2402, 1333, 882, 590, 303, 526, 995, 554, 555,
+            556, 557, 558, 559, 1511,
+        ] {
+            assert!(defs.get(id).is_some(), "missing starter item {id}");
+        }
+        assert_eq!(
+            defs.get(rs2009_protocol::activities::CAPE)
+                .unwrap()
+                .equipment_slot,
+            slot::CAPE
+        );
     }
 
     #[test]
@@ -460,7 +500,15 @@ mod tests {
         let path = dir.join("item_configs.json");
         std::fs::write(&path, json).unwrap();
         let defs = ItemDefs::load(&path).unwrap();
-        assert_eq!(defs.len(), 3, "the malformed entry is skipped");
+        // Count just the input rows, independent of native reward definitions.
+        let mut parsed = defs
+            .defs
+            .values()
+            .filter(|item| matches!(item.id, 1277 | 1359 | 526) || item.name == "bad")
+            .map(|item| item.id)
+            .collect::<Vec<_>>();
+        parsed.sort_unstable();
+        assert_eq!(parsed, [526, 1277, 1359], "the malformed entry is skipped");
         let sword = defs.get(1277).unwrap();
         assert_eq!(sword.melee_strength, 5);
         assert_eq!(sword.shop_price, 33);

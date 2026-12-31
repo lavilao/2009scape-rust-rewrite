@@ -141,6 +141,12 @@ impl GameState {
             if q.id == 31 && i == 0 {
                 notes.push((CYAN, "Enter the swamp cave at 3169, 3172.".into()));
             }
+            if q.id == 204 && matches!(i, 7 | 8) {
+                notes.push((
+                    CYAN,
+                    "After Rune Mysteries, bring a pickaxe to Sedridor at 3209, 3162. Ask him to send you to the rune essence mine.".into(),
+                ));
+            }
             if q.id == 48 && matches!(i, 7 | 8 | 22 | 25 | 30) {
                 notes.push((
                     CYAN,
@@ -291,6 +297,23 @@ impl GameState {
 mod tests {
     use super::*;
     use crate::game::SessionEvent;
+    #[test]
+    fn priest_in_peril_explains_both_essence_deliveries() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        let quest = adventures::find(204).unwrap();
+        for (i, step) in quest.steps.iter().enumerate() {
+            let notes = game.notes(&QuestView {
+                quest: quest.id,
+                stage: i as u8,
+                name: quest.name.into(),
+            });
+            let hint = notes.iter().any(|(_, s)| {
+                s.contains("Rune Mysteries") && s.contains("pickaxe") && s.contains("Sedridor")
+            });
+            assert_eq!(hint, step.take.contains(&(1436, 25)), "stage {i}");
+        }
+    }
+
     #[test]
     fn pages_and_objectives_track_server_updates_without_diaries() {
         let mut g = GameState::new(None, "World".into(), "player".into());

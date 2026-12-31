@@ -55,7 +55,7 @@ pub const ENCHANTED_GEM: u16 = 4155;
 const HOME: (u16, u16, u8) = (3222, 3218, 0);
 
 /// Every enchanted jewellery piece of upstream `EnchantedJewellery.kt`.
-pub const JEWELLERY: [Jewellery; 9] = [
+pub const JEWELLERY: [Jewellery; 10] = [
     Jewellery {
         name: "Ring of slaying",
         options: &[
@@ -199,6 +199,19 @@ pub const JEWELLERY: [Jewellery; 9] = [
         ids: &[2570],
         crumble: true,
         depleted: 0,
+    },
+    Jewellery {
+        name: "Pharaoh's sceptre",
+        options: &[
+            "Pyramid Plunder",
+            "Agility Pyramid",
+            "Ancient Pyramid",
+            "Nowhere",
+        ],
+        locations: &[(3288, 2802, 0), (3342, 2827, 0), (3233, 2898, 0)],
+        ids: &[9044, 9046, 9048],
+        crumble: true,
+        depleted: 9050,
     },
 ];
 

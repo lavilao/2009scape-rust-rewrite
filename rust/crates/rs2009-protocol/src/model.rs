@@ -1428,7 +1428,8 @@ pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
                 for frame in 0..count {
                     let n = d.u8()?;
                     if n > 0 {
-                        // Three bytes: effect id << 8 | loops << 4 | radius.
+                        // RT4 SoundPlayer.playSeqSound uses a 16-bit ID,
+                        // three loop bits, then five distance bits.
                         let mut effects = vec![d.u16()? as u16];
                         let flags = d.u8()? as u8;
                         for _ in 1..n {
@@ -1437,8 +1438,8 @@ pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
                         def.sounds.push(FrameSound {
                             frame,
                             effects,
-                            loops: (flags >> 4) & 7,
-                            radius: flags & 15,
+                            loops: flags >> 5,
+                            radius: flags & 31,
                         });
                     }
                 }
@@ -1667,12 +1668,20 @@ mod tests {
             [FrameSound {
                 frame: 1,
                 effects: vec![258, 1029],
-                loops: 3,
-                radius: 4,
+                loops: 1,
+                radius: 20,
             }]
         );
         assert_eq!(seq.max_loops, 6);
         assert!(decode_seq_def(&data[..9]).is_err());
+    }
+
+    #[test]
+    fn sound_header_does_not_leak_distance_bits_into_the_repeat_count() {
+        for (flags, loops, radius) in [(0x20, 1, 0), (0x1f, 0, 31), (0xe0, 7, 0), (0xff, 7, 31)] {
+            let seq = decode_seq_def(&[13, 0, 1, 1, 0, 62, flags, 0]).unwrap();
+            assert_eq!((seq.sounds[0].loops, seq.sounds[0].radius), (loops, radius));
+        }
     }
 
     fn cache() -> Option<DiskCache> {

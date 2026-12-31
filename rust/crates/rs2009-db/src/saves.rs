@@ -172,6 +172,51 @@ pub struct Encounter {
     pub choice: u8,
 }
 
+/// A saved deposit is refundable on restart. An atomic settlement transfers
+/// the losing player's deposit to the winner.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Competition {
+    pub commendations: u32,
+    pub honour: [u32; 4],
+    pub clan_wins: u32,
+    pub duels: u32,
+    pub bounties: u32,
+    pub purse: u32,
+    pub tickets: u32,
+    pub tokens: u32,
+}
+
+/// Per-character arena unlocks and unspent training currency.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Arenas {
+    /// One bit per brother, in crypt order.
+    pub crypts: u8,
+    pub kolodion: bool,
+    /// One bit per pair of cape and staff already claimed.
+    pub gods: u8,
+    /// Telekinetic, alchemist, graveyard and enchantment.
+    pub pizazz: [u32; 4],
+}
+
+/// Personal activity progress. Week and day are UTC buckets, independent of server restarts.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Activities {
+    #[serde(default)]
+    pub vine_points: u32,
+    pub champions: u16,
+    pub cape_claimed: bool,
+    pub penguin_week: u64,
+    pub penguins: u16,
+    pub points: u8,
+    pub job: Option<u8>,
+    pub stamps: u16,
+    pub barcrawl: bool,
+    pub star_claim: Option<u64>,
+    pub holiday_year: [u16; 3],
+}
+
 /// The serializable player save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerSave {
@@ -214,6 +259,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub tears_at: u64,
     #[serde(default)]
+    pub unlocked_music: std::collections::BTreeSet<u16>,
+    #[serde(default)]
     pub diaries: Diaries,
     #[serde(default)]
     pub slayer: Slayer,
@@ -222,6 +269,12 @@ pub struct PlayerSave {
     pub hunter_gear: Vec<u16>,
     #[serde(default)]
     pub trails: Trails,
+    #[serde(default)]
+    pub arenas: Arenas,
+    #[serde(default)]
+    pub competition: Competition,
+    #[serde(default)]
+    pub activities: Activities,
     #[serde(default)]
     pub summoning: Summoning,
     #[serde(default)]
@@ -341,10 +394,14 @@ impl Default for PlayerSave {
             quests: Vec::new(),
             quest_points: 0,
             tears_at: 0,
+            unlocked_music: Default::default(),
             diaries: Diaries::default(),
             slayer: Slayer::default(),
             hunter_gear: Vec::new(),
             trails: Trails::default(),
+            arenas: Arenas::default(),
+            competition: Competition::default(),
+            activities: Activities::default(),
             summoning: Summoning::default(),
             house: None,
             boss_kills: Vec::new(),
@@ -360,6 +417,26 @@ impl Default for PlayerSave {
             teleblock_ticks: 0,
         }
     }
+}
+
+/// Commit both sides of a wager together. Payouts affect inventories and
+/// competition records only. Normal saves continue to mirror skill totals.
+pub fn settle_match(db: &Db, pair: [(i64, PlayerSave); 2]) -> Result<(), DbError> {
+    db.with_conn(|conn| {
+        let tx = conn.unchecked_transaction()?;
+        for (uid, save) in pair {
+            let json = serde_json::to_string(&save)?;
+            if tx.execute(
+                "UPDATE members SET bank = ?1 WHERE UID = ?2",
+                rusqlite::params![json, uid],
+            )? != 1
+            {
+                return Err(rusqlite::Error::QueryReturnedNoRows.into());
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    })
 }
 
 /// Loads a player's save, if any was stored.
@@ -455,6 +532,24 @@ use rusqlite::OptionalExtension;
 mod tests {
     use super::*;
     use crate::{accounts::create_account, accounts::Rights, Db};
+
+    #[test]
+    fn competition_failure_rolls_back_both_sides_and_legacy_saves_have_no_stake() {
+        let db = Db::open_in_memory().unwrap();
+        let a = create_account(&db, "amber", "pw", Rights::Player, IronManMode::None).unwrap();
+        let mut save = PlayerSave::default();
+        store_save(&db, a.uid, &save).unwrap();
+        save.competition.purse = 100;
+        assert!(settle_match(&db, [(a.uid, save.clone()), (-1, save.clone())]).is_err());
+        assert_eq!(load_save(&db, a.uid).unwrap(), Some(PlayerSave::default()));
+
+        let mut old = serde_json::to_value(&save).unwrap();
+        old.as_object_mut().unwrap().remove("competition");
+        old.as_object_mut().unwrap().remove("arenas");
+        let recovered: PlayerSave = serde_json::from_value(old).unwrap();
+        assert_eq!(recovered.competition, Competition::default());
+        assert_eq!(recovered.arenas, Arenas::default());
+    }
 
     #[test]
     fn save_round_trip() {

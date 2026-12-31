@@ -87,14 +87,17 @@ fn wave(shape: u8, phase: f32) -> f32 {
         2 => (phase * TAU).sin(),
         3 => phase.rem_euclid(1.) * 2. - 1.,
         4 => {
-            // A repeatable binary noise source, changing every 260 phase units.
-            let k = ((phase * 32768. / 260.) as i32 & 32767) as u32;
-            let x = k.wrapping_mul(0x9e3779b9);
-            if (x ^ (x >> 9) ^ (x >> 19)) & 0x1000 == 0 {
-                1.
-            } else {
-                -1.
-            }
+            // RT4 noise uses the second bit from java.util.Random(0). Each
+            // step lasts 2607 phase units within a 32768-unit cycle.
+            static NOISE: std::sync::LazyLock<[i8; 32768]> = std::sync::LazyLock::new(|| {
+                let mut seed = 0x5DEECE66Du64;
+                std::array::from_fn(|_| {
+                    seed = seed.wrapping_mul(0x5DEECE66D).wrapping_add(11) & ((1 << 48) - 1);
+                    ((seed >> 16) & 2) as i8 - 1
+                })
+            });
+            let step = (phase * 32768.) as i32 / 2607;
+            f32::from(NOISE[(step & 32767) as usize])
         }
         _ => 0.,
     }
@@ -149,7 +152,8 @@ fn filter(r: &mut Reader<'_>, pcm: &mut [f32]) -> Option<()> {
     let len = pcm.len();
     for (block, chunk) in pcm.chunks_mut(128).enumerate() {
         let t = envelope.at(block * 128, len);
-        let volume = 0.1f32.powf(lerp(gain, t) / 3276.8);
+        // The global filter gain is in 20/6553.6 dB units.
+        let volume = 0.1f32.powf(lerp(gain, t) / 6553.6);
         for x in chunk.iter_mut() {
             *x *= volume;
         }
@@ -227,8 +231,10 @@ fn tone(r: &mut Reader<'_>, out: &mut Vec<f32>) -> Option<()> {
             } else {
                 loud.at(i, len)
             };
-            elapsed += 1.;
-            if elapsed >= lerp(quiet.range, t) {
+            // Gate intervals use 8 fractional bits. Only the envelope value
+            // is scaled by 256, while the minimum interval is already fixed-point.
+            elapsed += 256.;
+            if elapsed >= quiet.range[0] + ((quiet.range[1] - quiet.range[0]) * t * 256.).floor() {
                 elapsed = 0.;
                 muted = !muted;
             }
@@ -274,4 +280,30 @@ pub(super) fn decode(data: &[u8], loops: u8) -> Option<Vec<f32>> {
         pcm.extend(tail);
     }
     (!pcm.is_empty()).then_some(pcm)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn noise_changes_at_reference_phase_boundaries() {
+        // First 12 signs from the second output bit of java.util.Random(0).
+        let signs = [-1, -1, 1, 1, 1, 1, 1, 1, 1, -1, 1, 1];
+        for (i, sign) in signs.into_iter().enumerate() {
+            for phase in [i * 2607, (i + 1) * 2607 - 1] {
+                assert_eq!(wave(4, phase as f32 / 32768.), sign as f32);
+            }
+        }
+    }
+
+    #[test]
+    fn filter_master_gain_matches_decibel_scale() {
+        // Zero attenuation on the sole section leaves only the master gain.
+        let mut stream = Reader::new(&[0x10, 0x10, 0, 0x10, 0, 0, 0, 0, 0, 0]);
+        let mut input = [1.; 256];
+        filter(&mut stream, &mut input).unwrap();
+        let gain = 10f32.powf(-12.5 / 20.);
+        assert!(input.iter().all(|sample| (*sample - gain).abs() < 1e-6));
+    }
 }

@@ -11,11 +11,15 @@ use rs2009_protocol::interfaces::InterfaceDef;
 
 type Rect = [i32; 4];
 const CANVAS: Rect = [0, 0, 765, 503];
-const SIDEBAR: Rect = [519, 0, 246, 503];
+const SIDEBAR: Rect = [516, 0, 249, 503];
+const VIEWPORT: Rect = [4, 4, 512, 334];
 
 pub(super) struct Frame {
     tabs: [Rect; 14],
+    icons: [Option<(i32, i32)>; 14],
     orbs: [Rect; 4],
+    map_button: Rect,
+    pub(super) map_art: Option<u16>,
     chat: Rect,
     side: Rect,
     pub(super) compass: Rect,
@@ -75,27 +79,34 @@ fn resolve(group: &[Option<InterfaceDef>], def: &InterfaceDef, depth: u8) -> Opt
 impl Frame {
     pub(super) fn new(group: &[Option<InterfaceDef>]) -> Self {
         let mut frame = Self {
+            // Interface 548 positions on a 765x503 canvas. The outer tab
+            // stones are five pixels wider than the middle stones.
             tabs: std::array::from_fn(|i| {
+                let col = i % 7;
+                let x = [522, 560, 593, 626, 659, 692, 725][col];
                 [
-                    526 + 33 * (i as i32 % 7),
-                    if i < 7 { 168 } else { 467 },
-                    33,
+                    x,
+                    if i < 7 { 168 } else { 466 },
+                    if col == 0 || col == 6 { 38 } else { 33 },
                     36,
                 ]
             }),
+            icons: [None; 14],
             orbs: [
-                [524, 32, 57, 34],
-                [522, 66, 57, 34],
-                [534, 100, 57, 34],
-                [560, 134, 57, 34],
+                [690, 11, 57, 34],
+                [706, 50, 57, 34],
+                [706, 89, 57, 34],
+                [690, 127, 57, 34],
             ],
+            map_button: [526, 124, 34, 34],
+            map_art: None,
             side: [543, 210, 198, 250],
             chat: [0, 338, 519, 165],
-            compass: [581, 3, 33, 33],
-            map: (586, 7),
+            compass: [527, 8, 33, 33],
+            map: (551, 9),
             backgrounds: Vec::new(),
         };
-        let mut orbs = Vec::new();
+        let mut buttons = [false; 14];
         for def in group.iter().flatten() {
             let Some(rect @ [x, y, w, h]) = resolve(group, def, 0) else {
                 continue;
@@ -109,7 +120,19 @@ impl Frame {
                 frame.side[0] = (x + (w - 198) / 2).clamp(519, 567);
                 frame.side[1] = (y + (h - 250) / 2).clamp(204, 217);
             }
-            if x < 515 || y < 0 || x + w > 765 || y + h > 503 {
+            // Some bottom-row icon canvases extend a pixel or two beyond
+            // their parent. Honor the icon offset and let the blitter clip.
+            let bottom_icon = (27..=33).contains(&def.child()) && w == 32 && h == 36 && y < 503;
+            if x < 0 || y < 0 || x + w > 765 || (y + h > 503 && !bottom_icon) {
+                continue;
+            }
+            if x < SIDEBAR[0] {
+                // Only the two viewport trim strips belong over the world.
+                if matches!(def.child(), 53 | 59) && def.kind == 5 && def.sprite_id > 0 {
+                    if let Ok(id) = u16::try_from(def.sprite_id) {
+                        frame.backgrounds.push((id, rect));
+                    }
+                }
                 continue;
             }
             match def.content_type {
@@ -123,8 +146,29 @@ impl Frame {
                 }
                 _ => (),
             }
-            if def.kind == 0 && w == 57 && h == 34 && y < 168 {
-                orbs.push(rect);
+            // InterfaceManager mounts HP, prayer, run and summoning on
+            // 70..73. A missing widget must not shift the other orbs.
+            if def.kind == 0 && (70..=73).contains(&def.child()) && w == 57 && h == 34 && y < 168 {
+                frame.orbs[(def.child() - 70) as usize] = rect;
+            }
+            if def.kind == 5 && def.child() == 66 && w == 34 && h == 34 {
+                frame.map_button = rect;
+                frame.map_art = u16::try_from(def.sprite_id).ok().filter(|id| *id > 0);
+                continue;
+            }
+            // A button and its overlaid icon can have different offsets.
+            // Use the button as the hit target even for an unavailable sprite.
+            if def.kind == 5 && (33..=38).contains(&w) && h == 36 {
+                let index = match def.child() {
+                    38..=44 => Some(def.child() - 38),
+                    20..=26 => Some(def.child() - 20 + 7),
+                    _ => None,
+                };
+                if let Some(i) = index {
+                    frame.tabs[i as usize] = rect;
+                    buttons[i as usize] = true;
+                    continue;
+                }
             }
             if def.kind != 5 || def.sprite_id <= 0 {
                 continue;
@@ -133,25 +177,42 @@ impl Frame {
                 continue;
             };
             if let Some(&(_, id, _)) = HUD_TABS.iter().find(|&&(_, _, icon)| icon == sprite) {
-                frame.tabs[usize::from(id - 41)] = [x + (w - 33) / 2, y + (h - 36) / 2, 33, 36];
+                let index = usize::from(id - 41);
+                frame.icons[index] = Some((x, y));
+                if !buttons[index] && w == 33 && h == 36 {
+                    frame.tabs[index] = rect;
+                }
             } else if !matches!(sprite, 1030 | 1186) && (w > 36 || h > 36) {
                 frame.backgrounds.push((sprite, rect));
             }
         }
-        orbs.sort_by_key(|r| r[1]);
-        if let Ok(rects) = orbs.try_into() {
-            frame.orbs = rects;
+        // The Friends overlay in rev 530 extends five pixels under Ignore.
+        // Resolve overlaps in paint order so the frontmost button gets input.
+        for row in frame.tabs.chunks_exact_mut(7) {
+            for i in 0..6 {
+                let gap = row[i + 1][0] - row[i][0];
+                if gap > 0 {
+                    row[i][2] = row[i][2].min(gap);
+                }
+            }
         }
         frame
     }
+    pub(super) fn icon_origin(&self, id: u8) -> (i32, i32) {
+        let i = usize::from(id - 41);
+        let [x, y, w, _] = self.tabs[i];
+        self.icons[i].unwrap_or((x + (w - 32) / 2, y))
+    }
     pub(super) fn draw(&self, sprites: &mut SpriteCache, screen: &mut Screen) {
+        screen.fill_rect(0, 0, 516, 4, pack(27, 22, 17));
+        screen.fill_rect(0, 4, 4, 334, pack(27, 22, 17));
         draw_stone_panel(screen, SIDEBAR);
         sprites.tile_named(screen, "tradebacking", 0, [524, 5, 236, 493]);
         for &(id, [x, y, _, _]) in &self.backgrounds {
             sprites.draw_pack(screen, id, 0, x, y);
         }
         if self.backgrounds.is_empty() {
-            sprites.draw_named(screen, "mapback", 0, 519, 0);
+            sprites.draw_named(screen, "mapback", 0, 516, 4);
         }
         screen.fill_rect(518, 0, 1, 338, pack(27, 22, 17));
     }
@@ -193,7 +254,8 @@ impl GameState {
         }
     }
     pub(crate) fn hud_contains(&self, w: i32, h: i32, mouse: (f32, f32)) -> bool {
-        hit_rect(self.chat_rect(w, h), mouse) || (self.options.fixed && hit_rect(SIDEBAR, mouse))
+        hit_rect(self.chat_rect(w, h), mouse)
+            || (self.options.fixed && hit_rect(CANVAS, mouse) && !hit_rect(VIEWPORT, mouse))
     }
     pub(super) fn map_origin(&self, w: i32) -> (i32, i32) {
         if self.options.fixed {
@@ -204,7 +266,7 @@ impl GameState {
     }
     pub(crate) fn map_button_rect(&self, width: i32) -> [i32; 4] {
         if self.options.fixed {
-            [726, 6, 33, 27]
+            self.fixed_frame.map_button
         } else {
             [width - 37, 136, 33, 27]
         }
@@ -283,6 +345,82 @@ mod tests {
         assert_eq!(f.compass, [537, 7, 33, 36]);
         assert_eq!(f.map, (580, 8));
     }
+    #[test]
+    fn fixed_hud_530_controls_use_button_geometry_instead_of_icon_bounds() {
+        let mut group = vec![None; 76];
+        let widget = |index, parent, x, y, width, height, sprite| InterfaceDef {
+            id: (548 << 16) | index,
+            parent_id: if parent == -1 {
+                -1
+            } else {
+                (548 << 16) | parent
+            },
+            original_x: x,
+            original_y: y,
+            original_width: width,
+            original_height: height,
+            kind: if sprite > 0 { 5 } else { 0 },
+            sprite_id: sprite,
+            ..Default::default()
+        };
+        group[12] = Some(widget(12, -1, 516, 0, 249, 168, 0));
+        group[66] = Some(widget(66, 12, 10, 124, 34, 34, 1408));
+        group[70] = Some(widget(70, 12, 174, 11, 57, 34, 0));
+        // Missing neighbours must not affect an independently moved run orb.
+        group[72] = Some(widget(72, 12, 188, 89, 57, 34, 0));
+        group[16] = Some(widget(16, -1, 519, 466, 246, 37, 0));
+        group[18] = Some(widget(18, 16, 0, 0, 269, 37, 0));
+        group[21] = Some(widget(21, 18, 41, 0, 38, 36, 1030));
+        group[22] = Some(widget(22, 18, 74, 0, 33, 36, 1030));
+        group[28] = Some(widget(28, 18, 42, 2, 32, 36, 904));
+        group[33] = Some(widget(33, 18, 208, 3, 32, 36, 909));
+        let mut g = game();
+        g.fixed_frame = Frame::new(&group);
+        assert_eq!(g.fixed_frame.icon_origin(49), (561, 468));
+        assert_eq!(g.fixed_frame.icon_origin(54), (727, 469));
+        assert_eq!(g.tab_hit(765, 503, 560., 466.), Some("Friends"));
+        assert_eq!(g.tab_hit(765, 503, 592., 501.), Some("Friends"));
+        assert_eq!(g.tab_hit(765, 503, 593., 466.), Some("Ignore"));
+        assert_eq!(g.fixed_frame.map_art, Some(1408));
+        assert_eq!(g.map_button_rect(765), [526, 124, 34, 34]);
+        assert_eq!(g.orb_rect(Orb::Run, 765), [704, 89, 57, 34]);
+        assert!(g.status_orb_hit(765, (738., 21.)));
+        assert!(!g.atlas_press(765, 503, (738., 21.), true));
+        assert!(g.atlas_press(765, 503, (543., 141.), true));
+    }
+
+    #[test]
+    fn fixed_hud_fallback_matches_530_viewport_and_minimap_controls() {
+        let g = game();
+        assert_eq!(g.map_origin(765), (551, 9));
+        assert_eq!(g.fixed_frame.compass, [527, 8, 33, 33]);
+        assert_eq!(g.map_button_rect(765), [526, 124, 34, 34]);
+        assert_eq!(g.orb_rect(Orb::Health, 765), [690, 11, 57, 34]);
+        assert_eq!(g.orb_rect(Orb::Prayer, 765), [706, 50, 57, 34]);
+        assert_eq!(g.orb_rect(Orb::Run, 765), [706, 89, 57, 34]);
+        assert_eq!(g.orb_rect(Orb::Summoning, 765), [690, 127, 57, 34]);
+        assert_eq!(
+            hud_icons::chat_content_rect(g.chat_rect(765, 503)),
+            [6, 345, 507, 130]
+        );
+        for point in [(3., 4.), (4., 3.), (516., 337.), (515., 338.)] {
+            assert!(g.hud_contains(765, 503, point));
+        }
+        for point in [(4., 4.), (515., 337.)] {
+            assert!(!g.hud_contains(765, 503, point));
+        }
+        for (x, y, name) in [
+            (522., 168., "Combat"),
+            (559., 203., "Combat"),
+            (560., 168., "Skills"),
+            (762., 203., "Magic"),
+            (522., 466., "Follower"),
+            (762., 501., "Music"),
+        ] {
+            assert_eq!(g.tab_hit(765, 503, x, y), Some(name));
+        }
+    }
+
     #[test]
     fn fixed_hud_fallback_routes_both_tab_rows_chat_and_the_last_inventory_cell() {
         let mut g = game();

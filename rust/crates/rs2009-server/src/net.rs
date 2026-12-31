@@ -378,6 +378,12 @@ pub async fn handle_game_connection(
         let mut options = player.client_options.unwrap_or_default();
         options.one_button = player.appearance.one_button_mouse;
         send_frame(&mut stream, &mut encode_cipher, &options.frame()).await?;
+        send_frame(
+            &mut stream,
+            &mut encode_cipher,
+            &rs2009_protocol::music_tracks::frame(&player.unlocked_music),
+        )
+        .await?;
         let views = player.journal();
         send_frame(
             &mut stream,

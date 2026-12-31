@@ -30,6 +30,7 @@ pub struct Player {
     pub spirit_tree: Option<(u16, u64)>,
     pub farm: rs2009_db::farming::Farm,
     pub(crate) pending_farm: Option<crate::world::farming::Menu>,
+    pub(crate) skilling_games: crate::world::skilling_games::Progress,
     pub(crate) pending_travel: Option<crate::world::travel::Menu>,
     pub rights: Rights,
     pub iron_man_mode: IronManMode,
@@ -84,10 +85,15 @@ pub struct Player {
     /// Quest points earned.
     pub quest_points: u16,
     pub tears_at: u64,
+    pub unlocked_music: std::collections::BTreeSet<u16>,
     pub diaries: rs2009_db::saves::Diaries,
     pub slayer: rs2009_db::saves::Slayer,
     pub(crate) hunt: crate::world::hunter::Hunt,
     pub(crate) trails: rs2009_db::saves::Trails,
+    pub(crate) arenas: rs2009_db::saves::Arenas,
+    pub(crate) competition: rs2009_db::saves::Competition,
+    pub(crate) activities: rs2009_db::saves::Activities,
+    pub(crate) next_star_swing: u64,
     pub(crate) encounter_index: Option<u16>,
     pub house: Option<rs2009_db::construction::House>,
     pub(crate) house_visit: Option<crate::world::construction::Visit>,
@@ -164,6 +170,7 @@ impl Player {
             spirit_tree: save.spirit_tree,
             farm: save.farm.clone(),
             pending_farm: None,
+            skilling_games: Default::default(),
             pending_travel: None,
             rights,
             iron_man_mode,
@@ -206,10 +213,15 @@ impl Player {
             quests: save.quests.iter().copied().collect(),
             quest_points: save.quest_points,
             tears_at: save.tears_at,
+            unlocked_music: save.unlocked_music.clone(),
             diaries: save.diaries.clone(),
             slayer: save.slayer,
             hunt: crate::world::hunter::Hunt::recover(&save.hunter_gear),
             trails: save.trails.clone(),
+            arenas: save.arenas,
+            competition: save.competition,
+            activities: save.activities,
+            next_star_swing: 0,
             encounter_index: None,
             house: save.house.clone(),
             house_visit: None,
@@ -253,6 +265,7 @@ impl Player {
             freeze_ticks: save.freeze_ticks,
             teleblock_ticks: save.teleblock_ticks,
         };
+        player.discover_music();
         player.trim_capes();
         player.recover_traps();
         player.current_hp = player.max_hp();
@@ -288,10 +301,14 @@ impl Player {
             quests: self.quests.iter().map(|(q, s)| (*q, *s)).collect(),
             quest_points: self.quest_points,
             tears_at: self.tears_at,
+            unlocked_music: self.unlocked_music.clone(),
             diaries: self.diaries.clone(),
             slayer: self.slayer,
             hunter_gear: self.hunt.returns(),
             trails: self.trails.clone(),
+            arenas: self.arenas,
+            competition: self.competition,
+            activities: self.activities,
             summoning: self.summoning.clone(),
             boss_kills: self
                 .boss_kills
@@ -359,7 +376,18 @@ impl Player {
 
     /// True for items that merge into one stack (coins, runes, arrows).
     pub fn stackable(item_id: u16) -> bool {
-        if item_id == crate::world::ITEM_STEEL_NAILS || crate::world::summoning::stackable(item_id)
+        if matches!(
+            item_id,
+            rs2009_protocol::competition::TICKET | rs2009_protocol::competition::TOKEN
+        ) {
+            return true;
+        }
+        if matches!(item_id, 8951 | 13650) {
+            return true;
+        }
+        if matches!(item_id, rs2009_protocol::activities::DUST | 445)
+            || item_id == crate::world::ITEM_STEEL_NAILS
+            || crate::world::summoning::stackable(item_id)
         {
             return true;
         }

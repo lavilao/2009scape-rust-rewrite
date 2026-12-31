@@ -8,7 +8,7 @@
 //!   looping, swapped when the player crosses an area boundary
 //! * jingles — short index-11 interludes (level up, quest complete) that
 //!   play once, then the area track resumes automatically
-//! * jukebox — a manually picked track (loops until the next area change)
+//! * jukebox — a manually picked track (loops until Auto or Stop)
 //!
 //! Failure modes are all soft: without a soundfont, without a cache or
 //! without an audio device the engine becomes a no-op (the game stays
@@ -54,7 +54,7 @@ enum Command {
     SetArea(u16),
     /// Play a jingle (index 11) once, then resume the area track.
     Jingle(u16),
-    /// Play a manual jukebox track (looping, until the next area change).
+    /// Play a manual jukebox track (looping, until Auto or Stop).
     Jukebox(u16),
     /// Stop playback (silence).
     Stop,
@@ -174,10 +174,13 @@ pub mod track {
 pub struct MusicEngine {
     sender: Option<mpsc::Sender<Command>>,
     shared: Option<Arc<Shared>>,
+    /// Only the synthesis worker acknowledges successfully loaded tracks.
+    /// All u16 IDs, including zero, are valid. Silence uses u32::MAX.
+    playing: Arc<AtomicU32>,
     /// The loaded soundfont path, when found.
     pub soundfont: Option<PathBuf>,
-    /// The current area track (for jingle→resume and the HUD label).
-    area: Mutex<u16>,
+    /// Last requested track, independent of asynchronous loading.
+    area: Mutex<Option<u16>>,
     /// Whether the manual (jukebox) override is active.
     manual: Mutex<bool>,
     stream: Option<cpal::Stream>,
@@ -245,9 +248,11 @@ impl MusicEngine {
         // The worker owns every synthesizer operation and renders ahead of
         // the device. Commands remain responsive while a jingle is playing.
         let cmd_shared = Arc::clone(&shared);
+        let playing = Arc::new(AtomicU32::new(u32::MAX));
+        let worker_playing = Arc::clone(&playing);
         let worker = std::thread::Builder::new()
             .name("rs2009-music".into())
-            .spawn(move || run_music(receiver, cache, font, settings, cmd_shared));
+            .spawn(move || run_music(receiver, cache, font, settings, cmd_shared, worker_playing));
         if let Err(err) = worker {
             tracing::warn!(%err, "music: could not start synthesis worker");
             return Self::disabled();
@@ -260,9 +265,10 @@ impl MusicEngine {
 
         Self {
             sender: Some(sender),
+            playing,
             shared: Some(shared),
             soundfont,
-            area: Mutex::new(0),
+            area: Mutex::new(None),
             manual: Mutex::new(false),
             stream: Some(stream),
             title,
@@ -272,9 +278,10 @@ impl MusicEngine {
     fn disabled() -> Self {
         Self {
             sender: None,
+            playing: Arc::new(AtomicU32::new(u32::MAX)),
             shared: None,
             soundfont: None,
-            area: Mutex::new(0),
+            area: Mutex::new(None),
             manual: Mutex::new(false),
             stream: None,
             title: track::SCAPE_MAIN,
@@ -288,7 +295,14 @@ impl MusicEngine {
 
     /// The id of the current area track (0 before the first area set).
     pub fn area_track(&self) -> u16 {
-        *self.area.lock().unwrap()
+        self.area.lock().unwrap().unwrap_or_default()
+    }
+
+    /// Return the selected loop only after the worker has started it. Ignore
+    /// a previous track while its replacement is still queued or loading.
+    pub(crate) fn playing(&self) -> Option<u16> {
+        let id = u16::try_from(self.playing.load(Ordering::Relaxed)).ok()?;
+        (*self.area.lock().unwrap() == Some(id)).then_some(id)
     }
 
     /// Whether a manual jukebox selection overrides the area music.
@@ -297,21 +311,18 @@ impl MusicEngine {
     }
 
     /// Area music: swaps to the track for the tile when it changed.
-    /// A jukebox override is cleared by the next area change.
+    /// The app only requests area music when Auto is selected.
     pub fn play_area(&self, x: u16, y: u16) -> bool {
         let track = music_tracks::area_track(x, y);
         *self.manual.lock().unwrap() = false;
-        let changed = *self.area.lock().unwrap() != track;
-        if changed {
-            *self.area.lock().unwrap() = track;
-        }
+        *self.area.lock().unwrap() = Some(track);
         match &self.sender {
             Some(sender) => sender.send(Command::SetArea(track)).is_ok(),
             None => false,
         }
     }
 
-    /// Jukebox: a manual selection that loops until the next area change.
+    /// Jukebox: a manual selection that loops until Auto or Stop.
     pub fn play_jukebox(&self, file: u16) -> bool {
         let file = if file == track::SCAPE_MAIN {
             self.title
@@ -319,7 +330,7 @@ impl MusicEngine {
             file
         };
         *self.manual.lock().unwrap() = true;
-        *self.area.lock().unwrap() = file;
+        *self.area.lock().unwrap() = Some(file);
         match &self.sender {
             Some(sender) => sender.send(Command::Jukebox(file)).is_ok(),
             None => false,
@@ -334,12 +345,14 @@ impl MusicEngine {
         }
     }
 
-    /// The level-up jingle (the verified Mining Level Up! id).
-    pub fn play_level_up(&self) -> bool {
-        self.play_jingle(jingle::LEVEL_UP)
+    /// Select a cue from the installed library for this particular level.
+    pub fn play_level_up(&self, skill: u8, level: u8) -> bool {
+        jingle::for_level(skill, level).is_some_and(|id| self.play_jingle(id))
     }
 
     pub fn stop(&self) {
+        *self.manual.lock().unwrap() = false;
+        *self.area.lock().unwrap() = None;
         if let Some(sender) = &self.sender {
             let _ = sender.send(Command::Stop);
         }
@@ -367,21 +380,81 @@ fn start_sequence(
     Some(sequencer)
 }
 
+/// A jingle pauses the selected loop without losing its position. Keeping
+/// the two sequences separate also lets an area change during the jingle
+/// select a new loop without cutting the jingle short.
+struct Playback<S> {
+    playing: Arc<AtomicU32>,
+    track: Option<(u16, S)>,
+    jingle: Option<S>,
+}
+
+impl<S> Playback<S> {
+    fn apply(
+        &mut self,
+        command: Command,
+        pcm: &PcmQueue,
+        mut start: impl FnMut(u8, u16, bool) -> Option<S>,
+    ) {
+        match command {
+            Command::SetArea(id) => {
+                if self
+                    .track
+                    .as_ref()
+                    .is_some_and(|(current, _)| *current == id)
+                {
+                    return;
+                }
+                self.track = start(INDEX_MUSIC, id, true).map(|seq| (id, seq));
+                if self.jingle.is_none() {
+                    pcm.clear();
+                }
+            }
+            Command::Jukebox(id) => {
+                self.jingle = None;
+                self.track = start(INDEX_MUSIC, id, true).map(|seq| (id, seq));
+                pcm.clear();
+            }
+            Command::Jingle(id) => {
+                if self.track.is_some() {
+                    if let Some(seq) = start(INDEX_JINGLES, id, false) {
+                        self.jingle = Some(seq);
+                        pcm.clear();
+                    }
+                }
+            }
+            Command::Stop => {
+                self.track = None;
+                self.jingle = None;
+                pcm.clear();
+            }
+        }
+        let id = self
+            .track
+            .as_ref()
+            .map_or(u32::MAX, |(id, _)| u32::from(*id));
+        self.playing.store(id, Ordering::Relaxed);
+    }
+}
+
 fn run_music(
     receiver: mpsc::Receiver<Command>,
     cache: DiskCache,
     font: Arc<SoundFont>,
     settings: SynthesizerSettings,
     shared: Arc<Shared>,
+    playing: Arc<AtomicU32>,
 ) {
-    let mut sequencer: Option<MidiFileSequencer> = None;
-    let mut area = None;
-    let mut playing_jingle = false;
+    let mut playback = Playback {
+        playing,
+        track: None,
+        jingle: None,
+    };
     let mut left = [0.0; RENDER_FRAMES];
     let mut right = [0.0; RENDER_FRAMES];
     let mut last_error_report = Instant::now();
     loop {
-        let timeout = if sequencer.is_none() {
+        let timeout = if playback.track.is_none() && playback.jingle.is_none() {
             Duration::from_millis(20)
         } else if shared.pcm.writable() >= RENDER_FRAMES {
             Duration::ZERO
@@ -389,55 +462,22 @@ fn run_music(
             Duration::from_millis(2)
         };
         match receiver.recv_timeout(timeout) {
-            Ok(Command::SetArea(track)) => {
-                let changed = area != Some(track);
-                area = Some(track);
-                if !playing_jingle && (changed || sequencer.is_none()) {
-                    if let Some(next) =
-                        start_sequence(&cache, &font, &settings, INDEX_MUSIC, track, true)
-                    {
-                        shared.pcm.clear();
-                        sequencer = Some(next);
-                    }
-                }
-            }
-            Ok(Command::Jukebox(track)) => {
-                if let Some(next) =
-                    start_sequence(&cache, &font, &settings, INDEX_MUSIC, track, true)
-                {
-                    area = Some(track);
-                    playing_jingle = false;
-                    shared.pcm.clear();
-                    sequencer = Some(next);
-                }
-            }
-            Ok(Command::Jingle(track)) => {
-                if let Some(next) =
-                    start_sequence(&cache, &font, &settings, INDEX_JINGLES, track, false)
-                {
-                    playing_jingle = true;
-                    shared.pcm.clear();
-                    sequencer = Some(next);
-                }
-            }
-            Ok(Command::Stop) => {
-                sequencer = None;
-                playing_jingle = false;
-                shared.pcm.clear();
-            }
+            Ok(command) => playback.apply(command, &shared.pcm, |index, id, looping| {
+                start_sequence(&cache, &font, &settings, index, id, looping)
+            }),
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
         }
         if shared.pcm.writable() >= RENDER_FRAMES {
-            if let Some(seq) = sequencer.as_mut() {
+            if let Some(seq) = playback.jingle.as_mut() {
                 seq.render(&mut left, &mut right);
                 shared.pcm.push(&left, &right);
-                if playing_jingle && seq.end_of_sequence() {
-                    playing_jingle = false;
-                    sequencer = area.and_then(|track| {
-                        start_sequence(&cache, &font, &settings, INDEX_MUSIC, track, true)
-                    });
+                if seq.end_of_sequence() {
+                    playback.jingle = None;
                 }
+            } else if let Some((_, seq)) = playback.track.as_mut() {
+                seq.render(&mut left, &mut right);
+                shared.pcm.push(&left, &right);
             }
         }
         if last_error_report.elapsed() >= Duration::from_secs(5) {
@@ -690,6 +730,64 @@ mod tests {
             shared.gain.load(Ordering::Relaxed) as f32 / 100.0,
         );
         assert_eq!(data, [0.5; 2]);
+    }
+
+    #[test]
+    fn jukebox_waits_for_worker_and_clears_failed_selections() {
+        let pcm = PcmQueue::new(4);
+        let (tx, rx) = mpsc::channel();
+        let mut engine = MusicEngine::disabled();
+        engine.sender = Some(tx);
+        let mut player = Playback {
+            playing: Arc::clone(&engine.playing),
+            track: None,
+            jingle: None,
+        };
+        let load = |index, id, looping| {
+            assert_eq!(index == INDEX_MUSIC, looping);
+            (id != 999).then_some(id)
+        };
+        assert!(engine.play_jukebox(0));
+        assert_eq!(engine.playing(), None);
+        player.apply(rx.try_recv().unwrap(), &pcm, load);
+        assert_eq!(engine.playing(), Some(0));
+        assert!(engine.manual_override());
+        assert!(engine.play_level_up(14, 6));
+        player.apply(rx.try_recv().unwrap(), &pcm, load);
+        assert_eq!(player.jingle, Some(54));
+        assert_eq!(player.track, Some((0, 0)));
+        assert!(engine.play_jukebox(999));
+        assert_eq!(engine.playing(), None);
+        player.apply(rx.try_recv().unwrap(), &pcm, load);
+        assert!(player.track.is_none() && player.jingle.is_none());
+        assert_eq!(engine.playing(), None);
+
+        assert!(engine.play_area(3222, 3218));
+        player.apply(rx.try_recv().unwrap(), &pcm, load);
+        assert_eq!(engine.playing(), Some(engine.area_track()));
+        assert!(!engine.manual_override());
+        player.apply(Command::SetArea(999), &pcm, load);
+        assert!(player.track.is_none());
+        assert_eq!(engine.playing(), None);
+    }
+
+    #[test]
+    fn stop_clears_both_sequences_and_a_late_level_up_cannot_restart_them() {
+        let pcm = PcmQueue::new(4);
+        let mut player = Playback {
+            playing: Arc::new(AtomicU32::new(0)),
+            track: Some((0, ())),
+            jingle: Some(()),
+        };
+        pcm.push(&[0.5], &[0.5]);
+        for command in [Command::Stop, Command::Jingle(1)] {
+            player.apply(command, &pcm, |_, _, _| panic!("unexpected audio load"));
+            assert!(player.track.is_none() && player.jingle.is_none());
+            assert_eq!(player.playing.load(Ordering::Relaxed), u32::MAX);
+        }
+        let mut rendered = [1.0f32; 2];
+        pcm.output(&mut rendered, 2, 1.0);
+        assert_eq!(rendered, [0.0; 2]);
     }
 
     #[test]

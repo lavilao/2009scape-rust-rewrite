@@ -143,6 +143,26 @@ pub struct SkillState {
     pub xp: i32,
 }
 
+impl SkillState {
+    /// A restored prayer point or a stat boost is not an XP milestone.
+    pub(crate) fn gained_level(&self, level: u8, xp: i32) -> bool {
+        if !(2..=99).contains(&level) || self.level >= level || self.xp >= xp {
+            return false;
+        }
+        let threshold = xp_for_level(level) as i32;
+        self.xp < threshold && xp >= threshold
+    }
+}
+
+#[test]
+fn recovery_and_boosts_do_not_announce_levels() {
+    let drained = SkillState { level: 3, xp: 388 };
+    assert!(!drained.gained_level(5, 388));
+    assert!(!drained.gained_level(5, 389));
+    assert!(!drained.gained_level(6, 390));
+    assert!(drained.gained_level(6, 512));
+}
+
 impl Default for SkillState {
     fn default() -> Self {
         Self { level: 1, xp: 0 }

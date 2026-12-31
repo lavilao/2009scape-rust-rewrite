@@ -34,15 +34,24 @@ const DARK: Color = [0.34, 0.20, 0.13];
 const STONE: Color = [0.78, 0.72, 0.62];
 const GOLD: Color = [0.96, 0.76, 0.31];
 
-struct Model<'a> {
+pub(super) struct Model<'a> {
     mesh: &'a mut MeshBuilder,
     x: f32,
     z: f32,
     h: f32,
 }
-impl Model<'_> {
+impl<'a> Model<'a> {
+    pub(super) fn at(mesh: &'a mut MeshBuilder, map: &mut WorldMap, obj: &ObjectView) -> Self {
+        Self {
+            mesh,
+            x: f32::from(obj.x) + 0.5,
+            z: f32::from(obj.y) + 0.5,
+            h: map.corner_height(obj.x, obj.y, obj.plane),
+        }
+    }
+
     // Offsets use the tile centre and the terrain height as their origin.
-    fn block(&mut self, offset: [f32; 3], size: [f32; 3], color: Color) {
+    pub(super) fn block(&mut self, offset: [f32; 3], size: [f32; 3], color: Color) {
         let [dx, dy, dz] = offset;
         let [w, h, d] = size;
         let x = self.x + dx - w * 0.5;
@@ -134,13 +143,7 @@ pub(super) fn draw(b: &mut MeshBuilder, map: &mut WorldMap, obj: &ObjectView) ->
     if !(ENTRANCE..=CHAPEL).contains(&obj.obj_id) {
         return false;
     }
-    let h = map.corner_height(obj.x, obj.y, obj.plane);
-    let mut model = Model {
-        mesh: b,
-        x: f32::from(obj.x) + 0.5,
-        z: f32::from(obj.y) + 0.5,
-        h,
-    };
+    let mut model = Model::at(b, map, obj);
     match obj.obj_id {
         GARDEN..=CHAPEL => model.room(obj.obj_id),
         ENTRANCE | PORTAL => {
@@ -161,7 +164,9 @@ pub(super) fn draw(b: &mut MeshBuilder, map: &mut WorldMap, obj: &ObjectView) ->
             }
         }
         _ => {
-            model.mesh.ground_marker(obj.x, obj.y, h + 0.04, GOLD, 0.97);
+            model
+                .mesh
+                .ground_marker(obj.x, obj.y, model.h + 0.04, GOLD, 0.97);
             model.block([0., 0.08, 0.], [0.1, 0.66, 0.1], DARK);
             model.block(
                 [0., 0.64, 0.],

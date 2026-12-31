@@ -18,12 +18,15 @@
 //! byte-for-byte against a real 530 cache (OpenRS2 archive build 530,
 //! 2009-02-01).
 
+pub mod activities;
 pub mod adventures;
 pub mod appearance;
+pub mod arenas;
 pub mod bank;
 pub mod buffer;
 pub mod cache;
 pub mod capes;
+pub mod competition;
 pub mod construction;
 pub mod diary;
 pub mod exchange;
@@ -36,9 +39,11 @@ pub mod login;
 pub mod magic;
 pub mod model;
 pub mod music;
+pub mod music_tracks;
 pub mod options;
 pub mod packets;
 pub mod rt4;
+pub mod skilling_games;
 pub mod social;
 pub mod summoning;
 pub mod trails;

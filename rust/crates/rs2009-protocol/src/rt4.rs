@@ -88,11 +88,21 @@ pub fn decode_walk(data: &[u8], mini: bool) -> Result<(u16, u16, bool), Protocol
     Ok(end)
 }
 
+/// Skills.java has Hunter at 21 and Construction at 22, opposite the native
+/// save format. The exchange is its own inverse, used at both boundaries.
+pub fn swap_skill_slots(id: u8) -> u8 {
+    match id {
+        21 => 22,
+        22 => 21,
+        _ => id,
+    }
+}
+
 pub fn skill(id: u8, level: u8, xp: u32) -> Vec<u8> {
     let mut w = PacketWriter::new();
     w.write_u8_c(level);
     w.write_u32(xp.rotate_left(16));
-    w.write_u8(id);
+    w.write_u8(swap_skill_slots(id));
     w.into_bytes()
 }
 

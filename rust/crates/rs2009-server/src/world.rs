@@ -25,16 +25,21 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 use rs2009_protocol::adventures::Kind;
+mod activities;
 mod adventures;
+mod arenas;
 mod bank;
 pub(crate) mod capes;
+mod competition;
 pub(crate) mod construction;
 pub(crate) mod diary;
 mod exchange;
 pub(crate) mod farming;
 pub(crate) mod hunter;
+mod jukebox;
 mod magic;
 mod region;
+pub(crate) mod skilling_games;
 mod slayer;
 mod social;
 pub(crate) mod summoning;
@@ -213,14 +218,14 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
             retaliates: false,
         };
     }
-    if let Some(s) = rs2009_protocol::adventures::actor(npc_id) {
-        let enemy = s.kind == Kind::Defeat;
+    let actor = rs2009_protocol::adventures::actor(npc_id);
+    if let Some(s) = actor.filter(|s| s.kind == Kind::Talk) {
         return NpcDef {
             name: s.label,
-            max_hp: if enemy { 18 } else { 0 },
-            max_hit: if enemy { 3 } else { 0 },
-            xp: if enemy { 18.0 } else { 0.0 },
-            retaliates: enemy,
+            max_hp: 0,
+            max_hit: 0,
+            xp: 0.0,
+            retaliates: false,
         };
     }
     match npc_id {
@@ -392,15 +397,24 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
             xp: 110.0,
             retaliates: true,
         },
-        _ => match crate::npcdata::stats(npc_id) {
-            Some(stats) => NpcDef {
+        // A quest can target an ordinary enemy. Keep its normal stats at
+        // every spawn, using quest defaults only without a usable HP record.
+        _ => match (crate::npcdata::stats(npc_id), actor) {
+            (stats, Some(s)) if stats.is_none_or(|d| d.max_hp == 0) => NpcDef {
+                name: s.label,
+                max_hp: 18,
+                max_hit: 3,
+                xp: 18.0,
+                retaliates: true,
+            },
+            (Some(stats), _) => NpcDef {
                 name: stats.name,
                 max_hp: stats.max_hp,
                 max_hit: stats.max_hit,
                 xp: stats.xp,
                 retaliates: stats.max_hit > 0,
             },
-            None => NpcDef {
+            (None, _) => NpcDef {
                 name: "NPC",
                 max_hp: 5,
                 max_hit: 1,
@@ -552,6 +566,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(hunter::spawns())
         .chain(capes::SPAWNS)
         .chain(adventures::sites(false))
+        .chain(activities::spawns())
     {
         let key = (npc_id, position.x, position.y, position.plane);
         if !seen.insert(key) {
@@ -568,6 +583,9 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         });
     }
     for spawn in &mut out {
+        if rs2009_protocol::activities::npc(spawn.npc_id).is_some() {
+            spawn.wander_radius = 0;
+        }
         if adventures::on_site(spawn.npc_id, spawn.position) {
             spawn.wander_radius = 0;
         }
@@ -667,6 +685,9 @@ pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
         }
     }
     summoning::drops(npc_id, rng.gen_range(0..100), &mut drops);
+    if let Some(scroll) = activities::scroll_drop(npc_id, rng.gen_range(0..5000)) {
+        drops.push((scroll, 1));
+    }
     if let Some(scroll) = trails::drop_for(npc_id, rng.gen_range(0..128)) {
         drops.push((scroll, 1));
     }
@@ -675,6 +696,18 @@ pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
 
 /// Classic item names for server messages (mirrored client-side for labels).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(label) = rs2009_protocol::activities::item(id) {
+        return label;
+    }
+    if let Some(label) = rs2009_protocol::competition::item(id) {
+        return label;
+    }
+    if let Some(label) = rs2009_protocol::skilling_games::item(id) {
+        return label;
+    }
+    if let Some(name) = rs2009_protocol::arenas::item(id) {
+        return name;
+    }
     if let Some(name) = rs2009_protocol::capes::item(id).and_then(|c| c.label(id)) {
         return name;
     }
@@ -708,6 +741,7 @@ pub fn item_name(id: u16) -> &'static str {
         1511 => "Logs",
         1521 => "Oak logs",
         317 => "Raw shrimps",
+        ITEM_GRAIN => "Grain",
         436 => "Copper ore",
         438 => "Tin ore",
         // batch-2 quest items
@@ -857,6 +891,7 @@ pub struct WorldState {
     pub props: WorldProps,
     pub db: Db,
     pub tick_count: u64,
+    sky: activities::Sky,
     /// Logged-in players by username (case preserved).
     pub players: HashMap<String, Player>,
     pub npcs: Vec<LiveNpc>,
@@ -865,8 +900,10 @@ pub struct WorldState {
     pub sessions: HashMap<String, SessionSender>,
     nearby_sent: HashMap<String, Vec<u8>>,
     bank_notes: bank::Notes,
+    crews: [skilling_games::Crew; 2],
     hexes: HashMap<u16, magic::Hex>,
     social: social::Channels,
+    competitions: Vec<competition::Match>,
     rt4_sessions: std::collections::HashSet<String>,
     /// Items lying on the ground (NPC drops, player drops).
     pub ground_items: Vec<GroundItem>,
@@ -919,6 +956,7 @@ impl WorldState {
                 });
             }
         }
+        let sky = activities::Sky::new(activities::now());
         let mut world = Self {
             props,
             db,
@@ -929,8 +967,10 @@ impl WorldState {
             sessions: HashMap::new(),
             nearby_sent: HashMap::new(),
             bank_notes: bank::Notes::fallback(),
+            crews: Default::default(),
             hexes: HashMap::new(),
             social: Default::default(),
+            competitions: Vec::new(),
             rt4_sessions: Default::default(),
             item_defs: ItemDefs::fallback(),
             shop_sold: HashMap::new(),
@@ -990,6 +1030,10 @@ impl WorldState {
                     .chain(travel::scenery())
                     .chain(farming::scenery())
                     .chain(slayer::scenery())
+                    .chain(arenas::scenery())
+                    .chain(activities::scenery(&sky))
+                    .chain(competition::scenery())
+                    .chain(skilling_games::scenery())
                     .chain(summoning::scenery())
                     .chain(construction::scenery())
                     .chain(hunter::scenery())
@@ -1047,6 +1091,7 @@ impl WorldState {
                 objects
             },
             terrain: None,
+            sky,
             tutorial_enabled: false,
             npc_seen: HashMap::new(),
         };
@@ -1255,6 +1300,9 @@ impl WorldState {
         self.tick_skilling();
         self.tick_farming();
         self.tick_trails();
+        self.tick_music();
+        self.tick_activities(activities::now());
+        self.tick_competitions();
         self.tick_fires();
         self.tick_shops();
         self.tick_capes();
@@ -1659,6 +1707,7 @@ impl WorldState {
     /// rest at the death tile under a 2-minute gravestone, clears conditions
     /// and respawns the player (#75).
     pub fn kill_player(&mut self, username: &str) {
+        self.leave_competition(username);
         self.dismiss_follower(username);
         self.disarm_special(username);
         let Some(player) = self.players.get(username) else {
@@ -2189,6 +2238,18 @@ impl WorldState {
                 return true;
             }
             if self.house_portal(username, obj_id, pos) {
+                return true;
+            }
+            if self.competition_board(username, obj_id) {
+                return true;
+            }
+            if self.shooting_star(username, obj_id, pos) {
+                return true;
+            }
+            if self.arena_object(username, obj_id) {
+                return true;
+            }
+            if self.skilling_game_object(username, obj_id) {
                 return true;
             }
             if self.summoning_obelisk(username, obj_id, pos) {
@@ -3904,6 +3965,9 @@ impl WorldState {
             packets::item_action::LIGHT => self.light_item(username, slot),
             packets::item_action::EXTINGUISH => self.extinguish_source(username, slot),
             packets::item_action::CHECK => {
+                if self.check_activity_item(username, slot) {
+                    return true;
+                }
                 if self
                     .players
                     .get(username)
@@ -5355,6 +5419,10 @@ impl WorldState {
                 Some((
                     _,
                     slayer::DIALOGUE
+                        | competition::DIALOGUE
+                        | arenas::DIALOGUE
+                        | activities::DIALOGUE
+                        | skilling_games::DIALOGUE
                         | summoning::DIALOGUE
                         | construction::DIALOGUE
                         | trails::DIALOGUE,
@@ -5377,6 +5445,9 @@ impl WorldState {
         // reach gate: talk within 2 tiles (or get pulled adjacent below)
         if player.position.plane != npc_pos.plane || chebyshev(&player.position, &npc_pos) > 3 {
             self.message(username, "You need to get closer to do that.");
+            return true;
+        }
+        if self.activity_talk(username, index, npc_id) {
             return true;
         }
         if self.adventure_event(username, Kind::Talk, npc_id, npc_pos, index) {
@@ -5725,6 +5796,22 @@ impl WorldState {
         };
         if let Some(q) = rs2009_protocol::adventures::find(quest) {
             self.adventure_reply(username, index, q, node_id as usize, option as usize);
+            return;
+        }
+        if quest == competition::DIALOGUE {
+            self.competition_choice(username, index, node_id, option);
+            return;
+        }
+        if quest == activities::DIALOGUE {
+            self.activity_choice(username, index, node_id, option);
+            return;
+        }
+        if quest == arenas::DIALOGUE {
+            self.arena_choice(username, index, node_id, option);
+            return;
+        }
+        if quest == skilling_games::DIALOGUE {
+            self.skilling_game_choice(username, index, node_id, option);
             return;
         }
         if quest == trails::DIALOGUE {
@@ -6147,6 +6234,10 @@ impl WorldState {
             self.message(username, "That player is no longer online.");
             return false;
         };
+        if self.match_index(username).is_some() || self.match_index(&requester).is_some() {
+            self.message(username, "Finish the competition before trading.");
+            return false;
+        }
         if self.trade_index(username).is_some() || self.trade_index(&requester).is_some() {
             self.message(username, "One of you is already trading.");
             return false;
@@ -7280,6 +7371,7 @@ impl WorldState {
         if !self.players.contains_key(username) {
             return Ok(false);
         }
+        self.leave_competition(username);
         // Return escrow items before the save is taken.
         self.cancel_trade_for(username, "The other player left the trade.");
         self.dismiss_follower(username);
@@ -7473,20 +7565,26 @@ fn remove_items(player: &mut Player, item: u16, amount: u32) {
 /// Food heal values (real RS2-era numbers).
 fn food_heal(id: u16) -> i32 {
     match id {
-        315 => 3,  // shrimp
-        319 => 3,  // anchovies? (anchovies 319)
-        325 => 4,  // sardine
-        347 => 4,  // herring
-        355 => 5,  // mackerel
-        333 => 7,  // trout
-        339 => 7,  // cod
-        329 => 9,  // salmon
-        361 => 9,  // tuna
-        379 => 12, // lobster
-        373 => 16, // swordfish
-        385 => 20, // shark
-        1969 => 2, // cabbage
-        2309 => 2, // bread
+        315 => 3,   // shrimp
+        319 => 3,   // anchovies? (anchovies 319)
+        325 => 4,   // sardine
+        347 => 4,   // herring
+        355 => 5,   // mackerel
+        333 => 7,   // trout
+        339 => 7,   // cod
+        329 => 9,   // salmon
+        361 => 9,   // tuna
+        379 => 12,  // lobster
+        373 => 16,  // swordfish
+        385 => 20,  // shark
+        391 => 22,  // manta ray
+        397 => 21,  // sea turtle
+        2084 => 9,  // fruit blast
+        2191 => 12, // worm hole
+        2209 => 7,  // chocchip crunchies
+        2259 => 11, // cheese and tomato batta
+        1969 => 2,  // cabbage
+        2309 => 2,  // bread
         6961 | 6962 | 6965 => 6,
         1971 => 5, // kebab
         _ => 0,
@@ -7507,6 +7605,8 @@ fn raw_food(id: u16) -> Option<(u16, u16, f64, u8)> {
         359 => Some((361, 367, 100.0, 30)),  // raw tuna
         377 => Some((379, 381, 120.0, 40)),  // raw lobster
         371 => Some((373, 375, 140.0, 45)),  // raw swordfish
+        395 => Some((397, 400, 211.3, 82)),  // raw sea turtle
+        389 => Some((391, 394, 216.3, 91)),  // raw manta ray
         _ => None,
     }
 }

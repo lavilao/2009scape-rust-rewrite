@@ -1,16 +1,21 @@
 //! Game state: local player, NPCs, chat, camera — and the software renderer
 //! that draws the world + HUD into the screen buffer.
 
+mod activities;
+mod arenas;
 mod atlas;
 mod bank;
 pub(crate) mod capes;
+mod competition;
 mod construction;
 mod diary;
 mod exchange;
 mod fixed;
 mod journal;
+pub(crate) mod jukebox;
 mod magic;
 mod options;
+mod skilling_games;
 mod social;
 
 use crate::actor_heading::{ActorHeading, Stride};
@@ -119,14 +124,13 @@ pub enum Command {
         index: u8,
         amount: u32,
     },
-    /// Client-side: play a jukebox track (never sent to the server).
-    PlayMusic(u16),
     Logout,
 }
 
 /// Events produced by the network session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
+    Music(std::collections::BTreeSet<u16>),
     Options(rs2009_protocol::options::Options),
     Exchange(rs2009_protocol::exchange::Exchange),
     Social(rs2009_protocol::social::SocialEvent),
@@ -195,6 +199,12 @@ pub enum SessionEvent {
 
 /// Classic NPC id → display name (client-side mirror of the server table).
 pub fn npc_name(npc_id: u16) -> &'static str {
+    if let Some(label) = rs2009_protocol::activities::npc(npc_id) {
+        return label;
+    }
+    if let Some(label) = rs2009_protocol::arenas::npc(npc_id) {
+        return label;
+    }
     if let Some(value) = rs2009_protocol::adventures::actor(npc_id) {
         return value.label;
     }
@@ -343,6 +353,18 @@ pub fn npc_name(npc_id: u16) -> &'static str {
 
 /// Classic item id → label (client-side mirror of the server names).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(label) = rs2009_protocol::activities::item(id) {
+        return label;
+    }
+    if let Some(label) = rs2009_protocol::competition::item(id) {
+        return label;
+    }
+    if let Some(label) = rs2009_protocol::skilling_games::item(id) {
+        return label;
+    }
+    if let Some(label) = rs2009_protocol::arenas::item(id) {
+        return label;
+    }
     if let Some(value) = rs2009_protocol::adventures::item_label(id) {
         return value;
     }
@@ -602,8 +624,22 @@ pub fn item_examine(id: u16) -> &'static str {
 
 /// The real left-click verb for a world object id (issue #92).
 pub fn object_verb(obj_id: u16) -> &'static str {
+    match obj_id {
+        rs2009_protocol::activities::STAR => return "Mine",
+        rs2009_protocol::activities::CRATER => return "Inspect",
+        _ => (),
+    }
+    if rs2009_protocol::competition::Game::from_id(obj_id).is_some() {
+        return "Play";
+    }
+    if let Some(site) = rs2009_protocol::skilling_games::site(obj_id) {
+        return site.1;
+    }
     if let Some((_, back)) = rs2009_protocol::adventures::routes::route(obj_id) {
         return if back { "Return" } else { "Travel" };
+    }
+    if let Some(site) = rs2009_protocol::arenas::site(obj_id) {
+        return site.1;
     }
     if rs2009_protocol::adventures::scenery(obj_id).is_some() {
         return "Inspect";
@@ -767,8 +803,22 @@ pub fn is_pickpocketable(npc_id: u16) -> bool {
 
 /// The display name of a seeded world object (issue #92).
 pub fn object_name(obj_id: u16) -> &'static str {
+    match obj_id {
+        rs2009_protocol::activities::STAR => return "Crashed star",
+        rs2009_protocol::activities::CRATER => return "Star crater",
+        _ => (),
+    }
+    if let Some(game) = rs2009_protocol::competition::Game::from_id(obj_id) {
+        return game.board().0;
+    }
+    if let Some(site) = rs2009_protocol::skilling_games::site(obj_id) {
+        return site.0;
+    }
     if let Some((route, _)) = rs2009_protocol::adventures::routes::route(obj_id) {
         return route.name;
+    }
+    if let Some(site) = rs2009_protocol::arenas::site(obj_id) {
+        return site.0;
     }
     if let Some(value) = rs2009_protocol::adventures::scenery(obj_id) {
         return value.label;
@@ -866,6 +916,10 @@ pub fn object_name(obj_id: u16) -> &'static str {
 /// `object_configs.json` examine dump.
 pub fn object_examine(obj_id: u16) -> &'static str {
     match obj_id {
+        rs2009_protocol::activities::STAR => "A fallen star. Bring a pickaxe and 10 Mining.",
+        rs2009_protocol::activities::CRATER => {
+            "A star landed here. Inspect the crater to find the latest impact."
+        }
         1276 => "One of the most common trees in RuneScape.",
         1278 => "A commonly found tree.",
         2090 | 2094 | 2093 | 2106 | 2110 => "A rocky outcrop.",
@@ -955,6 +1009,9 @@ pub fn item_action_for(item_id: u16) -> u8 {
     match item_id {
         _ if rs2009_protocol::trails::action(item_id).is_some() => item_action::TRAIL,
         6961 | 6962 | 6965 | 1971 => item_action::EAT,
+        391 | 397 | 2084 | 2191 | 2209 | 2259 => item_action::EAT,
+        389 | 395 => item_action::COOK,
+        9044 | 9046 | 9048 => item_action::RUB,
         _ if rs2009_protocol::summoning::action(item_id).is_some() => item_action::SUMMON,
         10006 | 10008 => item_action::LAY_TRAP,
         _ if rs2009_protocol::hunter::filled_jar(item_id).is_some() => item_action::RELEASE,
@@ -988,6 +1045,8 @@ pub fn item_action_for(item_id: u16) -> u8 {
         33 | 32 | 594 | 4531 | 4534 | 4524 | 4539 | 4550 | 4702 | 9065 | 5013 => {
             item_action::EXTINGUISH
         }
+        // Activity invitations, barcrawl progress and stardust exchange directions.
+        455 | 6798..=6807 | 13727 => item_action::CHECK,
         // damaged god books (#108): left-click checks the pages
         3839 | 3841 | 3843 | 4155 => item_action::CHECK,
         // filled god books (#108): left-click preaches
@@ -999,7 +1058,7 @@ pub fn item_action_for(item_id: u16) -> u8 {
 /// The menu label of an inventory item's primary action (issue #92) —
 /// the real 2009 option names.
 pub fn item_action_label(item_id: u16) -> &'static str {
-    if is_drink_item(item_id) {
+    if item_id == 2084 || is_drink_item(item_id) {
         return "Drink";
     }
     match item_action_for(item_id) {
@@ -1273,8 +1332,13 @@ impl EntityAnim {
     }
 
     pub fn play_action(&mut self, sequence: u16) {
-        self.seq_id = Some(sequence);
-        self.state = AnimState::Attack;
+        if sequence == u16::MAX {
+            self.seq_id = None;
+            self.state = AnimState::Idle;
+        } else {
+            self.seq_id = Some(sequence);
+            self.state = AnimState::Attack;
+        }
         self.frame = 0;
         self.frame_cycles = 0.0;
         self.finished = false;
@@ -1588,6 +1652,7 @@ pub struct GameState {
     pub quest_open: bool,
     /// Whether the jukebox is visible (J toggles).
     pub music_open: bool,
+    pub(crate) jukebox: jukebox::Panel,
     others: std::collections::BTreeMap<String, OtherPlayer>,
     speech: HashMap<String, (String, f32)>,
     pub(crate) exchange: exchange::Panel,
@@ -1667,6 +1732,7 @@ impl GameState {
             bank_open: false,
             quest_open: false,
             music_open: false,
+            jukebox: jukebox::Panel::new(cache_dir),
             others: Default::default(),
             speech: HashMap::new(),
             exchange: Default::default(),
@@ -1709,6 +1775,7 @@ impl GameState {
             }
             SessionEvent::PlayerSequence(sequence) => self.player_anim.play_action(sequence),
             SessionEvent::Options(options) => self.apply_options(options),
+            SessionEvent::Music(ids) => self.jukebox.sync(ids),
             SessionEvent::Intro { step, design } => {
                 if let Some(d) = design {
                     self.options.one_button = d.one_button;
@@ -1726,10 +1793,10 @@ impl GameState {
             SessionEvent::Overlay(id) => self.overlay = id,
             SessionEvent::Skill { skill, level, xp } => {
                 if let Some(state) = self.skills.get_mut(skill as usize) {
-                    let previous = state.level;
+                    let gained = state.gained_level(level, xp);
                     state.level = level;
                     state.xp = xp;
-                    if previous > 0 && level > previous && level <= 99 {
+                    if gained {
                         self.level_up = Some((skill, level));
                         self.level_up_ms = 3500.0;
                     }
@@ -2168,12 +2235,6 @@ impl GameState {
         // 3) the bank panel
         if self.bank_open {
             if let Some(cmd) = self.click_bank(screen_w, sx, sy, right_click) {
-                return Some(cmd);
-            }
-        }
-        // 3b) the jukebox: rows play their track
-        if self.music_open {
-            if let Some(cmd) = self.click_jukebox(screen_w, sx, sy) {
                 return Some(cmd);
             }
         }
@@ -2708,9 +2769,11 @@ impl GameState {
 
     fn draw_tabs(&mut self, screen: &mut Screen, font: &mut Font) {
         for (i, &(label, id, icon)) in crate::sprites::HUD_TABS.iter().enumerate() {
-            let [cx, y, _, _] = self.tab_rect(screen.width as i32, screen.height as i32, i, id);
-            if !self.sprites.draw_pack(screen, 1128, 0, cx, y) {
-                crate::app::draw_stone_panel(screen, [cx, y, Self::TAB_W, Self::TAB_STRIP_H]);
+            let rect @ [cx, y, width, height] =
+                self.tab_rect(screen.width as i32, screen.height as i32, i, id);
+            let stone_x = cx + (width - Self::TAB_W) / 2;
+            if !self.sprites.draw_pack(screen, 1128, 0, stone_x, y) {
+                crate::app::draw_stone_panel(screen, rect);
             }
             if !self.tab_available(id) {
                 continue;
@@ -2729,19 +2792,18 @@ impl GameState {
                     .and_then(rs2009_protocol::tutorial::flashing_tab)
                     == Some(id)
             {
-                if !self.sprites.draw_pack(screen, 1030, 0, cx, y) {
-                    screen.rect_outline(
-                        cx + 1,
-                        y + 1,
-                        Self::TAB_W - 2,
-                        Self::TAB_STRIP_H - 2,
-                        GOLD,
-                    );
+                if !self.sprites.draw_pack(screen, 1030, 0, stone_x, y) {
+                    screen.rect_outline(cx + 1, y + 1, width - 2, height - 2, GOLD);
                 }
             }
-            if !self.sprites.draw_pack(screen, icon, 0, cx, y) {
+            let (ix, iy) = if self.options.fixed {
+                self.fixed_frame.icon_origin(id)
+            } else {
+                (cx, y)
+            };
+            if !self.sprites.draw_pack(screen, icon, 0, ix, iy) {
                 // Cache-less worlds still expose their enabled actions.
-                font.draw(screen, cx + 7, y + 9, 12, GOLD, false, &label[..3]);
+                font.draw(screen, stone_x + 7, y + 9, 12, GOLD, false, &label[..3]);
             }
         }
     }
@@ -2763,34 +2825,14 @@ impl GameState {
 
     /// The jukebox rectangle (right side).
     pub fn music_rect(screen_w: i32) -> (i32, i32, i32, i32) {
-        let w = 250;
-        let h = 40 + (Self::JUKEBOX_ROWS * 16) as i32 + 20;
         (
-            screen_w - w - PackLayout::WIDTH - 2 * PackLayout::PAD - 4,
-            40,
-            w,
-            h,
+            screen_w - 270 - PackLayout::WIDTH - 2 * PackLayout::PAD - 4,
+            18,
+            270,
+            316,
         )
     }
-
-    /// Tracks visible in the jukebox panel.
     pub const JUKEBOX_ROWS: usize = 13;
-
-    /// Click routing for the jukebox: one row per track.
-    fn click_jukebox(&self, screen_w: f32, sx: f32, sy: f32) -> Option<Command> {
-        let (x, y, w, _) = Self::music_rect(screen_w as i32);
-        let (sx, sy) = (sx as i32, sy as i32);
-        let first_row = y + 28;
-        if !(x..x + w).contains(&sx) || sy < first_row {
-            return None;
-        }
-        let idx = ((sy - first_row) / 16) as usize;
-        if idx >= crate::music_tracks::JUKEBOX.len().min(Self::JUKEBOX_ROWS) {
-            return None;
-        }
-        let (id, _) = crate::music_tracks::JUKEBOX[idx];
-        Some(Command::PlayMusic(id))
-    }
 
     /// The dialogue box rectangle (bottom centre) for two option rows.
     pub fn dialogue_rect(screen_w: i32, screen_h: i32) -> (i32, i32, i32, i32) {
@@ -3524,7 +3566,12 @@ impl GameState {
             if obj.plane != plane || !nearby(obj.x, obj.y) {
                 continue;
             }
-            if construction::draw(b, &mut self.map, obj) {
+            if skilling_games::draw(b, &mut self.map, obj)
+                || competition::draw(b, &mut self.map, obj)
+                || construction::draw(b, &mut self.map, obj)
+                || arenas::draw(b, &mut self.map, obj)
+                || activities::draw(b, &mut self.map, obj)
+            {
                 continue;
             }
             let is_door = is_door(obj.obj_id);
@@ -3586,6 +3633,9 @@ impl GameState {
         // NPCs: composite models with idle/walk animations
         for npc in self.npcs.values() {
             if npc.plane != plane || !nearby(npc.x, npc.y) {
+                continue;
+            }
+            if activities::actor(b, &mut self.map, npc) {
                 continue;
             }
             let anim = self
@@ -4343,26 +4393,8 @@ impl GameState {
         if self.bank_open {
             self.draw_bank(screen, font);
         }
-        // the jukebox
         if self.music_open {
-            let (x, y, w, h) = Self::music_rect(w);
-            screen.blend_rect(x, y, w, h, BLACK, 220);
-            screen.rect_outline(x, y, w, h, GOLD);
-            font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Jukebox");
-            let mut ry = y + 28;
-            for (id, name) in crate::music_tracks::JUKEBOX.iter().take(Self::JUKEBOX_ROWS) {
-                font.draw(screen, x + 10, ry, 13, WHITE, false, name);
-                ry += 16;
-            }
-            font.draw(
-                screen,
-                x + 10,
-                y + h - 18,
-                11,
-                GRAY,
-                false,
-                "J: close · music by area resumes on walk",
-            );
+            self.draw_music(screen, font);
         }
         // quest journal
         if self.quest_open && self.quests_diary.open {
@@ -4460,9 +4492,16 @@ impl GameState {
         );
         let compass = self.options.fixed.then_some(self.fixed_frame.compass);
         hud_icons::draw_map_frame(&mut self.sprites, screen, (mx, my), compass);
-        let rect @ [x, y, w, _] = self.map_button_rect(screen.width as i32);
-        crate::app::draw_stone_panel(screen, rect);
-        crate::app::draw_centered(screen, font, x + w / 2, y + 6, 11, GOLD, "Map");
+        let rect @ [x, y, w, h] = self.map_button_rect(screen.width as i32);
+        if !self.options.fixed
+            || !self
+                .fixed_frame
+                .map_art
+                .is_some_and(|id| self.sprites.draw_pack(screen, id, 0, x, y))
+        {
+            crate::app::draw_stone_panel(screen, rect);
+            crate::app::draw_centered(screen, font, x + w / 2, y + (h - 15) / 2, 11, GOLD, "Map");
+        }
         use rs2009_protocol::packets::skill_id;
         for (orb, value, percent, enabled) in [
             (Orb::Health, self.player.hitpoints_level, 100, false),

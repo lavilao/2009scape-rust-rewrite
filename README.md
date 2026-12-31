@@ -90,10 +90,10 @@ listener and client mode. See the [configuration and tested features](docs/rt4-c
 | Enter | Chat, or commands (see below) |
 | I | Toggle inventory + equipment (left-click: eat / bury / light / cook / equip by item type, right-click: drop) |
 | B | Bank panel (click withdraw 1, right-click take all; pack clicks deposit) |
-| Q | Quest journal (start / progress / complete) |
+| Q | Paged quest journal, requirements, objectives and rewards |
 | 1–4 | Pick a dialogue option |
 | X / Esc | Close the shop / panels |
-| J | Jukebox (25 tracks, click to play) |
+| J | [Music](docs/jukebox.md) · unlocked tracks, manual selection, Auto and Stop |
 | M | Mute / unmute music |
 | F10 | Log out and return to the menu |
 | Map beside the minimap | Pan, zoom, track your position and change floors. See [world map](docs/world-map.md). |
@@ -154,12 +154,15 @@ the unfilled part. If your pack fills up, the remainder stays in the slot.
 | World map | [Live marker, panning, zoom, floors, underground view and selected place labels](docs/world-map.md) | [#88](https://github.com/lavilao/2009scape-rust-rewrite/issues/88) |
 | Preferences | Music and effects, brightness, roof visibility, fixed or resizable window, mouse controls, split chat and an emote tab | [#93](https://github.com/lavilao/2009scape-rust-rewrite/issues/93) |
 | Fixed HUD | Interface 548 layout, chat, status orbs, minimap, compass and tab buttons, with a fallback when local sprites are unavailable | [#62](https://github.com/lavilao/2009scape-rust-rewrite/issues/62) |
-| Effects | Local sequence sounds and synthesized fallback effects for doors, combat, gathering and level gains | [#64](https://github.com/lavilao/2009scape-rust-rewrite/issues/64) |
+| Effects | [Local sequence sounds and synthesized fallback effects](docs/effects.md) for doors, combat, gathering and level gains | [#64](https://github.com/lavilao/2009scape-rust-rewrite/issues/64) |
 | [Town services](docs/towns.md) | Type **::town** for local shops and facilities. Sixteen locations with crafting, gathering and prayer sites. Wilderness teleports enforce level 20 or 30 before consuming charges. | #104 |
 | [Achievement diaries](docs/diaries.md) | Open Quests and choose Diaries to track 48 tasks in six regions and claim tier rewards. | #79 |
 | [Capes](docs/capes.md) | Skill masters, hoods, trimming, emotes and perks. The quest cape requires 270 points, beyond the current playable journal. | #96 |
 | [Treasure Trails](docs/treasure-trails.md) | Three original clue routes, a sliding puzzle, reward caskets and five encounters while gathering. | #102 |
 | Quests | **19 F2P quests** with dialogue trees, journal and rewards, all persisted. Batch 1-2 around Lumbridge: Cook's Assistant, Sheep Shearer, Romeo & Juliet, The Restless Ghost, Doric's Quest, Rune Mysteries (research relay with stage items), Imp Catcher (875 Magic XP + amulet of accuracy), Goblin Diplomacy (5 QP + gold bar; kill goblins, buy Aggie's dyes, dye the mail), Witch's Potion (325 Magic XP), Ernest the Chicken (4 QP + 300 coins), Pirate's Treasure (2 QP + the 450-coin treasure). Batch 3 (#58) at the real world locations: Myths of the White Lands (the yeti's antique lamp — rub it for 500 XP), Black Knights' Fortress (**12 QP gate**; spoil the cauldron with a cabbage), Vampire Slayer (beer → stake → Count Draynor), Shield of Arrav (Baraek's fee, the Black Arms' shield half, the museum's 1200 coins), Demon Slayer (Traiborn's 25 bones, Rovin's key, Silverlight — Delrith is immune without it), The Knight's Sword (**10 Mining gate**; blurite rock, Thurgo's sword, 12,725 Smithing XP), Prince Ali Rescue (Ned's wig and rope, 3 beers for Joe, tie up Keli, the bone key), Dragon Slayer (**33 QP gate** for the Champions' Guild; the Duke's anti-dragon shield, the Oracle's riddle, Melzar's map part, Wormbrain's 10,000-coin fee, Klarense's ship — Elvarg refuses combat without the shield equipped; 18,650 Strength + 18,650 Defence XP). The Blood Pact is 2010 content (Xenia and the Catacombs are post-530), so it is not part of this port — same as the Java 2009Scape | [#47](https://github.com/lavilao/2009scape-rust-rewrite/issues/47), [#53](https://github.com/lavilao/2009scape-rust-rewrite/issues/53), [#58](https://github.com/lavilao/2009scape-rust-rewrite/issues/58) |
+| Regional adventures | 61 additional native routes across [Asgarnia](docs/asgarnia.md), [the desert](docs/desert.md), [Misthalin](docs/misthalin.md), [Kandarin](docs/kandarin.md) and [other regions](docs/islands.md). The journal tracks stages, requirements and rewards. | #80, #81, #83, #86, #87 |
+| Minigames | [Barrows and the mage arenas](docs/arenas.md), [seven competition boards](docs/competition.md) and [eleven skilling games](docs/skilling-games.md). The guides explain the native rules and payouts. | #82, #84, #85 |
+| [Activities](docs/activities.md) | Champion scrolls, weekly penguins, shooting stars, jobs, the barcrawl and seasonal visitors | #103 |
 | Doors | Real Door/Gate locs from the cache l-files toggle open/closed (collision follows); you can walk into the castle | [#45](https://github.com/lavilao/2009scape-rust-rewrite/issues/45) |
 | Combat styles | Melee, elemental strikes and ranged combat with tiered arrows, crossbow bolts, thrown weapons and Ava’s devices. Use **Combat** to choose Accurate, Rapid or Long range. Click the energy bar or type `::special` to activate the dragon dagger, magic shortbow or granite maul special. Quick Smash requires an active target. | [#48](https://github.com/lavilao/2009scape-rust-rewrite/issues/48), [#73](https://github.com/lavilao/2009scape-rust-rewrite/issues/73) |
 | Prayer | Bury bones for XP; `::pray` attack/strength/defence boosts (+15%) drain prayer points | [#49](https://github.com/lavilao/2009scape-rust-rewrite/issues/49) |
@@ -174,18 +177,14 @@ the unfilled part. If your pack fills up, the remainder stays in the slot.
 | Database | SQLite port of the MariaDB `global.sql`: bcrypt accounts, saves, 24-skill highscores, GE offers, world rows — no mysqld | [#3](https://github.com/lavilao/2009scape-rust-rewrite/issues/3) |
 | Grand Exchange | Six persistent offer slots, price-time matching, singleplayer autostock and partial collection | [#4](https://github.com/lavilao/2009scape-rust-rewrite/issues/4) |
 | Music | A GeneralUser GS SoundFont is included in the release packages, and the real 530 soundtrack plays: the packed-MIDI tracks of cache index 6 (668/668 decode — RuneLite TrackLoader format ported to Rust) synthesized through GeneralUser GS (SoundFont) and streamed via cpal; the login screen plays *Scape Main*, `--mute` disables it; `fetch-cache` downloads the soundfont (~31 MB) | [#54](https://github.com/lavilao/2009scape-rust-rewrite/issues/54) |
-| Area music + jukebox | Music follows the region (Lumbridge = *Newbie Melody*, the swamp = *Troubled*, the wizards' tower = *The Tower*, east of the river = *Al Kharid*) and swaps as you walk; **J** opens the jukebox (25 named tracks), **M** mutes; the level-up jingle plays from cache index 11 and the area theme resumes after | [#55](https://github.com/lavilao/2009scape-rust-rewrite/issues/55) |
+| [Area music and jukebox](docs/jukebox.md) | 643 regions, 15 special zones and saved discoveries. The local 530 catalogue lists 668 files, including 576 distinct tracks with nonblank titles from the button table. | #55, #89 |
 
 ## What is still ahead
 
 - **Client comparisons** — verify the fixed HUD and action sounds against an
   installed revision 530 cache. The full map uses selected destination labels.
-- **More quests** — 19 of the ~130 quests ship today (5 + 6 in the first
-  two batches, 8 more in batch 3 #58 including Dragon Slayer); the
-  framework (dialogue trees, stages, hand-ins, QP/skill gates, kill
-  hooks) is in place for the rest.
-- **RT4 gameplay** — additional update masks, interfaces and full game sessions
-  against the original Java programs still need verification.
+- **Quest progression** — the journal has 80 entries including miniquests. A new character can earn at most 144 points before While Guthix Sleeps, which requires 270. Several routes condense the original stages and locations.
+- **RT4 gameplay** — the [length audit](docs/rt4-audit.md) checks all 512 table entries. Some actions, interface updates and equipment details still need support. A full reference gameplay session remains unverified.
 
 ## Build from source
 
@@ -246,11 +245,10 @@ rust/
 
 RT4 uses a separate login, packet table and scene codec. The details below describe the native transport.
 
-The rev 530 client's exact wire layout is not fully documented publicly.
-Where a layout could not be verified against upstream bytes, this rewrite
-follows the **documented 508 family** and extends it with explicit
-Rust-native gameplay opcodes (both ends are ours). Verified against real
-references:
+The native client and server share custom gameplay opcodes. An original
+client must use the RT4 listener. See the [compatibility matrix](docs/rt4-compatibility.md)
+for the tested clients, packets and limitations. The native implementation
+uses the following reference formats.
 
 - ISAAC session derivation (`session_seed = server_seed ^ client_key`) —
   matches Hyperion's `RS2LoginDecoder` bit-for-bit

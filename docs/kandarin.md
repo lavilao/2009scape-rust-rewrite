@@ -2,7 +2,7 @@
 
 These ground-level routes use the shared quest journal. Talk to the listed starter, then follow the named objectives in order. A failed dialogue puzzle leaves the stage unchanged. Bring ordinary supplies in your pack. Quest clues such as the clock cogs and warrant are recorded by stage.
 
-The 25 Kandarin packages and Watchtower award 53 quest points in total. Barbarian Training is a miniquest. While Guthix Sleeps retains its 270-point gate, beyond the current journal total for a new character.
+The 25 Kandarin packages and Watchtower award 53 quest points in total. Barbarian Training is a miniquest. A new character can earn at most 144 quest points before While Guthix Sleeps. Its 270-point gate leaves a shortfall of 126 points, so the quest is currently inaccessible through normal progression.
 
 | Quest | Start | Level and quest gates | QP | Completion rewards and route notes |
 | --- | --- | --- | ---: | --- |

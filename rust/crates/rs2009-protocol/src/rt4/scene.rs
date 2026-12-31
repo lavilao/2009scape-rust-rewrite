@@ -221,6 +221,7 @@ pub fn npcs(tile: Tile, previous: &[NpcView], data: &[u8]) -> Result<Vec<NpcView
     r.start_bit_access();
     let count = r.read_bits(8)? as usize;
     let mut next = Vec::new();
+    let mut extended = Vec::new();
     for n in previous.get(..count).ok_or_else(|| invalid("NPC count"))? {
         let mut n = n.clone();
         if r.read_bits(1)? != 0 {
@@ -239,19 +240,31 @@ pub fn npcs(tile: Tile, previous: &[NpcView], data: &[u8]) -> Result<Vec<NpcView
                 if run {
                     step(&mut t, &mut r)?;
                 }
-                r.read_bits(1)?;
                 n.x = t.x;
                 n.y = t.y;
+            }
+            if kind == 0 || r.read_bits(1)? != 0 {
+                extended.push(next.len());
             }
         }
         next.push(n);
     }
-    while r.available_bits() >= 27 {
+    // The mask block starts after a 15-bit sentinel, aligned to a byte.
+    // Unmasked snapshots end in at most seven padding bits.
+    let mut sentinel = false;
+    while r.available_bits() >= 15 {
         let index = r.read_bits(15)? as u16;
         if index == 32767 {
+            sentinel = true;
             break;
         }
-        r.read_bits(5)?;
+        if next.len() >= 255 {
+            return Err(invalid("NPC list too long"));
+        }
+        r.read_bits(4)?; // teleport and heading
+        if r.read_bits(1)? != 0 {
+            extended.push(next.len());
+        }
         let offset = |n: u32| ((n as i16) << 11) >> 11;
         let y = tile.y.saturating_add_signed(offset(r.read_bits(5)?));
         let npc_id = r.read_bits(14)? as u16;
@@ -265,6 +278,23 @@ pub fn npcs(tile: Tile, previous: &[NpcView], data: &[u8]) -> Result<Vec<NpcView
             hp_pct: 100,
             talkable: 0,
         });
+    }
+    if !extended.is_empty() && !sentinel {
+        return Err(invalid("missing NPC mask sentinel"));
+    }
+    let mut bytes = PacketReader::new(&data[data.len() - r.available_bits() / 8..]);
+    for slot in extended {
+        let update = super::masks::read_npc(&mut bytes)?;
+        let n = &mut next[slot];
+        if let Some(id) = update.npc_type {
+            n.npc_id = id;
+        }
+        if let Some(health) = update.health {
+            n.hp_pct = (u16::from(health) * 100).div_ceil(255) as u8;
+        }
+    }
+    if bytes.remaining() != 0 {
+        return Err(invalid("trailing NPC data"));
     }
     Ok(next)
 }
@@ -305,5 +335,71 @@ mod tests {
             [n]
         );
         assert!(Scene::parse(&[0; 9]).is_err());
+    }
+
+    #[test]
+    fn npc_masks_follow_retained_walking_and_new_actors_in_order() {
+        let tile = Tile {
+            x: 50,
+            y: 60,
+            plane: 0,
+        };
+        let npc = |index| NpcView {
+            index,
+            npc_id: 7,
+            x: 49,
+            y: 59,
+            plane: 0,
+            hp_pct: 100,
+            talkable: 0,
+        };
+        let previous = [npc(12), npc(13), npc(14)];
+        let mut w = PacketWriter::new();
+        w.start_bit_access();
+        w.write_bits(3, 8);
+        w.write_bits(0b111, 3); // remove first actor
+        w.write_bits(0b100, 3); // stationary with mask
+        w.write_bits(0b1011001, 7); // walk east with mask
+        w.write_bits(15, 15);
+        w.write_bits(1, 5); // no teleport, heading 0, mask
+        w.write_bits(0, 5);
+        w.write_bits(8, 14);
+        w.write_bits(1, 5);
+        w.write_bits(32767, 15);
+        w.finish_bit_access();
+        let mut data = w.into_bytes();
+        let start = data.len();
+        data.extend([0x60, 9, 0, 1, b'A', 0]); // 127/255, forced speech
+        data.extend([0x41, 2, 0, 128, 12, 0]); // zero health, type swap
+        data.extend([0x40, 4, 0, 127]); // 1/255
+        let result = npcs(tile, &previous, &data).unwrap();
+        assert_eq!(
+            result,
+            [
+                NpcView {
+                    hp_pct: 50,
+                    ..npc(13)
+                },
+                NpcView {
+                    hp_pct: 0,
+                    npc_id: 12,
+                    x: 50,
+                    ..npc(14)
+                },
+                NpcView {
+                    hp_pct: 1,
+                    npc_id: 8,
+                    x: 51,
+                    y: 60,
+                    ..npc(15)
+                },
+            ]
+        );
+        for end in start..data.len() {
+            assert!(npcs(tile, &previous, &data[..end]).is_err(), "prefix {end}");
+        }
+        data.push(0);
+        assert!(npcs(tile, &previous, &data).is_err());
+        assert!(npcs(tile, &previous, &[1, 0b10000000]).is_err());
     }
 }

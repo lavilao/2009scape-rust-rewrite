@@ -4,6 +4,7 @@
 mod synth;
 #[cfg(test)]
 mod tests;
+mod weapons;
 use super::{output_stream, PcmQueue, Shared};
 use crate::game::{is_door, GameState, SessionEvent};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -19,15 +20,35 @@ use synth::HZ;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Cue {
     Action(u16),
-    Door(bool),
+    Weapon { sequence: u16, sound: u16 },
+    Door { object: u16, open: bool },
+    TreeFall,
     Level,
 }
 
 fn cue(game: &GameState, event: &SessionEvent, level_up: bool) -> Option<Cue> {
     match event {
         SessionEvent::Skill { .. } if level_up => Some(Cue::Level),
-        SessionEvent::PlayerSequence(id) if *id != u16::MAX => Some(Cue::Action(*id)),
-        SessionEvent::ObjectUpdate(view) if is_door(view.obj_id) => {
+        SessionEvent::PlayerSequence(id) if *id != u16::MAX => {
+            // The native server emits 422 for most melee attacks, independent of weapon.
+            // Equipment packets carry pack offsets, so identify weapons by item ID.
+            if matches!(*id, 422 | 426 | 582 | 806 | 929 | 1665 | 2075 | 4230 | 7617) {
+                if let Some(sound) = game
+                    .equipment
+                    .iter()
+                    .find_map(|item| weapons::attack(item.item_id))
+                {
+                    return Some(Cue::Weapon {
+                        sequence: *id,
+                        sound,
+                    });
+                }
+            }
+            Some(Cue::Action(*id))
+        }
+        SessionEvent::ObjectUpdate(view)
+            if is_door(view.obj_id) || matches!(view.obj_id, 1276 | 1278 | 3033..=3036) =>
+        {
             let p = &game.player;
             if view.plane != p.plane || view.x.abs_diff(p.x).max(view.y.abs_diff(p.y)) > 8 {
                 return None;
@@ -35,7 +56,18 @@ fn cue(game: &GameState, event: &SessionEvent, level_up: bool) -> Option<Cue> {
             let previous = game.objects.iter().find(|o| {
                 o.obj_id == view.obj_id && o.x == view.x && o.y == view.y && o.plane == view.plane
             })?;
-            (previous.depleted != view.depleted).then_some(Cue::Door(view.depleted != 0))
+            let open = view.depleted != 0;
+            if (previous.depleted != 0) == open {
+                return None;
+            }
+            if is_door(view.obj_id) {
+                Some(Cue::Door {
+                    object: view.obj_id,
+                    open,
+                })
+            } else {
+                open.then_some(Cue::TreeFall)
+            }
         }
         _ => None,
     }
@@ -46,8 +78,10 @@ fn cue(game: &GameState, event: &SessionEvent, level_up: bool) -> Option<Cue> {
 // second partial and a short noise transient. No samples or music required.
 fn fallback(cue: Cue) -> Vec<f32> {
     let (ms, start, end, ratio, noise, decay) = match cue {
-        Cue::Door(true) => (520, 165., 455., 2.03, 0.17, 1.7),
-        Cue::Door(false) => (380, 370., 98., 1.98, 0.26, 1.2),
+        Cue::Door { open: true, .. } => (520, 165., 455., 2.03, 0.17, 1.7),
+        Cue::Door { open: false, .. } => (380, 370., 98., 1.98, 0.26, 1.2),
+        Cue::Weapon { sequence, .. } => return fallback(Cue::Action(sequence)),
+        Cue::TreeFall => (680, 190., 42., 1.57, 0.84, 3.),
         Cue::Level => (460, 1340., 1340., 2.72, 0.01, 5.),
         Cue::Action(879) => (165, 230., 78., 1.67, 0.75, 6.), // axe
         Cue::Action(625) => (310, 1580., 1380., 2.31, 0.52, 6.), // pickaxe
@@ -70,7 +104,7 @@ fn fallback(cue: Cue) -> Vec<f32> {
     (0..frames)
         .map(|i| {
             let t = i as f32 / frames as f32;
-            let wobble = if matches!(cue, Cue::Door(_)) {
+            let wobble = if matches!(cue, Cue::Door { .. }) {
                 1. + 0.08 * (t * 84.).sin()
             } else {
                 1.
@@ -101,14 +135,14 @@ fn timeline(
             Some(start)
         })
         .enumerate();
-    for sound in seq.sounds.iter().take(16) {
+    for (ordinal, sound) in seq.sounds.iter().take(16).enumerate() {
         let Some((_, start)) = offsets.find(|&(i, _)| i == usize::from(sound.frame)) else {
             continue;
         };
-        if start >= HZ * 6 || sound.effects.is_empty() {
+        if start >= HZ * 6 || sound.effects.is_empty() || (sound.loops == 0 && sound.radius == 0) {
             continue;
         }
-        let id = sound.effects[variation % sound.effects.len()];
+        let id = sound.effects[variation.wrapping_add(ordinal) % sound.effects.len()];
         let Some(samples) = read(id, sound.loops) else {
             continue;
         };
@@ -120,18 +154,54 @@ fn timeline(
     pcm
 }
 
+// DoorHelper and door_configs.json distinguish wooden doors, fences and metal.
+// Other direct effects cover server actions without an embedded sound timeline.
+fn direct_effect(cue: Cue, variation: usize) -> Option<u16> {
+    Some(match cue {
+        Cue::Door { object, open } => {
+            let (close, open_id) = match object {
+                3015 | 3016 | 36912..=36916 => (66, 67),
+                3020..=3023 => (70, 71),
+                _ => (60, 62),
+            };
+            if open {
+                open_id
+            } else {
+                close
+            }
+        }
+        Cue::TreeFall => 2734,
+        Cue::Weapon { sound, .. } => sound,
+        Cue::Action(422) => 2566,
+        Cue::Action(1665) => 2714,
+        Cue::Action(1667) => 2715,
+        Cue::Action(1062) => 2537,
+        Cue::Action(1074) => 2545,
+        // Partial caches may have index 4 but no animation metadata.
+        Cue::Action(879) => 3038 + (variation % 5) as u16,
+        Cue::Action(625) => 3220 + (variation % 6) as u16,
+        Cue::Action(621) => 4990 + (variation % 6) as u16,
+        Cue::Action(733) => 2597,
+        _ => return None,
+    })
+}
+
 fn render(cue: Cue, cache: Option<&DiskCache>, variation: usize) -> Vec<f32> {
-    if let (Cue::Action(id), Some(cache)) = (cue, cache) {
+    let Some(cache) = cache else {
+        return fallback(cue);
+    };
+    let read = |id, loops| synth::decode(&cache.read_data(4, id).ok()?, loops);
+    if let Cue::Action(id) | Cue::Weapon { sequence: id, .. } = cue {
         if let Ok(Some(seq)) = cache.seq_def(id) {
-            let pcm = timeline(&seq, variation, |id, loops| {
-                synth::decode(&cache.read_data(4, id).ok()?, loops)
-            });
+            let pcm = timeline(&seq, variation, read);
             if !pcm.is_empty() {
                 return pcm;
             }
         }
     }
-    fallback(cue)
+    direct_effect(cue, variation)
+        .and_then(|id| read(id, 1))
+        .unwrap_or_else(|| fallback(cue))
 }
 
 struct Voice {

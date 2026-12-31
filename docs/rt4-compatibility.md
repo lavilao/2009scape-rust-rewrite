@@ -41,5 +41,33 @@ visibility, walking, running, departure, overhead speech and chat history in
 both directions. CI uses a test dictionary and one walkable map square. Set `RS2009_CACHE` to the
 directory containing `main_file_cache.dat2` to exercise a real dictionary.
 
-Extended player and NPC masks, equipment rendering, interface coverage and
-extended gameplay with both original programs remain open in #105.
+The [offline length audit](rt4-audit.md) checks both framing tables. The
+player and NPC mask readers decode hit, animation, forced chat, target and
+spot effect fields. The client applies local player action animations and
+NPC type and health changes. Rendering all remote effects, full equipment,
+interface coverage and extended gameplay with both original programs remain
+open in #105.
+
+## Compare offline gameplay frames
+
+Use two local binary files for the same direction and sequence of events. Each
+file starts at a gameplay frame boundary after login. Concatenate plain opcode
+bytes, their normal length prefixes (if any) and unchanged bodies in order.
+Omit connection setup, credentials, timestamps and transport headers. Keep
+personal data out of fixtures. The tool reads local files only.
+
+From `rust/`, run the synthetic checks or compare a pair of files per direction.
+
+```sh
+bash tests/rt4-diff.sh
+cargo run --locked -p rs2009-protocol --example rt4_diff -- from-client /tmp/reference.c2s /tmp/candidate.c2s
+cargo run --locked -p rs2009-protocol --example rt4_diff -- from-server /tmp/reference.s2c /tmp/candidate.s2c
+```
+
+The comparator uses the same RT4 length tables and parser as the game. It
+accepts nonempty streams of up to 16 MiB and 250,000 frames each. A match
+prints the frame and byte counts and exits successfully. The first difference,
+invalid frame or input error produces a nonzero exit. Frame numbers begin at
+one. Byte offsets begin at zero and count from the start of the file or the
+frame body as indicated. Diagnostics omit payload values. A match verifies only
+the supplied bytes. A real revision 530 session comparison is still pending.

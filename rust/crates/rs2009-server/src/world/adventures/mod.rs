@@ -303,7 +303,7 @@ impl WorldState {
                 p.summoning.cat.get_or_insert_default();
             }
             for &(skill, xp) in q.xp.iter().chain(q.xp_choice.get(choice)) {
-                self.add_player_xp(user, skill, xp as f64);
+                self.award_xp(user, skill, xp as f64);
             }
             self.diary_event(user, super::diary::Event::Quest(q.id));
             self.message(
@@ -335,7 +335,7 @@ impl WorldState {
             .min_by_key(|(_, xp)| *xp)
             .unwrap();
         p.tears_at = now.saturating_add(7 * 86400);
-        self.add_player_xp(user, skill, 1000.);
+        self.award_xp(user, skill, 1000.);
         self.message(
             user,
             &format!("The tears strengthen your {}.", crate::SKILL_NAMES[skill]),

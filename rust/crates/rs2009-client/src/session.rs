@@ -206,7 +206,6 @@ async fn run_session(
                 Command::TutorialInput(input) => packets::encode_tutorial_input(input),
                 Command::Emote(sequence) => rs2009_protocol::trails::emote(sequence),
                 // client-side only: never reaches the wire
-                Command::PlayMusic(_) => continue,
                 Command::ShopAction {
                     npc_index,
                     item,
@@ -403,6 +402,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             .ok()
             .map(SessionEvent::Equipment),
         packets::OPCODE_OPEN_BANK if payload.is_empty() => Some(SessionEvent::OpenBank),
+        rs2009_protocol::music_tracks::UNLOCKS => {
+            rs2009_protocol::music_tracks::decode(payload).map(SessionEvent::Music)
+        }
         rs2009_protocol::options::OPCODE => {
             rs2009_protocol::options::Options::decode(payload).map(SessionEvent::Options)
         }

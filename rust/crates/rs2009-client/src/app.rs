@@ -130,7 +130,7 @@ pub struct App {
     effects: Option<crate::audio::effects::Effects>,
     /// The real 530 sprite packs: the title background and logo (#57).
     pub sprites: crate::sprites::SpriteCache,
-    /// The area track currently playing (change detection).
+    /// Last requested track (change detection), independent of decoder success.
     music_area: u16,
     /// Last seen skill levels (level-up jingle detection).
     skill_levels: std::collections::HashMap<u8, u8>,
@@ -227,15 +227,25 @@ impl App {
 
     /// Swaps the area music when the player crossed into a new area.
     fn update_area_music(&mut self) {
-        let Some((x, y)) = self.game.as_ref().map(|g| (g.player.x, g.player.y)) else {
+        use crate::game::jukebox::Mode;
+        let Some(g) = self.game.as_mut() else { return };
+        let (x, y) = (g.player.x, g.player.y);
+        let Some(track) = g.jukebox.requested(x, y) else {
+            self.music.stop();
+            self.music_area = u16::MAX;
+            g.jukebox.playing = None;
             return;
         };
-        let track = crate::music_tracks::area_track(x, y);
         if track == self.music_area {
             return;
         }
         self.music_area = track;
-        self.music.play_area(x, y);
+        g.jukebox.playing = None;
+        if g.jukebox.mode == Mode::Auto {
+            self.music.play_area(x, y);
+        } else {
+            self.music.play_jukebox(track);
+        }
     }
 
     fn connect(&mut self, event_loop: &ActiveEventLoop) {
@@ -359,11 +369,21 @@ impl App {
                 other => {
                     let mut level_up = false;
                     // level-up jingle: skill packets carry the new level
-                    if let SessionEvent::Skill { skill, level, .. } = &other {
+                    if let SessionEvent::Skill { skill, level, xp } = &other {
                         let previous = self.skill_levels.insert(*skill, *level);
-                        if previous.is_some_and(|old| old < *level) {
+                        if previous.is_some()
+                            && self
+                                .game
+                                .as_ref()
+                                .and_then(|g| g.skills.get(usize::from(*skill)))
+                                .is_some_and(|state| state.gained_level(*level, *xp))
+                        {
                             level_up = true;
-                            self.music.play_level_up();
+                            if self.game.as_ref().is_some_and(|game| {
+                                game.jukebox.mode != crate::game::jukebox::Mode::Stopped
+                            }) {
+                                self.music.play_level_up(*skill, *level);
+                            }
                         }
                     }
                     // crossing into a new area swaps the music
@@ -377,7 +397,12 @@ impl App {
                         }
                         game.handle_event(other);
                     }
-                    if moved {
+                    if moved
+                        && self
+                            .game
+                            .as_ref()
+                            .is_some_and(|g| g.jukebox.mode == crate::game::jukebox::Mode::Auto)
+                    {
                         self.update_area_music();
                     }
                 }
@@ -863,6 +888,12 @@ impl ApplicationHandler for App {
                         atlas.zoom_at(up, offset);
                         return;
                     }
+                    if game
+                        .music_input(self.screen.width as i32, self.mouse, Some(up), false)
+                        .0
+                    {
+                        return;
+                    }
                     if game.quest_scroll(self.screen.width as i32, self.mouse, up) {
                         return;
                     }
@@ -1025,6 +1056,15 @@ impl ApplicationHandler for App {
                                 return;
                             }
                         }
+                        let (hit, mode) = game.music_input(w as i32, self.mouse, None, right);
+                        if hit {
+                            if let Some(mode) = mode {
+                                game.jukebox.mode = mode;
+                                self.music_area = u16::MAX;
+                                self.update_area_music();
+                            }
+                            return;
+                        }
                         let (hit, command) = game.journal_press(w as i32, self.mouse, right);
                         if hit {
                             if let Some(command) = command {
@@ -1082,19 +1122,6 @@ impl ApplicationHandler for App {
                             return;
                         }
                         if let Some(cmd) = cmd {
-                            // the jukebox stays client-side
-                            if let Command::PlayMusic(track) = cmd {
-                                self.music.play_jukebox(track);
-                                if let Some(game) = &mut self.game {
-                                    let name = crate::music_tracks::JUKEBOX
-                                        .iter()
-                                        .find(|(id, _)| *id == track)
-                                        .map(|(_, name)| *name)
-                                        .unwrap_or("track");
-                                    game.push_chat(&format!("Now playing: {name}."));
-                                }
-                                return;
-                            }
                             if let Some(game) = self.game.as_mut() {
                                 if matches!(cmd, Command::AttackNpc(_)) {
                                     game.player_anim.play_attack();
@@ -1140,6 +1167,9 @@ impl ApplicationHandler for App {
                 self.poll_session();
                 self.sync_options();
                 if let Some(game) = self.game.as_mut() {
+                    if game.jukebox.mode != crate::game::jukebox::Mode::Stopped {
+                        game.jukebox.playing = self.music.playing();
+                    }
                     // Use time between frames, not the cost of painting the HUD.
                     game.frame_delta_ms = (elapsed.as_secs_f32() * 1000.0).min(250.0);
                 }
