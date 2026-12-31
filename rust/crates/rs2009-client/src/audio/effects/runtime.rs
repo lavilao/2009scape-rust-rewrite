@@ -431,6 +431,9 @@ impl Runtime {
             if request.until_start > 1e-8 {
                 return true;
             }
+            if !self.enabled {
+                return false;
+            }
             let gain = request
                 .source
                 .as_ref()
@@ -967,6 +970,29 @@ mod tests {
         runtime.start(vec![1.; HZ], 0);
         pull(&mut runtime, 1);
         assert_eq!(runtime.voices.len(), 52);
+    }
+
+    #[test]
+    fn pending_sounds_muted_at_onset_are_discarded() {
+        for muted_at_start in [false, true] {
+            let mut runtime = Runtime::default();
+            runtime.start(vec![1.; HZ], 5);
+            pull(&mut runtime, HZ / 50);
+            command(&mut runtime, Command::Enabled(false));
+            pull(&mut runtime, 2 * HZ / 50);
+            assert_eq!(runtime.pending.len(), 1);
+            if !muted_at_start {
+                command(&mut runtime, Command::Enabled(true));
+            }
+            pull(&mut runtime, 3 * HZ / 50);
+            assert!(runtime.pending.is_empty());
+            assert_eq!(runtime.voices.is_empty(), muted_at_start);
+            command(&mut runtime, Command::Enabled(true));
+            assert_eq!(
+                nonzero(&pull(&mut runtime, HZ / 50)).is_empty(),
+                muted_at_start
+            );
+        }
     }
 
     #[test]
