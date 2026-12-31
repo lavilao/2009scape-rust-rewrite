@@ -22,8 +22,12 @@ Snapshots update positions, supply movement interruption and remove departed
 actors. A remote sound needs actual sequence sound metadata. Radius zero is
 local-only. Positional sounds require the listener's plane and use the original
 Manhattan attenuation: tile distance is max(abs(dx) + abs(dy) - 1, 0) and gain is
-max(radius - distance, 0) / radius. Position/plane are evaluated at frame entry,
-so movement during an action affects later sounds. The existing effects-volume
+max(radius - distance, 0) / radius. The source tile/plane is captured at frame
+entry, as in the original request queue. The listener position/plane and distance gain are evaluated when the
+request starts, after the intrinsic SynthSound.getStart delay; movement during
+that delay can bring the listener into or out of range. Instrument offsets and
+valid loop-start metadata determine getStart in 20 ms ticks, independently of
+any silence caused by envelopes/gates. The existing effects-volume
 control applies to both local and positional sounds. Muting skips future triggers
 while continuing to apply action controls, preventing stale actions on unmute.
 
@@ -31,8 +35,10 @@ Cache reads and synthesis stay on the worker. Control messages use a lossless
 channel, so a full sound-request burst cannot discard cancellation/movement.
 The output queue remains bounded to 1024 frames; PCM already handed to the device
 cannot be recalled, so cancellation has that existing output-buffer latency.
-Playing voices are not evicted by newer sounds; at 50 voices, new voices are
-skipped. No music assets or playback paths are involved.
+The original 50-slot cap applies to pending requests (including explicit and
+intrinsic delays). Starting or dropping a request frees its slot. Playing voices
+finish independently and do not block later requests. No music assets or playback
+paths are involved.
 
 ## Source coverage and limits
 
@@ -52,3 +58,7 @@ existing deterministic variation selection, rather than the reference's random
 selection per trigger. The transport has one effects slider, rather than separate
 original sound-effect/ambient sliders. Device-free synthetic tests cover scheduling
 and spatial rules; they do not assert unavailable network data.
+
+Action priority/same-ID acceptance occurs before frame-clip preparation. A
+rejected lower-priority request or same-ID mode-zero/mode-two request performs
+no effect reads or synthesis; mode two still resets the existing replay count.

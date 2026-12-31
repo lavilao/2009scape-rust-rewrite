@@ -255,7 +255,7 @@ struct Oscillator {
     detune: i32,
     delay: usize,
 }
-fn tone(r: &mut Reader<'_>, out: &mut Vec<i8>) -> Option<()> {
+fn tone(r: &mut Reader<'_>, out: &mut Vec<i8>, first_tick: &mut u16) -> Option<()> {
     let mut pitch = Envelope::read(r)?;
     let mut volume = Envelope::read(r)?;
     let vibrato = pair(r)?;
@@ -282,6 +282,7 @@ fn tone(r: &mut Reader<'_>, out: &mut Vec<i8>) -> Option<()> {
     let feedback = i32::from(r.read_smart().ok()?);
     let duration = r.read_u16().ok()?;
     let offset = r.read_u16().ok()?;
+    *first_tick = (*first_tick).min(offset / 20);
     let len = samples(duration);
     if len > MAX_INSTRUMENT_SAMPLES {
         return None;
@@ -359,15 +360,37 @@ fn tone(r: &mut Reader<'_>, out: &mut Vec<i8>) -> Option<()> {
 }
 
 pub(super) fn decode(data: &[u8], loops: u8) -> Option<Vec<f32>> {
+    decode_with_start(data, loops).map(|(mut pcm, start)| {
+        let mut original = vec![0.; usize::from(start) * (HZ / 50)];
+        original.append(&mut pcm);
+        original
+    })
+}
+
+// SynthSound.getStart uses instrument offsets and a valid loop start, rounded
+// down to 20 ms ticks. Do not infer this from sample amplitude (gates/envelopes
+// may intentionally begin silently). Its removed prefix becomes request delay.
+pub(super) fn decode_with_start(data: &[u8], loops: u8) -> Option<(Vec<f32>, u16)> {
     let mut r = Reader::new(data);
     let mut pcm = Vec::new();
+    let mut first_tick = u16::MAX;
     for _ in 0..10 {
         if present(&mut r)? {
-            tone(&mut r, &mut pcm)?;
+            tone(&mut r, &mut pcm, &mut first_tick)?;
         }
     }
-    let begin = samples(r.read_u16().ok()?);
-    let end = samples(r.read_u16().ok()?);
+    let begin_ms = r.read_u16().ok()?;
+    let end_ms = r.read_u16().ok()?;
+    if begin_ms < end_ms {
+        first_tick = first_tick.min(begin_ms / 20);
+    }
+    let first_tick = if first_tick == u16::MAX {
+        0
+    } else {
+        first_tick
+    };
+    let begin = samples(begin_ms);
+    let end = samples(end_ms);
     if loops > 1 && begin < end && end <= pcm.len() {
         let tail = pcm.split_off(end);
         for _ in 1..loops {
@@ -375,7 +398,17 @@ pub(super) fn decode(data: &[u8], loops: u8) -> Option<Vec<f32>> {
         }
         pcm.extend(tail);
     }
-    (!pcm.is_empty()).then(|| pcm.into_iter().map(|x| f32::from(x) / 128.).collect())
+    if pcm.is_empty() {
+        return None;
+    }
+    let prefix = usize::from(first_tick) * (HZ / 50);
+    Some((
+        pcm.into_iter()
+            .skip(prefix)
+            .map(|x| f32::from(x) / 128.)
+            .collect(),
+        first_tick,
+    ))
 }
 
 #[cfg(test)]

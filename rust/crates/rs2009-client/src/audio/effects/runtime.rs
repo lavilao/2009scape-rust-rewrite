@@ -59,6 +59,7 @@ fn spatial_gain(actor: &Actor, source: Position, listener: Position, radius: u8)
 struct Clip {
     samples: Vec<f32>,
     radius: u8,
+    start: u16,
 }
 
 #[derive(Default)]
@@ -67,12 +68,25 @@ struct Plan {
     direct: Option<Clip>,
 }
 impl Plan {
+    #[cfg(test)]
     fn prepare(
         cue: Option<Cue>,
         sequence: &SeqDef,
         local: bool,
         variation: usize,
         mut read: impl FnMut(u16, u8) -> Option<Vec<f32>>,
+    ) -> Self {
+        Self::prepare_timed(cue, sequence, local, variation, |id, loops| {
+            read(id, loops).map(|pcm| (pcm, 0))
+        })
+    }
+
+    fn prepare_timed(
+        cue: Option<Cue>,
+        sequence: &SeqDef,
+        local: bool,
+        variation: usize,
+        mut read: impl FnMut(u16, u8) -> Option<(Vec<f32>, u16)>,
     ) -> Self {
         let mut plan = Self::default();
         if matches!(cue, Some(Cue::Action(_))) {
@@ -84,12 +98,15 @@ impl Plan {
                     continue;
                 }
                 let id = sound.effects[variation.wrapping_add(ordinal) % sound.effects.len()];
-                if let Some(samples) = read(id, sound.loops).filter(|pcm| !pcm.is_empty()) {
+                if let Some((samples, start)) =
+                    read(id, sound.loops).filter(|(pcm, _)| !pcm.is_empty())
+                {
                     plan.frames.push((
                         usize::from(sound.frame),
                         Clip {
                             samples,
                             radius: sound.radius,
+                            start,
                         },
                     ));
                 }
@@ -104,11 +121,15 @@ impl Plan {
                     Cue::Action(879 | 625 | 621 | 733) => 2,
                     _ => 1,
                 };
-                let samples = super::direct_effect(cue, variation)
+                let (samples, start) = super::direct_effect(cue, variation)
                     .and_then(|id| read(id, loops))
-                    .unwrap_or_else(|| fallback(cue));
+                    .unwrap_or_else(|| (fallback(cue), 0));
                 if !samples.is_empty() {
-                    plan.direct = Some(Clip { samples, radius: 0 });
+                    plan.direct = Some(Clip {
+                        samples,
+                        radius: 0,
+                        start,
+                    });
                 }
             }
         }
@@ -125,11 +146,20 @@ struct Playing {
     until_tick: f64,
 }
 
+struct Pending {
+    samples: Vec<f32>,
+    until_start: f64,
+    // Source tile is captured when the frame triggers, like SoundPlayer.positions.
+    // The listener is read only after intrinsic and explicit delays expire.
+    source: Option<(Actor, Position, u8)>,
+}
+
 pub(super) struct Runtime {
     actions: BTreeMap<Actor, Playing>,
     nearby: BTreeMap<String, Position>,
     listener: Position,
     voices: Vec<Voice>,
+    pending: Vec<Pending>,
     enabled: bool,
 }
 impl Default for Runtime {
@@ -139,13 +169,14 @@ impl Default for Runtime {
             nearby: BTreeMap::new(),
             listener: Position::default(),
             voices: Vec::new(),
+            pending: Vec::new(),
             enabled: true,
         }
     }
 }
 impl Runtime {
     pub(super) fn has_work(&self) -> bool {
-        !self.actions.is_empty() || !self.voices.is_empty()
+        !self.actions.is_empty() || !self.voices.is_empty() || !self.pending.is_empty()
     }
 
     pub(super) fn command(
@@ -179,15 +210,17 @@ impl Runtime {
                         new_movement_mode: 1,
                         ..Default::default()
                     });
-                let plan = Plan::prepare(
-                    cue,
-                    &sequence,
-                    actor == Actor::Local,
-                    *variation,
-                    |id, loops| synth::decode(&cache?.read_data(4, id).ok()?, loops),
-                );
-                *variation = variation.wrapping_add(1);
-                self.request(actor, id, delay, Arc::new(sequence), plan);
+                self.request_lazy(actor.clone(), id, delay, Arc::new(sequence), |sequence| {
+                    let plan = Plan::prepare_timed(
+                        cue,
+                        sequence,
+                        actor == Actor::Local,
+                        *variation,
+                        |id, loops| synth::decode_with_start(&cache?.read_data(4, id).ok()?, loops),
+                    );
+                    *variation = variation.wrapping_add(1);
+                    plan
+                });
             }
             Command::Movement(actor) => self.movement(&actor),
             Command::Listener(position) => self.listener = position,
@@ -212,9 +245,20 @@ impl Runtime {
                 self.nearby = next;
             }
             Command::Independent(cue, delay) if self.enabled => {
-                let samples = render(cue, cache, *variation);
+                let timed = super::direct_effect(cue, *variation).and_then(|id| {
+                    let loops = match cue {
+                        Cue::Effect { repeats, .. } => repeats,
+                        _ => 1,
+                    };
+                    synth::decode_with_start(&cache?.read_data(4, id).ok()?, loops)
+                });
+                let (samples, start) = timed.unwrap_or_else(|| (render(cue, cache, *variation), 0));
                 *variation = variation.wrapping_add(1);
-                self.start(samples, delay);
+                self.enqueue(Pending {
+                    samples,
+                    until_start: (f64::from(delay) + f64::from(start)) * (HZ / 50) as f64,
+                    source: None,
+                });
             }
             Command::Independent(_, _) => {}
             Command::Enabled(enabled) => self.enabled = enabled,
@@ -222,11 +266,24 @@ impl Runtime {
                 self.actions.clear();
                 self.nearby.clear();
                 self.voices.clear();
+                self.pending.clear();
             }
         }
     }
 
+    #[cfg(test)]
     fn request(&mut self, actor: Actor, id: u16, delay: u8, sequence: Arc<SeqDef>, plan: Plan) {
+        self.request_lazy(actor, id, delay, sequence, |_| plan);
+    }
+
+    fn request_lazy(
+        &mut self,
+        actor: Actor,
+        id: u16,
+        delay: u8,
+        sequence: Arc<SeqDef>,
+        prepare: impl FnOnce(&SeqDef) -> Plan,
+    ) {
         if id == u16::MAX {
             self.actions.remove(&actor);
             return;
@@ -246,8 +303,8 @@ impl Runtime {
         if !current.action.request(id, delay, sequence.clone()) || !restart {
             return;
         }
+        current.plan = prepare(&sequence);
         current.sequence = sequence;
-        current.plan = plan;
         current.direct_delay = delay;
         current.until_tick = (HZ / 50) as f64;
         current.until_frame = u64::from(delay)
@@ -257,10 +314,10 @@ impl Runtime {
             Actor::Local => self.listener,
             Actor::Remote(name) => self.nearby.get(name).copied().unwrap_or_default(),
         };
-        let samples = Self::frame_samples(current, &actor, source, self.listener, 0, delay == 0);
+        let samples = Self::frame_samples(current, &actor, source, 0, delay == 0);
         if self.enabled {
             for pcm in samples {
-                self.start(pcm, 0);
+                self.enqueue(pcm);
             }
         }
     }
@@ -278,20 +335,24 @@ impl Runtime {
         current: &mut Playing,
         actor: &Actor,
         source: Position,
-        listener: Position,
         frame: usize,
         direct: bool,
-    ) -> Vec<Vec<f32>> {
+    ) -> Vec<Pending> {
         let mut samples = Vec::new();
         for (_, clip) in current.plan.frames.iter().filter(|(at, _)| *at == frame) {
-            let gain = spatial_gain(actor, source, listener, clip.radius);
-            if gain > 0. {
-                samples.push(clip.samples.iter().map(|sample| sample * gain).collect());
-            }
+            samples.push(Pending {
+                samples: clip.samples.clone(),
+                until_start: f64::from(clip.start) * (HZ / 50) as f64,
+                source: (clip.radius != 0).then(|| (actor.clone(), source, clip.radius)),
+            });
         }
         if direct {
             if let Some(clip) = current.plan.direct.take() {
-                samples.push(clip.samples);
+                samples.push(Pending {
+                    samples: clip.samples,
+                    until_start: f64::from(clip.start) * (HZ / 50) as f64,
+                    source: None,
+                });
             }
         }
         samples
@@ -312,7 +373,11 @@ impl Runtime {
                 current.direct_delay -= 1;
                 if current.direct_delay == 0 {
                     if let Some(clip) = current.plan.direct.take() {
-                        samples.push(clip.samples);
+                        samples.push(Pending {
+                            samples: clip.samples,
+                            until_start: f64::from(clip.start) * (HZ / 50) as f64,
+                            source: None,
+                        });
                     }
                 }
             }
@@ -323,14 +388,7 @@ impl Runtime {
             }
             if current.until_frame == 0 {
                 if let Some((frame, _)) = current.action.visible_frame() {
-                    samples.extend(Self::frame_samples(
-                        current,
-                        actor,
-                        source,
-                        self.listener,
-                        frame,
-                        false,
-                    ));
+                    samples.extend(Self::frame_samples(current, actor, source, frame, false));
                     current.until_frame = u64::from(
                         current
                             .sequence
@@ -346,16 +404,51 @@ impl Runtime {
         });
         if self.enabled {
             for pcm in samples {
-                self.start(pcm, 0);
+                self.enqueue(pcm);
             }
         }
     }
 
+    #[cfg(test)]
     fn start(&mut self, samples: Vec<f32>, delay: u16) {
-        // Original queue capacity is 50. Existing voices finish naturally.
-        if !samples.is_empty() && self.voices.len() < 50 {
-            self.voices.push(Voice::new(samples, delay));
+        self.enqueue(Pending {
+            samples,
+            until_start: f64::from(delay) * (HZ / 50) as f64,
+            source: None,
+        });
+    }
+
+    fn enqueue(&mut self, request: Pending) {
+        // The original 50 slots are pending requests, not playing streams.
+        if !request.samples.is_empty() && self.pending.len() < 50 {
+            self.pending.push(request);
         }
+    }
+
+    fn start_ready(&mut self) {
+        let mut ready = Vec::new();
+        self.pending.retain_mut(|request| {
+            if request.until_start > 1e-8 {
+                return true;
+            }
+            let gain = request
+                .source
+                .as_ref()
+                .map_or(1., |(actor, source, radius)| {
+                    spatial_gain(actor, *source, self.listener, *radius)
+                });
+            if gain > 0. {
+                ready.push(Voice::new(
+                    std::mem::take(&mut request.samples)
+                        .into_iter()
+                        .map(|x| x * gain)
+                        .collect(),
+                    0,
+                ));
+            }
+            false
+        });
+        self.voices.extend(ready);
     }
 
     pub(super) fn mix(&mut self, chunk: &mut [f32], step: f64) {
@@ -370,10 +463,12 @@ impl Runtime {
             {
                 self.tick();
             }
+            self.start_ready();
             let until_tick = self
                 .actions
                 .values()
                 .map(|current| current.until_tick)
+                .chain(self.pending.iter().map(|request| request.until_start))
                 .fold(f64::INFINITY, f64::min);
             let count = if until_tick.is_finite() {
                 ((until_tick / step).ceil() as usize)
@@ -386,6 +481,9 @@ impl Runtime {
                 .retain_mut(|voice| voice.mix(&mut chunk[offset..offset + count], step));
             for current in self.actions.values_mut() {
                 current.until_tick -= count as f64 * step;
+            }
+            for request in &mut self.pending {
+                request.until_start -= count as f64 * step;
             }
             offset += count;
         }
@@ -647,6 +745,7 @@ mod tests {
                     direct: Some(Clip {
                         samples: vec![1.],
                         radius: 0,
+                        start: 0,
                     }),
                 },
             );
@@ -739,6 +838,116 @@ mod tests {
             |_, _| None,
         );
         assert!(local.direct.is_some());
+    }
+
+    #[test]
+    fn rejected_and_nonrestarting_requests_do_not_decode_effects() {
+        let mut runtime = Runtime::default();
+        request(&mut runtime, 10, 20, definition(7, 1, 1));
+        runtime.request_lazy(Actor::Local, 11, 0, definition(6, 1, 1), |seq| {
+            Plan::prepare(Some(Cue::Action(11)), seq, true, 0, |_, _| {
+                panic!("rejected effect read")
+            })
+        });
+        assert_eq!(runtime.actions[&Actor::Local].action.id(), Some(10));
+        for mode in [0, 2] {
+            runtime.request_lazy(Actor::Local, 10, 0, definition(7, mode, 1), |seq| {
+                Plan::prepare(Some(Cue::Action(10)), seq, true, 0, |_, _| {
+                    panic!("same-ID effect read")
+                })
+            });
+        }
+        let mut reads = 0;
+        runtime.request_lazy(Actor::Local, 11, 0, definition(7, 1, 1), |seq| {
+            Plan::prepare(Some(Cue::Action(11)), seq, true, 0, |_, _| {
+                reads += 1;
+                Some(vec![1.])
+            })
+        });
+        assert_eq!(reads, 3);
+    }
+
+    #[test]
+    fn intrinsic_delay_defers_gain_and_captures_source_tile_before_actor_moves() {
+        let mut data = super::super::tests::synthetic_effect();
+        // Instrument duration/offset are fixed fields after envelopes/oscillators.
+        data[47..49].copy_from_slice(&200u16.to_be_bytes());
+        let n = data.len();
+        data[n - 4..n].copy_from_slice(&[0, 0, 0, 0]); // no loop limiting getStart
+        let (pcm, ticks) = synth::decode_with_start(&data, 1).unwrap();
+        assert_eq!(ticks, 10);
+        assert!(pcm.iter().any(|sample| *sample != 0.));
+        for enter in [false, true] {
+            let actor = Actor::Remote("bob".into());
+            let origin = Position::new(100, 100, 0);
+            let far = Position::new(110, 110, 0);
+            let mut runtime = Runtime::default();
+            command(
+                &mut runtime,
+                Command::Listener(if enter { far } else { origin }),
+            );
+            command(&mut runtime, Command::Nearby(vec![("bob".into(), origin)]));
+            let seq = Arc::new(SeqDef {
+                frame_ids: vec![1],
+                frame_lengths: vec![50],
+                sounds: vec![FrameSound {
+                    frame: 0,
+                    effects: vec![10],
+                    loops: 1,
+                    radius: 2,
+                }],
+                ..Default::default()
+            });
+            let plan = Plan::prepare_timed(Some(Cue::Action(10)), &seq, false, 0, |_, _| {
+                synth::decode_with_start(&data, 1)
+            });
+            runtime.request(actor.clone(), 10, 0, seq, plan);
+            assert!(nonzero(&pull(&mut runtime, HZ / 10)).is_empty());
+            command(
+                &mut runtime,
+                Command::Listener(if enter { origin } else { far }),
+            );
+            // Playback captures origin; later actor movement must not drag the
+            // queued request to far. The listener alone moves during the prefix.
+            command(&mut runtime, Command::Nearby(vec![("bob".into(), far)]));
+            command(
+                &mut runtime,
+                Command::Action {
+                    actor,
+                    id: u16::MAX,
+                    delay: 0,
+                    cue: None,
+                },
+            );
+            let tail = pull(&mut runtime, HZ / 5);
+            assert_eq!(nonzero(&tail).is_empty(), !enter);
+        }
+    }
+
+    #[test]
+    fn fifty_limit_counts_pending_requests_and_frees_slots_after_start() {
+        let mut runtime = Runtime::default();
+        for _ in 0..50 {
+            runtime.start(vec![1.; HZ], 0);
+        }
+        assert_eq!(runtime.pending.len(), 50);
+        pull(&mut runtime, 1);
+        assert_eq!(runtime.voices.len(), 50);
+        assert!(runtime.pending.is_empty());
+        runtime.start(vec![1.; HZ], 0);
+        pull(&mut runtime, 1);
+        assert_eq!(runtime.voices.len(), 51);
+        for _ in 0..51 {
+            runtime.start(vec![1.], 10);
+        }
+        assert_eq!(runtime.pending.len(), 50);
+        // Existing streams do not occupy the 50 pending request slots.
+        assert_eq!(runtime.voices.len(), 51);
+        pull(&mut runtime, 10 * HZ / 50 + 1);
+        assert!(runtime.pending.is_empty());
+        runtime.start(vec![1.; HZ], 0);
+        pull(&mut runtime, 1);
+        assert_eq!(runtime.voices.len(), 52);
     }
 
     #[test]
