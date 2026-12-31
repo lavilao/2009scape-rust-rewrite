@@ -1503,3 +1503,80 @@ fn exchange_clerk_purchase_collection_and_refund_over_tcp() {
     assert_eq!(peer.count(995), 160);
     peer.send(Command::Logout);
 }
+
+#[test]
+fn bank_pin_and_noted_items_over_tcp() {
+    use rs2009_db::{
+        accounts::{create_account, IronManMode, Rights},
+        saves::{store_save, ItemStack},
+        PlayerSave,
+    };
+    use rs2009_protocol::{bank::Control, packets::bank_action};
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let account = create_account(
+        &db,
+        "depositor",
+        "hunter2pass",
+        Rights::Player,
+        IronManMode::None,
+    )
+    .unwrap();
+    store_save(
+        &db,
+        account.uid,
+        &PlayerSave {
+            inventory: vec![ItemStack {
+                id: 1511,
+                amount: 8,
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let server = rt.block_on(boot_with_db(db));
+    let mut peer = Peer::login(server.ports.0, "depositor");
+    for action in [
+        Control::Rename(2, "Logs".into()),
+        Control::Insert,
+        Control::Notes,
+        Control::DepositPack,
+        Control::SetPin("0174".into()),
+    ] {
+        peer.send(Command::BankControl(action));
+    }
+    peer.wait(
+        |e| matches!(e, SessionEvent::BankStatus(s) if s.protected && s.assigned == [2]),
+        30,
+    )
+    .expect("PIN and tab set");
+    assert_eq!(peer.count(1511), 0);
+    peer.send(Command::Logout);
+    peer.wait(|e| matches!(e, SessionEvent::Disconnected(_)), 10)
+        .expect("saved logout");
+    let mut peer = Peer::connect(server.ports.0, "depositor");
+    peer.wait(
+        |e| matches!(e,SessionEvent::BankStatus(s) if s.locked && s.assigned.is_empty()),
+        30,
+    )
+    .expect("login PIN prompt");
+    peer.wait(|e| matches!(e, SessionEvent::OpenBank), 10)
+        .expect("bank opened");
+    let withdraw = Command::BankAction {
+        slot: 0,
+        action: bank_action::WITHDRAW_ALL,
+    };
+    peer.send(withdraw.clone());
+    peer.wait(|e| matches!(e, SessionEvent::BankStatus(s) if s.locked), 10)
+        .expect("blocked while locked");
+    assert_eq!(peer.count(1512), 0);
+    peer.send(Command::BankControl(Control::Unlock("0174".into())));
+    peer.wait(|e| matches!(e, SessionEvent::BankStatus(s) if !s.locked && s.insert && s.noted && s.tabs[1]=="Logs" && s.assigned==[2]),30).expect("saved bank options");
+    peer.send(withdraw);
+    peer.wait(|e| matches!(e, SessionEvent::Bank(rows) if rows.iter().any(|r| r.item_id==1511 && r.amount==0)),10).expect("placeholder");
+    assert_eq!(peer.count(1512), 8);
+    peer.send(Command::BankControl(Control::DepositPack));
+    peer.wait(|e| matches!(e, SessionEvent::Bank(rows) if rows.len()==1 && rows[0].item_id==1511 && rows[0].amount==8),10).expect("notes converted");
+    assert_eq!(peer.count(1512), 0);
+    peer.send(Command::Logout);
+}

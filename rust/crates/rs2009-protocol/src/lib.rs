@@ -19,11 +19,13 @@
 //! 2009-02-01).
 
 pub mod appearance;
+pub mod bank;
 pub mod buffer;
 pub mod cache;
 pub mod exchange;
 pub mod interfaces;
 pub mod isaac;
+pub mod item;
 pub mod js5;
 pub mod login;
 pub mod model;

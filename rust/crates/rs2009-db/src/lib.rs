@@ -17,6 +17,7 @@
 
 pub mod accounts;
 pub mod exchange;
+pub mod farming;
 pub mod ge;
 pub mod saves;
 pub mod schema;

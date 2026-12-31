@@ -27,6 +27,8 @@ pub struct Player {
     pub username: String,
     pub social: rs2009_db::saves::Social,
     pub spirit_tree: Option<(u16, u64)>,
+    pub farm: rs2009_db::farming::Farm,
+    pub(crate) pending_farm: Option<crate::world::farming::Menu>,
     pub(crate) pending_travel: Option<crate::world::travel::Menu>,
     pub rights: Rights,
     pub iron_man_mode: IronManMode,
@@ -39,6 +41,10 @@ pub struct Player {
     pub inventory: Vec<ItemStack>,
     pub equipment: Vec<ItemStack>,
     pub bank: Vec<ItemStack>,
+    pub bank_settings: rs2009_db::saves::BankSettings,
+    pub bank_unlocked: bool,
+    pub bank_tab: u8,
+    pub deposit_only: bool,
     /// Run energy 0..100.
     pub run_energy: u8,
     /// True once the session handshake has completed (used by net).
@@ -142,6 +148,8 @@ impl Player {
             username: username.to_string(),
             social: save.social.clone(),
             spirit_tree: save.spirit_tree,
+            farm: save.farm.clone(),
+            pending_farm: None,
             pending_travel: None,
             rights,
             iron_man_mode,
@@ -154,6 +162,10 @@ impl Player {
             inventory: save.inventory.clone(),
             equipment: save.equipment.clone(),
             bank: save.bank.clone(),
+            bank_settings: save.bank_settings.clone(),
+            bank_unlocked: false,
+            bank_tab: 0,
+            deposit_only: false,
             run_energy: save.run_energy,
             online_since_tick: tick,
             walk_target: None,
@@ -219,6 +231,7 @@ impl Player {
         PlayerSave {
             social: self.social.clone(),
             spirit_tree: self.spirit_tree,
+            farm: self.farm.clone(),
             position: self.position,
             appearance: self.appearance.clone(),
             tutorial_step: self.tutorial_step,
@@ -227,6 +240,7 @@ impl Player {
             inventory: self.inventory.clone(),
             equipment: self.equipment.clone(),
             bank: self.bank.clone(),
+            bank_settings: self.bank_settings.clone(),
             run_energy: self.run_energy,
             special_energy: self.combat_settings.energy,
             quests: self.quests.iter().map(|(q, s)| (*q, *s)).collect(),
@@ -298,7 +312,8 @@ impl Player {
 
     /// True for items that merge into one stack (coins, runes, arrows).
     pub fn stackable(item_id: u16) -> bool {
-        matches!(item_id, 995 | 554..=562) || crate::ranged::stackable(item_id)
+        matches!(item_id, 995 | 554..=562 | 5096..=5106 | 5280..=5324 | 12148 | 12176 | 14589)
+            || crate::ranged::stackable(item_id)
     }
 
     /// Adds an item to the inventory, stacking when possible. Returns false

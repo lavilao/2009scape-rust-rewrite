@@ -542,6 +542,11 @@ async fn session_loop(
                 }
                 Err(err) => warn!(username, err, "bad item-on-item payload"),
             },
+            rs2009_protocol::bank::CONTROL => {
+                if let Ok(action) = serde_json::from_slice(&payload) {
+                    world.write().await.bank_control(username, action);
+                }
+            }
             packets::OPCODE_BANK_ACTION => match packets::decode_bank_action(&payload) {
                 Ok((slot, action)) => {
                     let mut w = world.write().await;

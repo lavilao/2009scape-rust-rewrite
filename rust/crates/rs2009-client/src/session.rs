@@ -195,6 +195,9 @@ async fn run_session(
                 Command::Pickup { x, y, item_id } => packets::encode_pickup(x, y, item_id),
                 Command::ItemAction { slot, action } => packets::encode_item_action(slot, action),
                 Command::UseItem { used, target } => packets::encode_use_item_on_item(used, target),
+                Command::BankControl(action) => {
+                    rs2009_protocol::bank::frame(rs2009_protocol::bank::CONTROL, &action)
+                }
                 Command::BankAction { slot, action } => packets::encode_bank_action(slot, action),
                 Command::DialogueChoice(option) => packets::encode_dialogue_choice(option),
                 Command::CharacterDesign(design) => packets::encode_character_design(design),
@@ -390,6 +393,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             .ok()
             .map(SessionEvent::Equipment),
         packets::OPCODE_OPEN_BANK if payload.is_empty() => Some(SessionEvent::OpenBank),
+        rs2009_protocol::bank::STATUS => serde_json::from_slice(payload)
+            .ok()
+            .map(SessionEvent::BankStatus),
         packets::OPCODE_BANK => packets::decode_bank(payload).ok().map(SessionEvent::Bank),
         packets::OPCODE_DIALOGUE => packets::decode_dialogue(payload)
             .ok()

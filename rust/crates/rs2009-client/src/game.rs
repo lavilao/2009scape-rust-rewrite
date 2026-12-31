@@ -1,6 +1,7 @@
 //! Game state: local player, NPCs, chat, camera — and the software renderer
 //! that draws the world + HUD into the screen buffer.
 
+mod bank;
 mod exchange;
 mod social;
 
@@ -88,6 +89,7 @@ pub enum Command {
         x: u16,
         y: u16,
     },
+    BankControl(rs2009_protocol::bank::Control),
     BankAction {
         slot: u8,
         action: u8,
@@ -119,6 +121,7 @@ pub enum SessionEvent {
     Speech(String, String),
     PlayerSequence(u16),
     OpenBank,
+    BankStatus(rs2009_protocol::bank::Status),
     Intro {
         step: Option<u8>,
         design: Option<CharacterDesign>,
@@ -210,6 +213,13 @@ pub fn npc_name(npc_id: u16) -> &'static str {
         300 => "Sedridor",
         307 => "Hetty",
         375 => "Redbeard Frank",
+        2304 => "Sarah",
+        2305 => "Vanessa",
+        2306 => "Richard",
+        2307 => "Alice",
+        2572 => "Olivia",
+        3021 => "Tool leprechaun",
+        1037 | 2323..=2327 | 2330..=2344 | 2860 | 4560..=4562 | 8041 => "Gardener",
         376 => "Captain Tobias",
         377 => "Seaman Lorris",
         378 => "Seaman Thresnor",
@@ -495,6 +505,25 @@ pub fn item_examine(id: u16) -> &'static str {
 /// The real left-click verb for a world object id (issue #92).
 pub fn object_verb(obj_id: u16) -> &'static str {
     match obj_id {
+        9398 => "Deposit",
+        7836..=7839 => "Use",
+        172 => "Fill watering can",
+        8550..=8557
+        | 21950
+        | 7847..=7850
+        | 8150..=8153
+        | 18816
+        | 8388..=8391
+        | 19147
+        | 7962..=7965
+        | 28919
+        | 8173..=8176
+        | 7577..=7580
+        | 7572
+        | 8337
+        | 7771
+        | 23760
+        | 7807 => "Tend",
         12144 => "Carve canoe",
         1293 | 1294 | 1317 => "Travel",
         8338 | 8382 | 8383 => "Use",
@@ -625,6 +654,21 @@ pub fn is_pickpocketable(npc_id: u16) -> bool {
 /// The display name of a seeded world object (issue #92).
 pub fn object_name(obj_id: u16) -> &'static str {
     match obj_id {
+        9398 => "Bank deposit box",
+        7836..=7839 => "Compost bin",
+        172 => "Water barrel",
+        8550..=8557 | 21950 => "Allotment",
+        7847..=7850 => "Flower patch",
+        8150..=8153 | 18816 => "Herb patch",
+        8388..=8391 | 19147 => "Tree patch",
+        7962..=7965 | 28919 => "Fruit tree patch",
+        8173..=8176 => "Hops patch",
+        7577..=7580 => "Bush patch",
+        7572 => "Belladonna patch",
+        8337 => "Mushroom patch",
+        7771 => "Cactus patch",
+        23760 => "Evil turnip patch",
+        7807 => "Calquat patch",
         12144 => "Canoe station",
         1293 | 1294 | 1317 => "Spirit tree",
         8338 | 8382 | 8383 => "Spirit tree patch",
@@ -1380,6 +1424,7 @@ pub struct GameState {
     /// Whether the inventory panel is visible (I toggles).
     pub inv_open: bool,
     /// Whether the bank panel is visible (B toggles).
+    pub(crate) bank_ui: bank::Panel,
     pub bank_open: bool,
     /// Whether the quest journal is visible (Q toggles).
     pub quest_open: bool,
@@ -1452,6 +1497,7 @@ impl GameState {
             trade: None,
             quests: Vec::new(),
             inv_open: true,
+            bank_ui: Default::default(),
             bank_open: false,
             quest_open: false,
             music_open: false,
@@ -1594,7 +1640,13 @@ impl GameState {
             SessionEvent::Equipment(items) => {
                 self.equipment = items;
             }
-            SessionEvent::OpenBank => self.bank_open = true,
+            SessionEvent::BankStatus(status) => self.bank_status(status),
+            SessionEvent::OpenBank => {
+                self.bank_open = true;
+                self.inv_open = true;
+                self.shop = None;
+                self.extra_tab = None;
+            }
             SessionEvent::Bank(items) => {
                 self.bank = items;
             }
@@ -2727,27 +2779,6 @@ impl GameState {
             item: entry.item_id,
             amount: if sx > x + w / 2 { 10 } else { 1 },
             buy: true,
-        })
-    }
-
-    /// Click routing for the bank panel: rows withdraw (shift = all).
-    fn click_bank(&mut self, screen_w: f32, sx: f32, sy: f32, shift: bool) -> Option<Command> {
-        let (x, y, w, _h) = Self::bank_rect(screen_w as i32);
-        let (sx, sy) = (sx as i32, sy as i32);
-        if !(x..x + w).contains(&sx) || !(y..y + 300).contains(&sy) {
-            return None;
-        }
-        let row = ((sy - y - 26) / 22) as usize;
-        let Some(item) = self.bank.iter().find(|i| i.slot as usize == row) else {
-            return None;
-        };
-        Some(Command::BankAction {
-            slot: item.slot,
-            action: if shift {
-                bank_action::WITHDRAW_ALL
-            } else {
-                bank_action::WITHDRAW_ONE
-            },
         })
     }
 
@@ -4094,48 +4125,8 @@ impl GameState {
                 "Decline",
             );
         }
-        // bank panel — the real interface 762 frame behind the rows (#57)
         if self.bank_open {
-            let (x, y, bw, _bh) = Self::bank_rect(w);
-            let real_frame = self.sprites.has_cache() && self.ifaces.is_loaded();
-            if real_frame {
-                // "The Bank of RuneScape" header and the stone interior are
-                // part of the real group (child 24 / sprite 297)
-                self.draw_real_frame(screen, font, 762, x - 14, y - 25);
-            } else {
-                screen.blend_rect(x, y, bw, 300, BLACK, 220);
-                screen.rect_outline(x, y, bw, 300, GOLD);
-                font.draw(screen, x + 10, y + 6, 14, GOLD, true, "Bank");
-            }
-            font.draw(
-                screen,
-                x + 10,
-                y + 296 - 14,
-                11,
-                GRAY,
-                false,
-                "click take 1 | shift take all | click pack to store",
-            );
-            let mut ry = y + 26;
-            for item in self.bank.iter().take(12) {
-                self.item_icons.draw(
-                    screen,
-                    font,
-                    item.item_id,
-                    item.amount,
-                    &item.name,
-                    [x + 8, ry - 3, 24, 22],
-                    false,
-                );
-                let label = if item.amount > 1 {
-                    format!("{} x{}", first_word(&item.name), item.amount)
-                } else {
-                    first_word(&item.name).to_string()
-                };
-                let label = font.fit_prefix(13, false, &label, bw - 44);
-                font.draw(screen, x + 36, ry, 13, WHITE, false, label);
-                ry += 22;
-            }
+            self.draw_bank(screen, font);
         }
         // the jukebox
         if self.music_open {

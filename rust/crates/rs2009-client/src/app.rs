@@ -489,6 +489,14 @@ impl App {
                     return;
                 }
                 let game = self.game.as_mut().expect("playing state has a game");
+                if game.bank_open && game.bank_ui.editing() {
+                    if let Some(cmd) = game.bank_key(key, text) {
+                        if let Some(session) = &self.session {
+                            session.send(cmd);
+                        }
+                    }
+                    return;
+                }
                 if game.exchange.open {
                     game.exchange.key(key, text);
                     return;
@@ -736,6 +744,13 @@ impl ApplicationHandler for App {
             }
             WindowEvent::MouseWheel { delta, .. } => {
                 if let Some(game) = &mut self.game {
+                    let up = match delta {
+                        MouseScrollDelta::LineDelta(_, dy) => dy > 0.,
+                        MouseScrollDelta::PixelDelta(pos) => pos.y > 0.,
+                    };
+                    if game.bank_scroll(self.screen.width as i32, self.mouse, up) {
+                        return;
+                    }
                     if chat_contains(
                         self.screen.width as i32,
                         self.screen.height as i32,
@@ -764,6 +779,17 @@ impl ApplicationHandler for App {
                         game.cam3.dist = (game.cam3.dist / factor).clamp(4.0, 40.0);
                     } else {
                         game.camera.zoom_by(factor);
+                    }
+                }
+            }
+            WindowEvent::MouseInput {
+                state: ElementState::Released,
+                button: MouseButton::Left,
+                ..
+            } => {
+                if let (Some(game), Some(session)) = (&mut self.game, &self.session) {
+                    if let Some(cmd) = game.bank_release(self.screen.width as i32, self.mouse) {
+                        session.send(cmd);
                     }
                 }
             }
@@ -811,6 +837,13 @@ impl ApplicationHandler for App {
                                     self.mouse.1,
                                 )
                             };
+                            if let Some(cmd) = cmd {
+                                session.send(cmd);
+                            }
+                            return;
+                        }
+                        let (hit, cmd) = game.bank_press(w as i32, self.mouse, right);
+                        if hit {
                             if let Some(cmd) = cmd {
                                 session.send(cmd);
                             }

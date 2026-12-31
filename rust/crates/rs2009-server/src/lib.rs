@@ -146,6 +146,9 @@ pub async fn run_with_listeners(
     // Terrain collisions from the real cache when present (game_dir/cache).
     {
         let mut w = world.write().await;
+        if let Some(cache) = rs2009_protocol::DiskCache::open_optional(&cache_dir) {
+            w.load_notes(&cache);
+        }
         if let Some(mut map) = movement::TerrainMap::open(&cache_dir) {
             let npcs = w.npcs.clone();
             map.preload_around(&npcs, world::SPAWN);

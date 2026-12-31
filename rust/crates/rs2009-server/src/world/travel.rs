@@ -16,8 +16,6 @@ const fn ground(x: u16, y: u16) -> Position {
 }
 const CANOE: u16 = 12144;
 const PLANK: u16 = 2082;
-const SAPLING: u16 = 5375;
-const GROWTH_SECONDS: u64 = 12 * 295 * 60;
 const CHARM: u16 = 6465;
 const BARNABY: u16 = 4974;
 pub(super) const ARDOUGNE: (u16, Position) = (BARNABY, ground(2679, 3275));
@@ -145,7 +143,6 @@ enum Service {
     Glider,
     River,
     Spirit,
-    Plant(u16),
     Plank,
 }
 #[derive(Clone, Debug)]
@@ -164,7 +161,6 @@ impl Menu {
             Service::Glider => "Gnome glider",
             Service::River => "Canoe station",
             Service::Spirit => "Spirit tree",
-            Service::Plant(_) => "Spirit tree patch",
             Service::Plank => "Gangplank",
         };
         let mut options: Vec<_> = self.routes.iter().map(Route::label).collect();
@@ -176,7 +172,6 @@ impl Menu {
             npc_index: self.npc_index,
             name: name.into(),
             line: match self.service {
-                Service::Plant(_) => "You can grow one spirit tree. Plant a sapling here?",
                 Service::River => "Which canoe would you like to carve and paddle?",
                 _ => "Where would you like to go?",
             }
@@ -363,10 +358,7 @@ fn object_routes(p: &Player, position: Position) -> Option<(Service, Vec<Route>)
     }
     if let Some(&(id, _, _, _)) = TREES.iter().find(|s| s.1 == position) {
         if !grown(p, id) {
-            return Some((
-                Service::Plant(id),
-                vec![Route::new("Plant spirit sapling (83 Farming)", position, 0)],
-            ));
+            return None;
         }
         let routes = TREES
             .iter()
@@ -423,9 +415,6 @@ impl WorldState {
         let refusal = match menu.service {
             _ if !near(p.position, location, 3) => Some("Move closer before travelling."),
             _ if p.tutorial_step.is_some() => Some("Finish Tutorial Island first."),
-            Service::Plant(_) if p.spirit_tree.is_some() => {
-                Some("You already have a spirit tree growing.")
-            }
             Service::Spirit if !complete(p, q::TREE_GNOME_VILLAGE) => {
                 Some("Complete Tree Gnome Village to use the spirit trees.")
             }
@@ -504,23 +493,6 @@ impl WorldState {
             return Err("You cannot travel right now.".into());
         }
         match menu.service {
-            Service::Plant(id) => {
-                if p.spirit_tree.is_some()
-                    || p.skills.levels()[skill_id::FARMING] < 83
-                    || in_pack(p, SAPLING) == 0
-                {
-                    return Err(
-                        "You need 83 Farming, a spirit sapling and no other spirit tree.".into(),
-                    );
-                }
-                let p = self.players.get_mut(user).unwrap();
-                remove_items(p, SAPLING, 1);
-                p.spirit_tree = Some((id, now() + GROWTH_SECONDS));
-                self.send_item_panels(user);
-                self.award_xp(user, skill_id::FARMING, 199.5);
-                self.message(user, "Your spirit tree will take 59 hours to grow.");
-                return Ok(());
-            }
             Service::Carpet
                 if p.equipment.iter().any(|s| {
                     self.item_defs
@@ -780,26 +752,11 @@ mod tests {
         assert_eq!(w.players[USER].position, at(2131, 3900, 2));
     }
     #[test]
-    fn only_one_planted_spirit_tree_matures_across_logout() {
+    fn planted_spirit_tree_routes_are_private_and_quest_gated() {
         let mut w = world();
         let sarim = TREES[4].1;
         let ge = TREES[3].1;
         use_at(&mut w, ge);
-        assert!(w.players[USER].pending_travel.is_none());
-        player(&mut w).add_item(SAPLING, 1);
-        use_at(&mut w, sarim);
-        pick(&mut w, "Plant");
-        assert!(w.players[USER].spirit_tree.is_none());
-        improve(&mut w, skill_id::FARMING, 83);
-        use_at(&mut w, sarim);
-        pick(&mut w, "Plant");
-        assert_eq!(in_pack(&w.players[USER], SAPLING), 0);
-        let planted = w.players[USER].spirit_tree;
-        assert!(planted.unwrap().1 > now());
-        w.logout_player(USER).unwrap();
-        w.login_player(USER, "pw").unwrap();
-        assert_eq!(w.players[USER].spirit_tree, planted);
-        use_at(&mut w, TREES[5].1);
         assert!(w.players[USER].pending_travel.is_none());
         player(&mut w)
             .quests

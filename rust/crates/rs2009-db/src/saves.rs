@@ -109,6 +109,25 @@ pub struct Slayer {
     pub helmet_unlocked: bool,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BankSettings {
+    pub tabs: [String; 9],
+    pub assigned: std::collections::BTreeMap<u16, u8>,
+    pub insert: bool,
+    pub placeholders: bool,
+    pub noted: bool,
+    pub pin_hash: Option<String>,
+    pub delete_after: Option<u64>,
+    pub retry_after: u64,
+}
+impl BankSettings {
+    pub fn matches_pin(&self, pin: &str) -> bool {
+        self.pin_hash
+            .as_ref()
+            .is_some_and(|hash| bcrypt::verify(pin, hash).unwrap_or(false))
+    }
+}
+
 /// The serializable player save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerSave {
@@ -117,6 +136,8 @@ pub struct PlayerSave {
     /// The single planted spirit tree (patch id, maturity in Unix seconds).
     #[serde(default)]
     pub spirit_tree: Option<(u16, u64)>,
+    #[serde(default)]
+    pub farm: crate::farming::Farm,
     pub position: Position,
     pub appearance: Appearance,
     /// None for existing saves and after leaving Tutorial Island.
@@ -129,6 +150,8 @@ pub struct PlayerSave {
     pub inventory: Vec<ItemStack>,
     pub equipment: Vec<ItemStack>,
     pub bank: Vec<ItemStack>,
+    #[serde(default)]
+    pub bank_settings: BankSettings,
     /// Run energy 0..100.
     pub run_energy: u8,
     #[serde(default = "full_special_energy")]
@@ -191,6 +214,7 @@ impl Default for PlayerSave {
         Self {
             social: Social::default(),
             spirit_tree: None,
+            farm: Default::default(),
             position: Position {
                 x: 3222,
                 y: 3218,
@@ -247,6 +271,7 @@ impl Default for PlayerSave {
             ],
             equipment: vec![],
             bank: vec![],
+            bank_settings: BankSettings::default(),
             run_energy: 100,
             special_energy: full_special_energy(),
             quests: Vec::new(),

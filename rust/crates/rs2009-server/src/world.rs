@@ -24,7 +24,9 @@ use rs2009_protocol::packets::{self, skill_id, GroundItemView, NpcView};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
+mod bank;
 mod exchange;
+pub(crate) mod farming;
 mod slayer;
 mod social;
 pub(crate) mod travel;
@@ -434,6 +436,7 @@ pub fn is_talkable(npc_id: u16) -> bool {
     rs2009_protocol::exchange::is_clerk(npc_id)
         || tutorial::tutor_name(npc_id).is_some()
         || slayer::master(npc_id).is_some()
+        || farming::worker(npc_id)
         || travel::is_operator(npc_id)
         || crate::quests::quest_of_npc(npc_id).is_some()
         || crate::shops::shop_of_npc(npc_id).is_some()
@@ -784,6 +787,7 @@ pub struct WorldState {
     /// Outbound channels per logged-in player (username keyed).
     pub sessions: HashMap<String, SessionSender>,
     nearby_sent: HashMap<String, Vec<u8>>,
+    bank_notes: bank::Notes,
     social: social::Channels,
     rt4_sessions: std::collections::HashSet<String>,
     /// Items lying on the ground (NPC drops, player drops).
@@ -846,6 +850,7 @@ impl WorldState {
             ge,
             sessions: HashMap::new(),
             nearby_sent: HashMap::new(),
+            bank_notes: bank::Notes::fallback(),
             social: Default::default(),
             rt4_sessions: Default::default(),
             item_defs: ItemDefs::fallback(),
@@ -902,7 +907,9 @@ impl WorldState {
                     .into_iter()
                     .chain(crate::thieving::seeded_objects())
                     .chain(crate::agility::seeded_objects())
+                    .chain(bank::boxes())
                     .chain(travel::scenery())
+                    .chain(farming::scenery())
                     .chain(slayer::scenery())
                     .map(|(obj_id, position)| LiveObject {
                         obj_id,
@@ -985,6 +992,7 @@ impl WorldState {
             self.nearby_sent.remove(username);
             self.sessions.insert(username.to_string(), sender);
             self.social_login(username);
+            self.bank_login(username);
             let settings = self.players[username].combat_settings;
             if settings != packets::CombatSettings::default() {
                 self.send_to(username, &settings.frame());
@@ -1151,6 +1159,7 @@ impl WorldState {
         self.tick_ground_items();
         self.tick_objects();
         self.tick_skilling();
+        self.tick_farming();
         self.tick_fires();
         self.tick_shops();
         self.tick_trades();
@@ -1993,6 +2002,7 @@ impl WorldState {
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
         if let Some(p) = self.players.get_mut(username) {
             p.pending_travel = None;
+            p.pending_farm = None;
         }
         let Some(plane) = self.players.get(username).map(|p| p.position.plane) else {
             return false;
@@ -2053,7 +2063,15 @@ impl WorldState {
                 return true;
             }
             let pos = Position { x, y, plane };
+            if obj_id == 9398 {
+                self.bank_control(username, rs2009_protocol::bank::Control::DepositBox);
+                self.send_to(username, &[packets::OPCODE_OPEN_BANK]);
+                return true;
+            }
             if self.climb_slayer(username, obj_id, pos) {
+                return true;
+            }
+            if self.farm_object(username, obj_id, pos) {
                 return true;
             }
             if travel::scenery().any(|entry| entry == (obj_id, pos)) {
@@ -3218,6 +3236,7 @@ impl WorldState {
         let def = npc_def(npc_id);
         if def.max_hp == 0
             || tutorial::tutor_name(npc_id).is_some()
+            || farming::worker(npc_id)
             || travel::is_operator(npc_id)
             || matches!(npc_id, 494 | 495 | 952)
         {
@@ -3332,111 +3351,6 @@ impl WorldState {
                 name: defs.name(stack.id).to_string(),
             })
             .collect()
-    }
-
-    /// Pushes the bank frame to one player.
-    pub fn send_bank_panel(&self, username: &str) {
-        let Some(player) = self.players.get(username) else {
-            return;
-        };
-        self.send_to(
-            username,
-            &packets::encode_bank(&Self::bank_views(player, &self.item_defs)),
-        );
-    }
-
-    /// Moves items between the backpack and the bank (issue #43).
-    ///
-    /// `slot` addresses the *source* list: the backpack for deposits and
-    /// the bank for withdrawals. Returns true when something moved.
-    pub fn bank_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
-        let all = matches!(
-            action,
-            packets::bank_action::DEPOSIT_ALL | packets::bank_action::WITHDRAW_ALL
-        );
-        let deposit = matches!(
-            action,
-            packets::bank_action::DEPOSIT_ONE | packets::bank_action::DEPOSIT_ALL
-        );
-        let outcome = {
-            let Some(player) = self.players.get_mut(username) else {
-                return false;
-            };
-            if deposit {
-                let Some(stack) = player.inventory.get_mut(slot as usize) else {
-                    return false;
-                };
-                let amount = if all {
-                    stack.amount
-                } else {
-                    stack.amount.min(1)
-                };
-                let moved = bank_insert(&mut player.bank, stack.id, amount);
-                if moved > 0 {
-                    stack.amount -= moved;
-                    if stack.amount == 0 {
-                        player.inventory.remove(slot as usize);
-                    }
-                }
-                moved
-            } else {
-                let Some(stack) = player.bank.get(slot as usize).copied() else {
-                    return false;
-                };
-                let space = free_space_for(player, stack.id);
-                let Some(stack) = player.bank.get_mut(slot as usize) else {
-                    return false;
-                };
-                let amount = if all {
-                    stack.amount.min(space)
-                } else {
-                    stack.amount.min(space).min(1)
-                };
-                if amount == 0 {
-                    0
-                } else {
-                    // stackable items merge into one backpack slot; others
-                    // consume one free slot per unit (the client sends 1
-                    // for non-stackables, so all-with-nonstackables is
-                    // clamped by the free-slot count above)
-                    let units = if Player::stackable(stack.id) {
-                        1usize
-                    } else {
-                        amount as usize
-                    };
-                    if player.inventory.len() + units > Player::INVENTORY_CAPACITY {
-                        0
-                    } else {
-                        for _ in 0..units {
-                            player.inventory.push(ItemStack {
-                                id: stack.id,
-                                amount: if Player::stackable(stack.id) {
-                                    amount
-                                } else {
-                                    1
-                                },
-                            });
-                        }
-                        stack.amount -= amount;
-                        if stack.amount == 0 {
-                            player.bank.remove(slot as usize);
-                        }
-                        amount
-                    }
-                }
-            }
-        };
-        if outcome == 0 {
-            if deposit {
-                self.message(username, "Your bank is full.");
-            } else {
-                self.message(username, "You don't have enough inventory space.");
-            }
-            return false;
-        }
-        self.send_item_panels(username);
-        self.send_bank_panel(username);
-        true
     }
 
     // ---- experience lamps (#112) ---------------------------------------------
@@ -3712,6 +3626,7 @@ impl WorldState {
     pub fn item_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
         if let Some(p) = self.players.get_mut(username) {
             p.pending_travel = None;
+            p.pending_farm = None;
         }
         // bank open: inventory clicks deposit instead (#43)
         {
@@ -3986,6 +3901,7 @@ impl WorldState {
     pub fn use_item_on_item(&mut self, username: &str, used: u8, target: u8) -> bool {
         if let Some(p) = self.players.get_mut(username) {
             p.pending_travel = None;
+            p.pending_farm = None;
         }
         if used == target {
             return false;
@@ -4006,7 +3922,7 @@ impl WorldState {
                 player.skills.levels()[skill_id::HERBLORE],
             )
         };
-        if self.slayer_craft(username, a, b) {
+        if self.farm_items(username, a, b) || self.slayer_craft(username, a, b) {
             return true;
         }
         if matches!((a, b), (1929, 1933) | (1933, 1929))
@@ -5148,6 +5064,7 @@ impl WorldState {
     pub fn talk_to(&mut self, username: &str, index: u16) -> bool {
         if let Some(p) = self.players.get_mut(username) {
             p.pending_travel = None;
+            p.pending_farm = None;
         }
         // which NPC is this?
         let (npc_id, npc_pos) = {
@@ -5179,6 +5096,12 @@ impl WorldState {
             self.message(username, "You need to get closer to do that.");
             return true;
         }
+        if matches!(npc_id, 494 | 495) && player.tutorial_step.is_none() {
+            self.players.get_mut(username).unwrap().deposit_only = false;
+            self.send_bank_panel(username);
+            self.send_to(username, &[packets::OPCODE_OPEN_BANK]);
+            return true;
+        }
         if rs2009_protocol::exchange::is_clerk(npc_id) {
             self.show_exchange(username, true);
             return true;
@@ -5200,6 +5123,10 @@ impl WorldState {
         }
         if let Some(player) = self.players.get_mut(username) {
             player.tutorial_talking = None;
+        }
+        if farming::worker(npc_id) {
+            self.farm_npc(username, index);
+            return true;
         }
         if travel::is_operator(npc_id) && self.start_travel(username, index, npc_pos) {
             return true;
@@ -5413,7 +5340,7 @@ impl WorldState {
         if self.tutorial_choice(username, option) || self.tutorial_smith_choice(username, option) {
             return;
         }
-        if self.travel_choice(username, option) {
+        if self.farm_choice(username, option) || self.travel_choice(username, option) {
             return;
         }
         // fletching menu (#65): a pending log has no quest dialogue state
@@ -6795,10 +6722,14 @@ impl WorldState {
                     );
                 }
                 ("bank", _) => {
+                    if let Some(p) = self.players.get_mut(username) {
+                        p.deposit_only = false;
+                    }
                     self.send_bank_panel(username);
+                    self.send_to(username, &[packets::OPCODE_OPEN_BANK]);
                     self.message(
                         username,
-                        "Your bank items: click to withdraw, shift-click to take all.",
+                        "Your bank items: click to withdraw, right-click to take all.",
                     );
                 }
                 ("quest", _) | ("quests", _) => {
@@ -7105,34 +7036,6 @@ pub fn chebyshev(a: &Position, b: &Position) -> i32 {
     (a.x as i32 - b.x as i32)
         .abs()
         .max((a.y as i32 - b.y as i32).abs())
-}
-
-/// Inserts `amount` of `id` into a bank list: stackables merge into an
-/// existing row, non-stackables fill one row each. Returns how many units
-/// actually fit.
-fn bank_insert(bank: &mut Vec<rs2009_db::saves::ItemStack>, id: u16, amount: u32) -> u32 {
-    if Player::stackable(id) {
-        for stack in bank.iter_mut() {
-            if stack.id == id {
-                stack.amount = stack.amount.saturating_add(amount);
-                return amount;
-            }
-        }
-    }
-    let free = (packets::BANK_CAPACITY - bank.len()) as u32;
-    let units = if Player::stackable(id) { 1 } else { amount };
-    let fit = units.min(free);
-    if Player::stackable(id) {
-        if fit == 1 {
-            bank.push(rs2009_db::saves::ItemStack { id, amount });
-            return amount;
-        }
-        return 0;
-    }
-    for _ in 0..fit {
-        bank.push(rs2009_db::saves::ItemStack { id, amount: 1 });
-    }
-    fit
 }
 
 /// How many units of `id` fit in the backpack (stackables merge, so a whole
