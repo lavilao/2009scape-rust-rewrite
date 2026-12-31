@@ -52,9 +52,47 @@ pub struct Position {
     pub plane: u8,
 }
 
+/// Contacts and ranks use the same ASCII case folding as account lookups.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Social {
+    pub friends: std::collections::BTreeSet<String>,
+    pub ignored: std::collections::BTreeSet<String>,
+    pub privacy: u8,
+    pub split: bool,
+    pub channel: Option<String>,
+    pub owned: Option<Clan>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Clan {
+    pub title: String,
+    pub talk: u8,
+    pub kick: u8,
+    pub ranks: std::collections::BTreeMap<String, u8>,
+}
+
+/// Read the owner's saved channel when its first member joins while the owner is offline.
+pub fn offline_social(db: &Db, owner: &str) -> Result<Option<Social>, DbError> {
+    let uid: Option<i64> = db.with_conn(|conn| {
+        Ok(conn
+            .query_row(
+                "SELECT UID FROM members WHERE username = ?1",
+                [owner],
+                |row| row.get(0),
+            )
+            .optional()?)
+    })?;
+    match uid {
+        Some(id) => Ok(load_save(db, id)?.map(|save| save.social)),
+        None => Ok(None),
+    }
+}
+
 /// The serializable player save.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PlayerSave {
+    #[serde(default)]
+    pub social: Social,
     pub position: Position,
     pub appearance: Appearance,
     /// None for existing saves and after leaving Tutorial Island.
@@ -123,6 +161,7 @@ impl Default for PlayerSave {
         let mut xp = [0i32; 24];
         xp[3] = 1154; // Hitpoints xp for level 10
         Self {
+            social: Social::default(),
             position: Position {
                 x: 3222,
                 y: 3218,

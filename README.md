@@ -98,7 +98,26 @@ The client renders in 3D (real terrain from the cache) whenever a GPU is
 available; `--renderer sw` forces the software top-down view (what CI and
 headless machines use).
 
-## What works (295 tests green)
+### Friends, private messages and clans
+
+In the native client, open **Friends** to add a name, check the player's world or
+send a private message by clicking a row. The private mode controls both presence
+and incoming messages. **Split** shows whispers above the chatbox. **Ignore**
+blocks public speech, private and clan messages, and new trade requests. Use the
+x beside a contact to remove it. These settings are part of the character save.
+
+Open **Clan** to create a channel or join by the owner's account name. Type
+a slash (/) before a message to speak in the channel. The owner can
+click a member to cycle ranks, use **Clan setup** to assign offline ranks and set
+minimum talk and kick ranks, or remove a rank with the x in setup. The x in the
+member list kicks a lower-ranked member for one hour of server uptime. Channels
+remain usable while their owners are offline.
+
+The chat commands also work directly. For example, use "::friend Alex", "::pm Alex:Hi",
+"::private friends", "::split on", "::ignore Sam", "::create Owls", "::join Alex",
+"::rank Captain Sam", "::talkrank Recruit", "::kickrank General", "::kick Sam" or "::leave".
+
+## What works
 
 | Piece | State | Issue |
 | --- | --- | --- |

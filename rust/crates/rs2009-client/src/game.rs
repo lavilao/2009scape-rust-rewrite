@@ -1,6 +1,8 @@
 //! Game state: local player, NPCs, chat, camera — and the software renderer
 //! that draws the world + HUD into the screen buffer.
 
+mod social;
+
 use crate::actor_heading::{ActorHeading, Stride};
 use crate::camera3::Camera3;
 use crate::hud_icons::{self, Orb};
@@ -110,6 +112,7 @@ pub enum Command {
 /// Events produced by the network session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
+    Social(rs2009_protocol::social::SocialEvent),
     Nearby(Vec<rs2009_protocol::packets::NearbyPlayer>),
     Speech(String, String),
     PlayerSequence(u16),
@@ -1316,6 +1319,7 @@ pub struct GameState {
     pub music_open: bool,
     others: std::collections::BTreeMap<String, OtherPlayer>,
     speech: HashMap<String, (String, f32)>,
+    social: social::Panel,
     pub chat: VecDeque<String>,
     pub chat_input: String,
     pub chat_open: bool,
@@ -1383,6 +1387,7 @@ impl GameState {
             music_open: false,
             others: Default::default(),
             speech: HashMap::new(),
+            social: Default::default(),
             chat: VecDeque::new(),
             chat_input: String::new(),
             chat_open: false,
@@ -1399,6 +1404,7 @@ impl GameState {
     /// Applies a network event to the state.
     pub fn handle_event(&mut self, event: SessionEvent) {
         match event {
+            SessionEvent::Social(event) => self.social_event(event),
             SessionEvent::Nearby(players) => {
                 let mut previous = std::mem::take(&mut self.others);
                 for view in players {
@@ -2162,6 +2168,8 @@ impl GameState {
         let &(_, id, _) = crate::sprites::HUD_TABS
             .iter()
             .find(|(label, ..)| *label == tab)?;
+        self.social.page = 0;
+        self.social.setup = false;
         let open = match tab {
             "Inventory" => !self.inv_open,
             "Quests" => !self.quest_open,
@@ -2204,7 +2212,7 @@ impl GameState {
             tab::COMBAT => 49,
             tab::PRAYER => 61,
             tab::FRIENDS => 63,
-            tab::IGNORE | 51 => 64,
+            tab::IGNORE | tab::CLAN => 64,
             tab::MAGIC => 68,
             _ => u8::MAX,
         }
@@ -2232,6 +2240,7 @@ impl GameState {
         let choice =
             |index: i32| crate::app::hit_rect([x + 8, y + 33 + index * 26, 182, 22], mouse);
         let command = match tab {
+            tab::FRIENDS | tab::IGNORE | tab::CLAN => self.click_social(tab, rect, mouse),
             tab::EMOTES if choice(0) || choice(1) || choice(2) => {
                 self.player_anim.play_action(if choice(0) {
                     863
@@ -2268,6 +2277,10 @@ impl GameState {
             0,
             [x + 7, y + 7, w - 14, rect[3] - 14],
         );
+        if matches!(id, tab::FRIENDS | tab::IGNORE | tab::CLAN) {
+            self.draw_social(id, rect, screen, font);
+            return;
+        }
         let (name, buttons): (&str, &[&str]) = match id {
             tab::OPTIONS => (
                 "Game Options",
@@ -2280,11 +2293,9 @@ impl GameState {
             tab::EMOTES => ("Emotes", &["Wave", "Dance", "Bow"]),
             tab::MAGIC => ("Magic Spellbook", &["Wind Strike"]),
             tab::COMBAT => ("Combat Styles", &[]),
-            tab::FRIENDS => ("Friends List", &[]),
-            tab::IGNORE => ("Ignore List", &[]),
             tab::PRAYER => ("Prayer List", &[]),
             48 => ("Follower Details", &[]),
-            _ => ("Clan Chat", &[]),
+            _ => return,
         };
         crate::app::draw_centered(screen, font, x + w / 2, y + 11, 14, GOLD, name);
         for (i, text) in buttons.iter().enumerate() {
@@ -4228,6 +4239,7 @@ impl GameState {
             font.draw(screen, 10, 7, 13, WHITE, false, &status);
         }
         let chat_rect = hud_icons::chatbox_rect(w, h, Self::TAB_STRIP_H);
+        self.draw_whispers(screen, font, chat_rect);
         hud_icons::draw_chatbox(&mut self.sprites, screen, font, chat_rect);
         let [chat_x, chat_y, chat_w, _] = hud_icons::chat_content_rect(chat_rect);
         let mut y = chat_y + 112 - self.chat.len().min(8) as i32 * 14;

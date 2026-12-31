@@ -22,6 +22,7 @@ use rs2009_protocol::packets::{self, skill_id, GroundItemView, NpcView};
 use std::collections::HashMap;
 use tokio::sync::mpsc;
 
+mod social;
 mod tutorial;
 
 /// Handle type shared across tokio tasks.
@@ -753,6 +754,7 @@ pub struct WorldState {
     /// Outbound channels per logged-in player (username keyed).
     pub sessions: HashMap<String, SessionSender>,
     nearby_sent: HashMap<String, Vec<u8>>,
+    social: social::Channels,
     rt4_sessions: std::collections::HashSet<String>,
     /// Items lying on the ground (NPC drops, player drops).
     pub ground_items: Vec<GroundItem>,
@@ -813,6 +815,7 @@ impl WorldState {
             ge,
             sessions: HashMap::new(),
             nearby_sent: HashMap::new(),
+            social: Default::default(),
             rt4_sessions: Default::default(),
             item_defs: ItemDefs::fallback(),
             shop_sold: HashMap::new(),
@@ -948,6 +951,7 @@ impl WorldState {
             self.rt4_sessions.remove(username);
             self.nearby_sent.remove(username);
             self.sessions.insert(username.to_string(), sender);
+            self.social_login(username);
             true
         } else {
             false
@@ -963,6 +967,7 @@ impl WorldState {
     pub fn detach_session(&mut self, username: &str) {
         self.rt4_sessions.remove(username);
         self.sessions.remove(username);
+        self.social_logout(username);
         self.nearby_sent.remove(username);
     }
 
@@ -5634,6 +5639,14 @@ impl WorldState {
             self.message(username, "That player is not online.");
             return false;
         };
+        if self.players[&target]
+            .social
+            .ignored
+            .contains(&username.to_ascii_lowercase())
+        {
+            self.message(username, "That player is unavailable.");
+            return false;
+        }
         if target.eq_ignore_ascii_case(username) {
             self.message(username, "You cannot trade with yourself.");
             return false;
@@ -6524,6 +6537,9 @@ impl WorldState {
     /// Handles a chat line (public chat or a `::` command).
     pub fn chat(&mut self, username: &str, text: &str) {
         let text = text.trim();
+        if self.social_chat(username, text) {
+            return;
+        }
         if let Some(cmd) = text.strip_prefix("::") {
             let mut parts = cmd.split_whitespace();
             match (parts.next().unwrap_or(""), parts.next()) {
@@ -6671,12 +6687,14 @@ impl WorldState {
         if text.chars().any(char::is_control) || text.chars().count() > 80 {
             return;
         }
+        let speaker_id = username.to_ascii_lowercase();
         let line = packets::encode_message(&format!("{username}: {text}"));
         for (name, tx) in &self.sessions {
             let Some(viewer) = self.players.get(name) else {
                 continue;
             };
-            if speaker.position.plane == viewer.position.plane
+            if !viewer.social.ignored.contains(&speaker_id)
+                && speaker.position.plane == viewer.position.plane
                 && chebyshev(&speaker.position, &viewer.position) <= 15
             {
                 // The RT4 player mask also creates the history entry.

@@ -315,6 +315,9 @@ where
 /// Maps a wire frame to a UI event (None = ignored opcode).
 fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
     match opcode {
+        rs2009_protocol::social::OPCODE_SOCIAL => {
+            rs2009_protocol::social::SocialEvent::decode(payload).map(SessionEvent::Social)
+        }
         packets::OPCODE_NEARBY => packets::decode_nearby(payload).map(SessionEvent::Nearby),
         packets::OPCODE_SPEECH => {
             packets::decode_speech(payload).map(|(name, text)| SessionEvent::Speech(name, text))

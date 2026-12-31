@@ -15,6 +15,7 @@ pub mod tab {
     pub const MAGIC: u8 = 47;
     pub const FRIENDS: u8 = 49;
     pub const IGNORE: u8 = 50;
+    pub const CLAN: u8 = 51;
     pub const OPTIONS: u8 = 52;
     pub const EMOTES: u8 = 53;
     pub const MUSIC: u8 = 54;

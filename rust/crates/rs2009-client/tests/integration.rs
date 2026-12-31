@@ -1303,3 +1303,32 @@ fn shop_buy_sell_e2e() {
     session.send(Command::Logout);
     drop(session);
 }
+
+#[test]
+fn social_channels_over_tcp() {
+    use rs2009_protocol::social::SocialEvent;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let server = runtime.block_on(boot_server());
+    let mut alice = Peer::login(server.ports.0, "alice");
+    let mut bob = Peer::login(server.ports.0, "bob");
+    bob.send(Command::Chat("::friend Alice".into()));
+    bob.send(Command::Chat("::split on".into()));
+    bob.wait(|e|matches!(e,SessionEvent::Social(SocialEvent::Update(s)) if s.split && s.friends[0].1==Some(1)),10).unwrap();
+    alice.send(Command::Chat("::pm Bob:hello".into()));
+    for (peer, sent) in [(&mut alice, true), (&mut bob, false)] {
+        peer.wait(|e|matches!(e,SessionEvent::Social(SocialEvent::Private{outgoing,text,..}) if *outgoing==sent && text=="hello"),10).unwrap();
+    }
+    alice.send(Command::Chat("::create Owls".into()));
+    alice
+        .wait(
+            |e| matches!(e,SessionEvent::Social(SocialEvent::Update(s)) if s.clan.is_some()),
+            10,
+        )
+        .unwrap();
+    bob.send(Command::Chat("::join alice".into()));
+    alice.wait(|e|matches!(e,SessionEvent::Social(SocialEvent::Update(s)) if s.clan.as_ref().is_some_and(|c|c.members.len()==2)),10).unwrap();
+    bob.send(Command::Chat("/Good morning".into()));
+    alice.wait(|e|matches!(e,SessionEvent::Social(SocialEvent::Clan{title,sender,text}) if title=="Owls" && sender=="bob" && text=="Good morning"),10).unwrap();
+    alice.send(Command::Logout);
+    bob.send(Command::Logout);
+}

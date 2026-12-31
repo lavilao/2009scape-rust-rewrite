@@ -29,6 +29,7 @@ pub mod model;
 pub mod music;
 pub mod packets;
 pub mod rt4;
+pub mod social;
 pub mod worldlist;
 
 pub use buffer::{PacketReader, PacketWriter};

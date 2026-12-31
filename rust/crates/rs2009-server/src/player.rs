@@ -25,6 +25,7 @@ pub(crate) enum Interaction {
 pub struct Player {
     pub uid: i64,
     pub username: String,
+    pub social: rs2009_db::saves::Social,
     pub rights: Rights,
     pub iron_man_mode: IronManMode,
     pub position: Position,
@@ -135,6 +136,7 @@ impl Player {
         let mut player = Self {
             uid,
             username: username.to_string(),
+            social: save.social.clone(),
             rights,
             iron_man_mode,
             position: save.position,
@@ -204,6 +206,7 @@ impl Player {
     /// Serializes back to a save (for persistence on logout/shutdown).
     pub fn to_save(&self) -> PlayerSave {
         PlayerSave {
+            social: self.social.clone(),
             position: self.position,
             appearance: self.appearance.clone(),
             tutorial_step: self.tutorial_step,
