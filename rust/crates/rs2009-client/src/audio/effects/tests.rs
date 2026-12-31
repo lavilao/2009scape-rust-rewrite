@@ -615,3 +615,88 @@ fn explicit_effects_use_original_samples_and_repeats_without_missing_file_fallba
     assert!(render(Cue::Effect { id: 72, repeats: 1 }, Some(&cache), 0).is_empty());
     fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn runtime_commands_keep_controls_when_muted_and_compare_previous_position() {
+    let mut game = GameState::new(None, String::new(), String::new());
+    game.options.effects = 0;
+    let commands = event_commands(
+        &game,
+        &SessionEvent::PlayerSequenceDelayed(u16::MAX, 7),
+        false,
+    );
+    assert!(commands.contains(&Command::Enabled(false)));
+    assert!(commands.contains(&Command::Action {
+        actor: Actor::Local,
+        id: u16::MAX,
+        delay: 7,
+        cue: None
+    }));
+    let position = |x| SessionEvent::PlayerPos {
+        x,
+        y: game.player.y,
+        plane: game.player.plane,
+    };
+    assert!(!event_commands(&game, &position(game.player.x), false)
+        .contains(&Command::Movement(Actor::Local)));
+    assert!(event_commands(&game, &position(game.player.x + 1), false)
+        .contains(&Command::Movement(Actor::Local)));
+    assert!(event_commands(
+        &game,
+        &SessionEvent::Options(rs2009_protocol::options::Options {
+            effects: 50,
+            ..Default::default()
+        }),
+        false
+    )
+    .ends_with(&[Command::Enabled(true)]));
+}
+
+#[test]
+fn remote_and_spell_events_reach_actor_runtime_with_independent_explicit_effects() {
+    let game = GameState::new(None, String::new(), String::new());
+    for (event, delay) in [
+        (SessionEvent::RemoteSequence("bob".into(), 879), 0),
+        (SessionEvent::RemoteSequenceDelayed("bob".into(), 879, 7), 7),
+    ] {
+        assert!(
+            event_commands(&game, &event, false).contains(&Command::Action {
+                actor: Actor::Remote("bob".into()),
+                id: 879,
+                delay,
+                cue: Some(Cue::Action(879)),
+            })
+        );
+    }
+    let spell = rs2009_protocol::packets::SpellSequence {
+        sequence: 711,
+        cast_sound: 220,
+        impact_sound: 227,
+        cast_delay: 20,
+        impact_delay: 320,
+        repeats: 1,
+    };
+    let commands = event_commands(&game, &SessionEvent::SpellSequence(spell), false);
+    assert!(commands.ends_with(&[
+        Command::Action {
+            actor: Actor::Local,
+            id: 711,
+            delay: 0,
+            cue: None
+        },
+        Command::Independent(
+            Cue::Effect {
+                id: 220,
+                repeats: 1
+            },
+            20
+        ),
+        Command::Independent(
+            Cue::Effect {
+                id: 227,
+                repeats: 1
+            },
+            320
+        ),
+    ]));
+}
