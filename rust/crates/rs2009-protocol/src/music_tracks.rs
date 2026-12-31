@@ -1,50 +1,47 @@
-//! Track names and the region→track mapping for area music (#55).
+//! Revision-530 track names, unlock hints, and location metadata.
 //!
-//! Music ids are the 2009-era cache ids (index 6), verified against the
-//! 400-engine track list; jingles live in index 11 (same packed format).
-//! Client and server share the same location lookup. See the zones module
-//! for table provenance and the handling of overlapping tile overrides.
+//! The catalog and zones modules record their text-only reference sources.
+//! Client and server share the location lookup and archive IDs.
 
+mod catalog;
 mod zones;
+pub use catalog::{CATALOG, JUKEBOX};
+
+/// Factual metadata for a named archive in the revision-530 music list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TrackMetadata {
+    pub id: u16,
+    /// Original interface array index. This differs from the archive ID.
+    pub list_index: u16,
+    pub name: &'static str,
+    /// Reference description, including unavailable and automatic entries.
+    pub unlock_hint: &'static str,
+}
+
+/// Find metadata by archive ID. The title sentinel has no archive metadata.
+pub fn track_metadata(id: u16) -> Option<&'static TrackMetadata> {
+    CATALOG
+        .binary_search_by_key(&id, |entry| entry.id)
+        .ok()
+        .map(|index| &CATALOG[index])
+}
+
+/// Named entries whose reference unlock description is automatic.
+pub const AUTOMATIC_TRACKS: &[u16] = &[16, 207, 321, 400, 401, 457, 466, 547, 552, 621];
+
+/// Iterate the automatic grants without scanning the catalog on world ticks.
+pub fn automatic_tracks() -> impl Iterator<Item = u16> {
+    AUTOMATIC_TRACKS.iter().copied()
+}
 
 /// A named music track (index 6).
 pub const fn track(id: u16, name: &'static str) -> (u16, &'static str) {
     (id, name)
 }
 
-/// Title jukebox entry. RT4 playback resolves `scape main` by name at runtime.
+/// Title playback sentinel. RT4 resolves `scape main` by name at runtime.
+/// The named revision-530 Scape Main archive has ID 16 in the catalog.
 pub const SCAPE_MAIN: u16 = 0;
-
-/// The jukebox list: the famous F2P-era tracks by cache id.
-pub const JUKEBOX: &[(u16, &str)] = &[
-    track(SCAPE_MAIN, "Scape Main (title)"),
-    track(2, "Autumn Voyage"),
-    track(6, "Jolly-R"),
-    track(8, "Wildwood"),
-    track(12, "Long Way Home"),
-    track(35, "Sea Shanty 2"),
-    track(36, "Arabian"),
-    track(50, "Al Kharid"),
-    track(54, "Scape Soft"),
-    track(62, "Newbie Melody"),
-    track(75, "Venture"),
-    track(76, "Harmony"),
-    track(92, "Sea Shanty"),
-    track(101, "Gnome Village 2"),
-    track(122, "Shine"),
-    track(133, "The Tower"),
-    track(145, "Yesteryear"),
-    track(151, "Start"),
-    track(157, "Medieval"),
-    track(158, "Quest"),
-    track(177, "Adventure"),
-    track(179, "Underground"),
-    track(183, "Troubled"),
-    track(188, "In the Manor"),
-    track(189, "Land of Snow"),
-    track(222, "Major Miner"),
-    track(284, "Miscellania"),
-];
 
 /// MusicPlayer.init grants the tutorial entry even when the tutorial is skipped.
 pub const TUTORIAL_MUSIC: u16 = 62;
@@ -312,6 +309,84 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), JUKEBOX.len());
+    }
+
+    #[test]
+    fn named_catalog_preserves_reference_indices_and_archive_ids() {
+        assert_eq!(CATALOG.len(), 576);
+        assert_eq!(JUKEBOX.len(), 577);
+        assert!(CATALOG.windows(2).all(|pair| pair[0].id < pair[1].id));
+        let indices: std::collections::BTreeSet<_> =
+            CATALOG.iter().map(|entry| entry.list_index).collect();
+        assert_eq!(indices.len(), CATALOG.len());
+        assert!(CATALOG.iter().all(|entry| {
+            !entry.name.trim().is_empty() && !entry.unlock_hint.trim().is_empty()
+        }));
+        let main = track_metadata(16).unwrap();
+        assert_eq!((main.name, main.list_index), ("Scape Main", 150));
+        assert_eq!(track_metadata(SCAPE_MAIN), None);
+        let adventure = track_metadata(177).unwrap();
+        assert_eq!(adventure.list_index, 0);
+        assert_eq!(adventure.unlock_hint, "at Varrock Palace.");
+        // Later duplicate reference rows are marked unavailable. Keep the
+        // first named definition and its actual discovery condition.
+        let castle_wars = track_metadata(314).unwrap();
+        assert_eq!(castle_wars.list_index, 247);
+        assert_eq!(castle_wars.unlock_hint, "during the Castle Wars minigame.");
+        assert_eq!(track_metadata(556).unwrap().unlock_hint, "not unlockable!");
+        assert!(QUEST_TRACKS
+            .iter()
+            .all(|&(_, id)| track_metadata(id).is_some()));
+    }
+
+    #[test]
+    fn automatic_reference_entries_are_separate_from_area_discoveries() {
+        assert_eq!(
+            automatic_tracks().collect::<Vec<_>>(),
+            CATALOG
+                .iter()
+                .filter(|entry| entry.unlock_hint == "automatically.")
+                .map(|entry| entry.id)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(AUTOMATIC_TRACKS.len(), 10);
+        assert!(!automatic_tracks().any(|id| id == TUTORIAL_MUSIC));
+    }
+
+    #[test]
+    fn location_metadata_gaps_are_explicit() {
+        let missing: std::collections::BTreeSet<_> = zones::REGIONS
+            .iter()
+            .map(|&(_, id)| id)
+            .chain(zones::ZONES.iter().map(|zone| zone.track))
+            .filter(|&id| track_metadata(id).is_none())
+            .collect();
+        // 232 is a blank reference row. 592 and 595 are absent in this
+        // revision's text dump, although the region configuration uses them.
+        assert_eq!(missing, [232, 592, 595].into());
+    }
+
+    #[test]
+    fn unlock_snapshot_round_trips_archive_ids_and_rejects_partial_ids() {
+        let ids = [0, 16, 62, 255, 256, u16::MAX].into();
+        let encoded = frame(&ids);
+        assert_eq!(encoded[0], UNLOCKS);
+        assert_eq!(decode(&encoded[1..]), Some(ids));
+        assert_eq!(frame(&Default::default()), [UNLOCKS]);
+        assert_eq!(decode(&[]), Some(Default::default()));
+        assert_eq!(decode(&[0]), None);
+        assert_eq!(decode(&[0, 1, 0]), None);
+        assert_eq!(decode(&[0, 16, 0, 16]), Some([16].into()));
+    }
+
+    #[test]
+    fn unlock_snapshot_fits_the_variable_length_frame_limit() {
+        let ids = (0..=u16::MAX).collect();
+        let encoded = frame(&ids);
+        assert_eq!(encoded.len(), 1 + 32767 * 2);
+        let decoded = decode(&encoded[1..]).unwrap();
+        assert_eq!(decoded.len(), 32767);
+        assert_eq!(decoded.last(), Some(&32766));
     }
 }
 

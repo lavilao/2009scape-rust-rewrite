@@ -43,7 +43,7 @@ Quest completion alone does not provide repeatable services such as daily sand d
 
 ## Verified corrections and limits
 
-The reference for this batch is the upstream quest snapshot at commit `88f3482b0f86f9d8e22bab6172950c664d512d33`. Source paths below are relative to `Server/src/main/content/region/kandarin/`:
+The reference for this batch is the upstream quest snapshot at commit `88f3482b0f86f9d8e22bab6172950c664d512d33`. The following source paths are relative to `Server/src/main/content/region/kandarin/`.
 
 - `quest/observatoryquest/ObservatoryProfessorDialogue.kt:365–376` grants 25 water runes and one uncut sapphire for Aquarius. Only that selected branch is implemented here.
 - `quest/waterfall/WaterfallQuest.kt:89–107` grants two cut diamonds (1601), two gold bars and 40 mithril seeds. The source displays one QP, but issue #80 explicitly requires two; the native quest retains two QP and 13,750 Attack/Strength XP each.

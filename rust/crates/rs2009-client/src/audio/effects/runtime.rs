@@ -742,6 +742,24 @@ mod tests {
     }
 
     #[test]
+    fn session_reset_clears_actions_remote_positions_and_delayed_voices() {
+        let mut runtime = Runtime::default();
+        request(&mut runtime, 10, 20, definition(5, 1, 1));
+        command(
+            &mut runtime,
+            Command::Nearby(vec![("bob".into(), Position::default())]),
+        );
+        runtime.start(vec![1.; 8], 10);
+        assert!(runtime.has_work());
+        command(&mut runtime, Command::Reset);
+        assert!(runtime.actions.is_empty());
+        assert!(runtime.nearby.is_empty());
+        assert!(runtime.voices.is_empty());
+        assert!(!runtime.has_work());
+        assert!(nonzero(&pull(&mut runtime, 30 * HZ / 50)).is_empty());
+    }
+
+    #[test]
     fn muting_keeps_control_state_and_skips_only_unheard_frame_triggers() {
         let mut runtime = Runtime::default();
         command(&mut runtime, Command::Enabled(false));

@@ -1,8 +1,10 @@
 # Sound effects
 
-Use the Effects slider in Settings for gathering, combat and nearby doors. Music and its level-up jingles have separate controls. The effects worker reads the installed cache and mixes up to eight voices. An unavailable audio device leaves gameplay running silently.
+Use the Effects slider in Settings for gathering, combat and nearby doors. Music and its level-up jingles have separate controls. The effects worker reads the installed cache and mixes up to 50 voices. An unavailable audio device leaves gameplay running silently.
 
-Local action animations use their frame timings and sound choices from the cache. The client looks up each definition in index 4. If an animation has no playable definition, it tries the mapped action or weapon sound ID, then a short synthesized fallback for supported interactions. Delayed RT4 action masks retain their delay in 20 ms client ticks before playback. A missing music soundfont does not disable effects.
+Local action animations use their frame timings and sound choices from the cache. The client looks up each definition in index 4. If an animation has no playable definition, it tries the mapped action or weapon sound ID, then a short synthesized fallback for supported interactions. Native generic attack animations use the equipment-specific sound from the item configuration, including when the cache contains an unarmed sound for that generic animation. A missing music soundfont does not disable effects.
+
+Cached animation sounds follow Player.animate and NpcList.method879. Frame zero plays when the action arrives. The first subsequent frame begins after the first frame length plus one client cycle, and later frames start at cycle one. A delayed RT4 action postpones subsequent frame sounds by the supplied number of 20 ms client cycles while retaining its immediate frame-zero sound. Explicit spell cast and impact effects keep the separate delays supplied by the server.
 
 | Action | Local index 4 ID when no timeline is available |
 | --- | --- |
@@ -19,7 +21,7 @@ The server transmits object state changes to nearby and distant players. The cli
 
 The native server now sends an explicit spell action for the sixteen standard elemental Strike, Bolt, Blast and Wave spells. This action carries the cast and impact index-4 IDs, one repetition, and both delays in 20 ms client cycles. The cast begins after 20 cycles. The impact sound begins after 20 + 30 × (1 + ceil(Euclidean tile distance / 2)) cycles, following CombatSpell, MagicSwingHandler and CombatPulse in the local reference. The reference queues impact audio one server tick before damage. A native zero-damage cast selects splash effect 227. Native combat has no separate accuracy result, so it cannot distinguish an inaccurate cast from an accurate zero-damage hit, which the reference can play with the normal impact sound. These events animate the player once and bypass the generic animation-711 sound. If either original effect is absent from the installed cache, that effect stays silent.
 
-This slice schedules audio only. Native damage, XP and NPC state still resolve immediately in the existing combat tick, so they can precede the delayed impact sound. It covers the casting player's native session. RT4 sessions retain the cast animation but do not consume the new audio metadata.
+Native spell damage resolves after 2 + ceil(Euclidean tile distance / 2) server ticks, with one additional tick for Blitz spells. The impact uses the target selected at launch, even if the caster subsequently moves or changes targets. Target death, respawn or removal invalidates an outstanding hit, and caster death or disconnect clears its pending hits. Simultaneous lethal hits share the normal death and loot path once. Spell XP and launch-time effects follow the original launch timing. The explicit sound metadata covers the casting player's native session. RT4 sessions retain the cast animation but do not consume the new audio metadata.
 
 ## Verification
 
@@ -45,7 +47,7 @@ To repeat the comparison with authorized local effects, add their directory.
 
     python3 tests/synth-diff.py /path/to/2009scape --effects /path/to/effects
 
-The optional reference downloader requests only the HUD sprite groups, font metrics and named non-musical action effects listed in its source. It checks HTTP 206 and the exact Content-Range header before reading any sector. Its sparse dat2 output contains holes for unrequested sectors. It does not request music groups. The recorded validation used 110,760 selected dat2 bytes.
+The optional reference downloader requests only the HUD sprite groups, font metrics and named non-musical action effects listed in its source. It checks HTTP 206 and the exact Content-Range header before reading any sector. Its sparse dat2 output contains holes for unrequested sectors. It does not request music groups. The recorded validation used 117,520 selected dat2 bytes, including the expanded footer sprite set.
 
     python3 tests/test-cache-hud-effects-fetch.py
     python3 tests/cache-hud-effects-fetch.py /path/to/2009scape /tmp/rs530-hud-cache
@@ -55,4 +57,4 @@ The real-cache test checks all configured weapon sounds plus doors, tree felling
 
 ## Remaining fidelity work
 
-Ancient, curse, binding and utility spells still use animation-based sound selection. The standard elemental spell audio path needs broader original-cache and audible playback verification. Delayed combat damage and positional spell audio for nearby players remain open, so this slice does not establish revision-530 spell audio parity. Remote-player action sounds, animation cancellation and priority changes also need end-to-end playback verification. Issue #64 remains open for these gaps.
+Ancient, curse, binding and utility spells still use animation-based sound selection. The standard elemental spell audio path needs broader original-cache and audible playback verification. The actor runtime now schedules individual frame sounds, applies action priority and cancellation, and supports positional remote-player sequence sounds from Nearby snapshots. Returning to the menu or accepting a new login clears pending action and independent sounds. Its timing, transport limitations and verification are documented in effects-runtime.md. Positional spell audio for nearby players, NPC action sounds and the remaining original sound definitions still require work. Issue #64 remains open.

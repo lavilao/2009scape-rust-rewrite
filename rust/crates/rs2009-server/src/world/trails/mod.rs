@@ -1,5 +1,6 @@
 //! Treasure Trails and skilling encounters (#102). A step is an inventory item,
 //! so bank, death, trade and logout use the same path as other items.
+mod catalog;
 mod encounters;
 mod puzzle;
 #[cfg(test)]
@@ -29,62 +30,61 @@ pub(super) fn drop_for(id: u16, roll: u8) -> Option<u16> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Task {
-    Talk(u16),
-    Dig(Position),
-    Emote(u16, Position, u16),
-    Slide,
-    Guarded(Position),
+use catalog::{step, Task};
+
+/// Upgrade the scroll and casket IDs used by the first native routes once.
+impl Player {
+    pub(crate) fn migrate_trails(&mut self) {
+        if self.trails.catalog_version >= 1 {
+            return;
+        }
+        fn remap(id: u16) -> u16 {
+            match id {
+                2677 => EASY,
+                2678 => 2745,
+                2801 => 2687,
+                2803 => MEDIUM,
+                2805 => 2813,
+                2722 => HARD,
+                2723 | 2725 => 3530,
+                2802 => MEDIUM_CASKET,
+                2724 => HARD_CASKET,
+                _ => id,
+            }
+        }
+        for item in self
+            .inventory
+            .iter_mut()
+            .chain(&mut self.bank)
+            .chain(&mut self.equipment)
+            .chain(&mut self.summoning.cargo)
+        {
+            item.id = remap(item.id);
+        }
+        self.trails.read = self.trails.read.map(remap);
+        if self.trails.wizard_defeated {
+            self.trails.defeated_clue = Some(3530);
+            self.trails.wizard_defeated = false;
+        }
+        // Old Uri encounters were tied to custom Lumbridge locations.
+        // Reading and performing the new clue respawns Uri at its real site.
+        if self.trails.encounter.is_some_and(|e| e.npc == 1777) {
+            self.trails.encounter = None;
+        }
+        if let Some(encounter) = self.trails.encounter.as_mut() {
+            if encounter.npc == WIZARD {
+                encounter.npc = ZAMORAK_WIZARD;
+                self.trails.encounter_clue = Some(3530);
+            }
+        }
+        self.trails.catalog_version = 1;
+    }
 }
 
-// Original riddles for this world's curated NPC and scenery placements.
-fn step(id: u16) -> Option<(&'static str, Task, u16)> {
-    use Task::*;
-    Some(match id {
-        EASY => (
-            "Speak to this anagram in Lumbridge: ORE MO.",
-            Talk(639),
-            2678,
-        ),
-        2678 => (
-            "Dig at the entrance to Lumbridge castle's courtyard.",
-            Dig(p(3222, 3218)),
-            EASY_CASKET,
-        ),
-        MEDIUM => (
-            "Wave at Lumbridge castle's gate with a bronze axe.",
-            Emote(863, p(3222, 3218), 1351),
-            2803,
-        ),
-        2803 => ("Find this anagram in the castle: KO OC.", Talk(278), 2805),
-        2805 => (
-            "Dig at 01 deg 30 min N, 24 deg 30 min E (3224, 3209).",
-            Dig(p(3224, 3209)),
-            MEDIUM_CASKET,
-        ),
-        HARD => (
-            "Speak to this anagram: RED F THE FARMER.",
-            Talk(758),
-            PUZZLE,
-        ),
-        PUZZLE => (
-            "Slide the tiles into order, leaving the last blank.",
-            Slide,
-            2723,
-        ),
-        2723 => (
-            "Bow by the castle kitchen with a bronze pickaxe.",
-            Emote(858, p(3209, 3217), 1265),
-            2725,
-        ),
-        2725 => (
-            "Dig at 02 deg 00 min N, 25 deg 30 min E (3256, 3225).",
-            Guarded(p(3256, 3225)),
-            HARD_CASKET,
-        ),
-        _ => return None,
-    })
+fn wears(p: &Player, items: &[u16]) -> bool {
+    items
+        .iter()
+        .all(|id| p.equipment.iter().any(|s| s.id == *id && s.amount > 0))
 }
 
 fn active(p: &Player) -> Option<(u16, Task)> {
@@ -151,12 +151,15 @@ impl WorldState {
             let task = active(p);
             self.play_sequence(name, 830);
             match task {
-                Some((id, Task::Dig(at))) if near(position, at) => self.advance(name, id),
-                Some((id, Task::Guarded(at))) if near(position, at) => {
-                    if self.players[name].trails.wizard_defeated {
+                Some((id, Task::Dig(at))) if position == at => self.advance(name, id),
+                Some((id, Task::Guarded(at))) if position == at => {
+                    if self.players[name].trails.defeated_clue == Some(id) {
                         self.advance(name, id);
                     } else {
-                        self.start_encounter(name, WIZARD);
+                        self.start_encounter(
+                            name,
+                            if at.y >= 3520 { ZAMORAK_WIZARD } else { WIZARD },
+                        );
                     }
                 }
                 _ => self.message(name, "You dig in the ground, but find nothing."),
@@ -208,7 +211,7 @@ impl WorldState {
             p.trails.puzzle = None;
         }
         if matches!(task, Task::Guarded(_)) {
-            p.trails.wizard_defeated = false;
+            p.trails.defeated_clue = None;
         }
         if matches!(task, Task::Emote(..)) {
             self.remove_encounter(name);
@@ -241,13 +244,23 @@ impl WorldState {
         if p.tutorial_step.is_some() {
             return;
         }
-        if let Some((_, Task::Emote(seq, at, tool))) = active(p) {
-            if seq == sequence && near(p.position, at) {
-                if p.equipment.iter().any(|s| s.id == tool && s.amount > 0) {
+        if let Some((_, Task::Emote(seq, at, tool, _))) = active(p) {
+            if seq == sequence && at.contains(p.position) {
+                if wears(p, tool) {
                     self.start_encounter(name, URI);
                 } else {
                     self.message(name, "Equip the item named on the clue first.");
                 }
+                return;
+            }
+        }
+        if let Some((id, Task::Emote(_, at, gear, Some(reply)))) = active(p) {
+            if reply == sequence
+                && at.contains(p.position)
+                && wears(p, gear)
+                && matches!(p.trails.encounter, Some(e) if e.npc == URI)
+            {
+                self.players.get_mut(name).unwrap().trails.second_emote = Some(id);
                 return;
             }
         }

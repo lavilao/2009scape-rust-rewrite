@@ -266,6 +266,7 @@ impl Player {
             teleblock_ticks: save.teleblock_ticks,
         };
         player.discover_music();
+        player.migrate_trails();
         player.trim_capes();
         player.recover_traps();
         player.current_hp = player.max_hp();

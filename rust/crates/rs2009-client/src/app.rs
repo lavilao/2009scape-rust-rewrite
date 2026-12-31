@@ -262,6 +262,9 @@ impl App {
     }
 
     fn return_to_menu(&mut self) {
+        if let Some(effects) = &self.effects {
+            effects.reset();
+        }
         // Dropping the session requests a graceful logout on the network thread.
         self.session = None;
         if let Some(game) = self.game.take() {
@@ -283,6 +286,9 @@ impl App {
         for event in session.poll() {
             match event {
                 SessionEvent::LoginOk { message, .. } => {
+                    if let Some(effects) = &self.effects {
+                        effects.reset();
+                    }
                     let mut game = GameState::new(
                         self.cache_dir.as_deref(),
                         self.world_name.clone(),

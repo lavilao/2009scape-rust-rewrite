@@ -1,6 +1,6 @@
-//! Catalogue metadata comes from the local cache. Playback is local only.
+//! Music catalog with local availability and reference unlock descriptions.
 use super::{Font, GameState, Screen, BLACK, CYAN, GOLD, GRAY, GREEN, WHITE};
-use crate::music_tracks::{area_track, JUKEBOX};
+use crate::music_tracks::{area_track, track_metadata, TrackMetadata, JUKEBOX};
 use rs2009_protocol::cache::DiskCache;
 mod catalogue;
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,6 +19,7 @@ pub(crate) struct Panel {
     pub(crate) playing: Option<u16>,
     page: usize,
     show_all: bool,
+    selected: Option<u16>,
 }
 impl Panel {
     pub(super) fn new(dir: Option<&std::path::Path>) -> Self {
@@ -45,6 +46,7 @@ impl Panel {
             playing: None,
             page: 0,
             show_all: false,
+            selected: None,
         }
     }
     pub(super) fn sync(&mut self, ids: BTreeSet<u16>) {
@@ -54,7 +56,13 @@ impl Panel {
                 .or_insert_with(|| format!("Track {id}"));
         }
         self.unlocked = ids;
+        if self.selected.is_some_and(|id| self.unlocked.contains(&id)) {
+            self.selected = None;
+        }
         self.page = self.page.min(self.last());
+    }
+    fn selected_hint(&self) -> Option<&'static TrackMetadata> {
+        track_metadata(self.selected?)
     }
     fn visible(&self) -> impl Iterator<Item = (&u16, &String)> {
         self.names
@@ -65,6 +73,7 @@ impl Panel {
         self.visible().count().saturating_sub(1) / GameState::JUKEBOX_ROWS
     }
     fn turn(&mut self, prev: bool) {
+        self.selected = None;
         self.page = if prev {
             self.page.saturating_sub(1)
         } else {
@@ -72,6 +81,7 @@ impl Panel {
         };
     }
     fn press(&mut self, x: i32, y: i32) -> Option<Mode> {
+        self.selected = None;
         if y < 26 && x >= 180 {
             self.show_all = !self.show_all;
             self.page = 0;
@@ -95,7 +105,12 @@ impl Panel {
         }
         let i = self.page * GameState::JUKEBOX_ROWS + ((y - FIRST) / ROW) as usize;
         let (&id, _) = self.visible().nth(i)?;
-        self.unlocked.contains(&id).then_some(Mode::Manual(id))
+        if self.unlocked.contains(&id) {
+            Some(Mode::Manual(id))
+        } else {
+            self.selected = Some(id);
+            None
+        }
     }
     pub(crate) fn requested(&self, x: u16, y: u16) -> Option<u16> {
         match self.mode {
@@ -121,11 +136,17 @@ impl GameState {
             self.jukebox.turn(up);
             return (true, None);
         }
+        let previous_selection = self.jukebox.selected;
         let mode = if right {
             None
         } else {
             self.jukebox.press(mouse.0 as i32 - x, mouse.1 as i32 - y)
         };
+        if self.jukebox.selected != previous_selection {
+            if let Some(entry) = self.jukebox.selected_hint() {
+                self.push_chat(&format!("{} ({})", entry.name, entry.unlock_hint));
+            }
+        }
         (true, mode)
     }
     pub(super) fn draw_music(&self, screen: &mut Screen, font: &mut Font) {
@@ -172,13 +193,17 @@ impl GameState {
         if matches!(j.mode, Mode::Manual(_)) {
             font.draw(screen, x + 183, y + 27, 13, GREEN, true, "Manual");
         }
-        let now = match j.playing {
-            Some(id) => format!(
-                "Playing   {}",
-                j.names.get(&id).map_or("Track", String::as_str)
-            ),
-            None if j.mode == Mode::Stopped => "Stopped".into(),
-            None => "Audio unavailable".into(),
+        let now = if let Some(entry) = j.selected_hint() {
+            format!("Locked ({})", entry.unlock_hint)
+        } else {
+            match j.playing {
+                Some(id) => format!(
+                    "Playing   {}",
+                    j.names.get(&id).map_or("Track", String::as_str)
+                ),
+                None if j.mode == Mode::Stopped => "Stopped".into(),
+                None => "Audio unavailable".into(),
+            }
         };
         let fit = font.fit_prefix(12, false, &now, w - 20);
         font.draw(screen, x + 10, y + 47, 12, WHITE, false, fit);
@@ -255,5 +280,21 @@ mod tests {
         }
         assert_eq!(j.page, 51);
         assert_eq!(j.press(20, FIRST + 4 * ROW), Some(Mode::Manual(667)));
+    }
+
+    #[test]
+    fn locked_selection_shows_reference_hint_without_requesting_playback() {
+        let mut panel = Panel::new(None);
+        panel.sync([0, 62].into());
+        panel.press(205, 10);
+        assert_eq!(panel.press(32, FIRST + ROW), None);
+        let hint = panel.selected_hint().unwrap();
+        assert_eq!(hint.id, 1);
+        assert_eq!(hint.name, "Iban");
+        assert_eq!(hint.unlock_hint, "at Iban's lair in the Underground Pass.");
+        assert_eq!(panel.mode, Mode::Auto);
+        panel.sync([0, 1, 62].into());
+        assert!(panel.selected_hint().is_none());
+        assert_eq!(panel.press(32, FIRST + ROW), Some(Mode::Manual(1)));
     }
 }

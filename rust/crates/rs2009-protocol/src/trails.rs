@@ -12,16 +12,17 @@ pub fn decode_emote(payload: &[u8]) -> Result<u16, &'static str> {
     ))
 }
 
-pub const EASY: u16 = 2677;
-pub const MEDIUM: u16 = 2801;
-pub const HARD: u16 = 2722;
+pub const EASY: u16 = 2679;
+pub const MEDIUM: u16 = 3616;
+pub const HARD: u16 = 2835;
 pub const EASY_CASKET: u16 = 2714;
-pub const MEDIUM_CASKET: u16 = 2802;
-pub const HARD_CASKET: u16 = 2724;
+pub const MEDIUM_CASKET: u16 = 2717;
+pub const HARD_CASKET: u16 = 2720;
 pub const SPADE: u16 = 952;
 pub const PUZZLE: u16 = 2795;
-pub const URI: u16 = 1777;
+pub const URI: u16 = 5141;
 pub const WIZARD: u16 = 1264;
+pub const ZAMORAK_WIZARD: u16 = 1007;
 pub const CHICKEN: u16 = 2465;
 pub const GENIE: u16 = 409;
 pub const OLD_MAN: u16 = 410;
@@ -31,8 +32,10 @@ pub const SANDWICHES: [u16; 3] = [6961, 6962, 6965];
 
 pub fn npc_label(id: u16) -> Option<&'static str> {
     Some(match id {
+        962 => "Jaraah",
         URI => "Uri",
         WIZARD => "Saradomin wizard",
+        ZAMORAK_WIZARD => "Zamorak wizard",
         CHICKEN => "Evil Chicken",
         GENIE => "Genie",
         OLD_MAN => "Mysterious Old Man",
@@ -47,7 +50,7 @@ pub fn casket(id: u16) -> bool {
 }
 
 pub fn scroll(id: u16) -> bool {
-    matches!(id, EASY | 2678 | MEDIUM | 2803 | 2805 | HARD | 2723 | 2725)
+    matches!(id, EASY | 2745 | MEDIUM | 2687 | 2813 | HARD | 3530)
 }
 
 pub fn action(id: u16) -> Option<&'static str> {
@@ -63,9 +66,9 @@ pub fn action(id: u16) -> Option<&'static str> {
 pub fn item_label(id: u16) -> Option<&'static str> {
     Some(match id {
         SPADE => "Spade",
-        EASY | 2678 => "Clue scroll (easy)",
-        MEDIUM | 2803 | 2805 => "Clue scroll (medium)",
-        HARD | 2723 | 2725 => "Clue scroll (hard)",
+        EASY | 2745 => "Clue scroll (easy)",
+        MEDIUM | 2687 | 2813 => "Clue scroll (medium)",
+        HARD | 3530 => "Clue scroll (hard)",
         PUZZLE => "Puzzle box",
         EASY_CASKET => "Casket (easy)",
         MEDIUM_CASKET => "Casket (medium)",
@@ -73,6 +76,12 @@ pub fn item_label(id: u16) -> Option<&'static str> {
         6961 => "Baguette",
         6962 => "Triangle sandwich",
         6965 => "Square sandwich",
+        1133 => "Studded body",
+        1075 => "Bronze platelegs",
+        1379 => "Staff",
+        1757 => "Brown apron",
+        1059 => "Leather gloves",
+        1061 => "Leather boots",
         2528 => "Lamp",
         1917 => "Beer",
         1971 => "Kebab",
@@ -92,6 +101,11 @@ pub fn item_label(id: u16) -> Option<&'static str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn anagram_actor_is_named_in_both_native_client_and_server() {
+        assert_eq!(npc_label(962), Some("Jaraah"));
+    }
+
     #[test]
     fn emote_sequence_is_exactly_two_bytes() {
         assert_eq!(emote(863), [128, 3, 95]);

@@ -904,6 +904,9 @@ pub struct WorldState {
     bank_notes: bank::Notes,
     crews: [skilling_games::Crew; 2],
     hexes: HashMap<u16, magic::Hex>,
+    spell_hits: Vec<magic::PendingHit>,
+    /// Invalidates launched hits when an NPC dies, respawns, or is removed.
+    npc_generations: HashMap<u16, u64>,
     social: social::Channels,
     competitions: Vec<competition::Match>,
     rt4_sessions: std::collections::HashSet<String>,
@@ -972,6 +975,8 @@ impl WorldState {
             bank_notes: bank::Notes::fallback(),
             crews: Default::default(),
             hexes: HashMap::new(),
+            spell_hits: Vec::new(),
+            npc_generations: HashMap::new(),
             social: Default::default(),
             competitions: Vec::new(),
             rt4_sessions: Default::default(),
@@ -1149,6 +1154,7 @@ impl WorldState {
     }
 
     pub fn detach_session(&mut self, username: &str) {
+        self.spell_hits.retain(|hit| hit.caster != username);
         self.rt4_sessions.remove(username);
         self.sessions.remove(username);
         self.social_logout(username);
@@ -1717,6 +1723,7 @@ impl WorldState {
     /// rest at the death tile under a 2-minute gravestone, clears conditions
     /// and respawns the player (#75).
     pub fn kill_player(&mut self, username: &str) {
+        self.spell_hits.retain(|hit| hit.caster != username);
         self.leave_competition(username);
         self.dismiss_follower(username);
         self.disarm_special(username);
@@ -2762,6 +2769,7 @@ impl WorldState {
             if let Some(at) = npc.respawn_at {
                 if tick >= at {
                     self.hexes.remove(&npc.index);
+                    *self.npc_generations.entry(npc.index).or_default() += 1;
                     npc.respawn_at = None;
                     npc.hp = npc.max_hp();
                     npc.poison_ticks = 0;
@@ -2796,6 +2804,7 @@ impl WorldState {
                     if npc.hp <= 0 {
                         npc.hp = 0;
                         npc.respawn_at = Some(tick + 16);
+                        *self.npc_generations.entry(npc.index).or_default() += 1;
                         npc.target = None;
                         removals.push(npc.index);
                         poison_deaths.push((npc.npc_id, npc.position, npc.poison_owner.take()));
@@ -2885,220 +2894,292 @@ impl WorldState {
         let mut quest_updates: Vec<(String, u8, u8)> = Vec::new();
         let mut quest_teleports: Vec<(String, Position)> = Vec::new();
 
-        let usernames: Vec<String> = self.players.keys().cloned().collect();
+        // Due projectiles retain the original target even after movement or
+        // a change to the caster's current combat selection.
+        let (due, pending): (Vec<_>, Vec<_>) = std::mem::take(&mut self.spell_hits)
+            .into_iter()
+            .partition(|hit| hit.at <= tick);
+        self.spell_hits = pending;
+        let actions = due
+            .into_iter()
+            .map(|hit| (hit.caster.clone(), Some(hit)))
+            .chain(self.players.keys().cloned().map(|name| (name, None)))
+            .collect::<Vec<_>>();
         let mut first_attacker: HashMap<u16, String> = HashMap::new();
-        for name in usernames {
+        for (name, pending_hit) in actions {
             let Some(player) = self.players.get_mut(&name) else {
                 continue;
             };
-            let Some(target_idx) = player.combat_target else {
+            if player.current_hp <= 0 {
+                continue;
+            }
+            if let Some(hit) = &pending_hit {
+                if hit.caster_uid != player.uid
+                    || self.npc_generations.get(&hit.target).copied().unwrap_or(0) != hit.generation
+                {
+                    continue;
+                }
+            }
+            let Some(target_idx) = pending_hit
+                .as_ref()
+                .map(|hit| hit.target)
+                .or(player.combat_target)
+            else {
                 continue;
             };
             let Some(npc) = self.npcs.iter().find(|n| n.index == target_idx) else {
-                player.combat_target = None;
+                if pending_hit.is_none() {
+                    player.combat_target = None;
+                }
                 continue;
             };
             if !npc.alive() {
-                player.combat_target = None;
+                if player.combat_target == Some(target_idx) {
+                    player.combat_target = None;
+                }
                 continue;
             }
             let npc_pos = npc.position;
             let npc_id = npc.npc_id;
-            // An assignment or protective gear can change between clicks.
-            if player.position.plane != npc_pos.plane {
-                player.combat_target = None;
-                continue;
-            }
-            if let Some(reason) = slayer::refusal(player, npc_id, &self.item_defs) {
-                chat.push((name.clone(), reason));
-                player.combat_target = None;
-                continue;
-            }
-            // single-way combat: only one player may fight an NPC unless the
-            // player stands in a multi-way zone (#75, upstream checkMulti)
-            if !crate::conditions::in_multi_combat(player.position) {
-                if let Some(other) = first_attacker.get(&target_idx) {
-                    if other != &name {
-                        chat.push((
-                            name.clone(),
-                            "Someone else is already fighting this.".to_string(),
-                        ));
-                        player.combat_target = None;
-                        continue;
-                    }
-                } else {
-                    first_attacker.insert(target_idx, name.clone());
-                }
-            }
-            let dist = chebyshev(&player.position, &npc_pos);
-            // combat style by equipment/spell selection (#48)
-            let style = combat_style(player, &self.item_defs);
-            // poisoned weapon severity (#75, upstream MeleeSwingHandler)
-            let mut weapon_poison = if style == CombatStyle::Melee {
-                player
-                    .equipment
-                    .iter()
-                    .find(|s| {
-                        self.item_defs
-                            .get(s.id)
-                            .is_some_and(|d| d.equipment_slot == crate::items::slot::WEAPON)
-                    })
-                    .and_then(|s| {
-                        crate::conditions::weapon_poison_severity(self.item_defs.name(s.id))
-                    })
-            } else {
-                None
-            };
-            if player.position.plane != npc_pos.plane {
-                player.combat_target = None;
-                continue;
-            }
-            let reach = match style {
-                CombatStyle::Melee => 1,
-                CombatStyle::Ranged => ranged::reach(player),
-                CombatStyle::Magic(_) => 8,
-            };
-            let map: &dyn TileMap = match &self.terrain {
-                Some(m) => m,
-                None => &OpenWorldMap,
-            };
-            if dist > reach
-                || (reach == 1 && !crate::movement::crossing_clear(map, player.position, npc_pos))
-            {
-                if player.freeze_ticks > 0 || self.tick_count < player.stunned_until {
-                    continue;
-                }
-                if let Some(next) = crate::movement::approach(map, player.position, npc_pos)
-                    .and_then(|path| path.first().copied())
-                {
-                    player_moves.push((name.clone(), next));
-                } else {
-                    player.combat_target = None;
-                    chat.push((name.clone(), "You can't reach that.".into()));
-                }
-                continue;
-            }
-            let special = Special::armed(player, style);
-            let instant = special == Some(Special::QuickSmash);
-            if player.combat_cooldown > 0 && !instant {
-                continue;
-            }
-            let mut shot = None;
-            let mut cast = None;
-            let (max, skill, sequence, speed) = match style {
-                CombatStyle::Melee => {
-                    let strength = player.skills.levels()[skill_id::STRENGTH];
-                    let boosted = if player.active_prayers & 0b010 != 0 {
-                        (strength as f64 * 1.15).round() as u8
-                    } else {
-                        strength
-                    };
-                    let max = crate::combat::max_hit(
-                        boosted,
-                        self.item_defs.strength_bonus(&player.equipment),
-                    );
-                    let max = slayer::melee_max_hit(player, npc_id, max);
-                    let maul = player.equipment.iter().any(|s| s.id == 4153);
-                    (
-                        max,
-                        skill_id::ATTACK,
-                        if maul { 1665 } else { 422 },
-                        if maul { 7 } else { 4 },
-                    )
-                }
-                CombatStyle::Ranged => {
-                    let volley = match ranged::prepare(player, &self.item_defs) {
-                        Ok(volley) => volley,
-                        Err(message) => {
-                            chat.push((name.clone(), message.into()));
-                            player.combat_target = None;
-                            if player.combat_settings.armed {
-                                player.combat_settings.armed = false;
-                                if let Some(tx) = self.sessions.get(&name) {
-                                    let _ = tx.send(player.combat_settings.frame().to_vec());
-                                }
-                            }
-                            continue;
-                        }
-                    };
-                    weapon_poison =
-                        crate::conditions::weapon_poison_severity(self.item_defs.name(volley.ammo));
-                    shot = Some(volley);
-                    (volley.max, skill_id::RANGED, volley.sequence, volley.speed)
-                }
-                CombatStyle::Magic(sp) => {
-                    if tick < player.next_cast {
-                        continue;
-                    }
-                    match magic::combat(player, sp, npc_id, tick) {
-                        Ok((spell, max)) => {
-                            spent_items.push(name.clone());
-                            xp_gains.push((name.clone(), skill_id::MAGIC, spell.xp));
-                            cast = Some(spell);
-                            (max, skill_id::MAGIC, spell.sequence, 5)
-                        }
-                        Err(reason) => {
-                            chat.push((name.clone(), reason.into()));
-                            player.combat_target = None;
-                            continue;
-                        }
-                    }
-                }
-            };
-            // Quick Smash is an extra strike and leaves the normal swing timer running.
-            if !instant {
-                player.combat_cooldown = speed;
-            }
-            let mut rng = rand::thread_rng();
-            let drain = self.hexes.get(&target_idx).map_or(0, |h| h.defence);
-            let hits = if shot.is_some() || special.is_some() {
-                ranged::roll_hits(
-                    player,
-                    &self.item_defs,
-                    f64::from(crate::npcdata::stats(npc_id).map_or(1, |n| n.defence))
-                        * (1.0 - f64::from(drain) / 100.0),
-                    max,
-                    shot,
-                    special,
-                    &mut rng,
+            let (style, skill, cast, dmg, weapon_poison) = if let Some(hit) = pending_hit {
+                (
+                    CombatStyle::Magic(0),
+                    skill_id::MAGIC,
+                    Some(hit.spell),
+                    hit.damage.min(npc.hp.max(0) as u32),
+                    None,
                 )
             } else {
-                // Ordinary strikes use a single damage roll. Reduced Defence
-                // gives a matching chance to retry an otherwise missed hit.
-                let mut hit = rng.gen_range(0..=max);
-                if hit == 0 && drain > 0 && rng.gen_ratio(u32::from(drain), 100) {
-                    hit = rng.gen_range(0..=max);
+                // An assignment or protective gear can change between clicks.
+                if player.position.plane != npc_pos.plane {
+                    player.combat_target = None;
+                    continue;
                 }
-                [hit, 0]
-            };
-            if let Some(volley) = shot {
-                if let Some(drop) = volley.consume(player, &self.item_defs, &mut rng) {
-                    if !map.flags(npc_pos.x, npc_pos.y, npc_pos.plane).blocked {
-                        ammo_drops.push((drop, npc_pos));
+                if let Some(reason) = slayer::refusal(player, npc_id, &self.item_defs) {
+                    chat.push((name.clone(), reason));
+                    player.combat_target = None;
+                    continue;
+                }
+                // single-way combat: only one player may fight an NPC unless the
+                // player stands in a multi-way zone (#75, upstream checkMulti)
+                if !crate::conditions::in_multi_combat(player.position) {
+                    if let Some(other) = first_attacker.get(&target_idx) {
+                        if other != &name {
+                            chat.push((
+                                name.clone(),
+                                "Someone else is already fighting this.".to_string(),
+                            ));
+                            player.combat_target = None;
+                            continue;
+                        }
+                    } else {
+                        first_attacker.insert(target_idx, name.clone());
                     }
                 }
-                spent_items.push(name.clone());
-            }
-            if let Some(spec) = special {
-                player.combat_settings.armed = false;
-                player.combat_settings.energy -= spec.cost();
-                if let Some(tx) = self.sessions.get(&name) {
-                    let _ = tx.send(player.combat_settings.frame().to_vec());
+                let dist = chebyshev(&player.position, &npc_pos);
+                // combat style by equipment/spell selection (#48)
+                let style = combat_style(player, &self.item_defs);
+                // poisoned weapon severity (#75, upstream MeleeSwingHandler)
+                let mut weapon_poison = if style == CombatStyle::Melee {
+                    player
+                        .equipment
+                        .iter()
+                        .find(|s| {
+                            self.item_defs
+                                .get(s.id)
+                                .is_some_and(|d| d.equipment_slot == crate::items::slot::WEAPON)
+                        })
+                        .and_then(|s| {
+                            crate::conditions::weapon_poison_severity(self.item_defs.name(s.id))
+                        })
+                } else {
+                    None
+                };
+                if player.position.plane != npc_pos.plane {
+                    player.combat_target = None;
+                    continue;
                 }
-                chat.push((name.clone(), format!("You use {}!", spec.label())));
-            }
-            let dmg = if cast.is_some() || shot.is_some() || special.is_some() {
-                (hits[0] + hits[1]).min(npc.hp.max(0) as u32)
-            } else {
-                hits[0]
+                let reach = match style {
+                    CombatStyle::Melee => 1,
+                    CombatStyle::Ranged => ranged::reach(player),
+                    CombatStyle::Magic(_) => 8,
+                };
+                let map: &dyn TileMap = match &self.terrain {
+                    Some(m) => m,
+                    None => &OpenWorldMap,
+                };
+                if dist > reach
+                    || (reach == 1
+                        && !crate::movement::crossing_clear(map, player.position, npc_pos))
+                {
+                    if player.freeze_ticks > 0 || self.tick_count < player.stunned_until {
+                        continue;
+                    }
+                    if let Some(next) = crate::movement::approach(map, player.position, npc_pos)
+                        .and_then(|path| path.first().copied())
+                    {
+                        player_moves.push((name.clone(), next));
+                    } else {
+                        player.combat_target = None;
+                        chat.push((name.clone(), "You can't reach that.".into()));
+                    }
+                    continue;
+                }
+                let special = Special::armed(player, style);
+                let instant = special == Some(Special::QuickSmash);
+                if player.combat_cooldown > 0 && !instant {
+                    continue;
+                }
+                let mut shot = None;
+                let mut cast = None;
+                let (max, skill, sequence, speed) = match style {
+                    CombatStyle::Melee => {
+                        let strength = player.skills.levels()[skill_id::STRENGTH];
+                        let boosted = if player.active_prayers & 0b010 != 0 {
+                            (strength as f64 * 1.15).round() as u8
+                        } else {
+                            strength
+                        };
+                        let max = crate::combat::max_hit(
+                            boosted,
+                            self.item_defs.strength_bonus(&player.equipment),
+                        );
+                        let max = slayer::melee_max_hit(player, npc_id, max);
+                        let maul = player.equipment.iter().any(|s| s.id == 4153);
+                        (
+                            max,
+                            skill_id::ATTACK,
+                            if maul { 1665 } else { 422 },
+                            if maul { 7 } else { 4 },
+                        )
+                    }
+                    CombatStyle::Ranged => {
+                        let volley = match ranged::prepare(player, &self.item_defs) {
+                            Ok(volley) => volley,
+                            Err(message) => {
+                                chat.push((name.clone(), message.into()));
+                                player.combat_target = None;
+                                if player.combat_settings.armed {
+                                    player.combat_settings.armed = false;
+                                    if let Some(tx) = self.sessions.get(&name) {
+                                        let _ = tx.send(player.combat_settings.frame().to_vec());
+                                    }
+                                }
+                                continue;
+                            }
+                        };
+                        weapon_poison = crate::conditions::weapon_poison_severity(
+                            self.item_defs.name(volley.ammo),
+                        );
+                        shot = Some(volley);
+                        (volley.max, skill_id::RANGED, volley.sequence, volley.speed)
+                    }
+                    CombatStyle::Magic(sp) => {
+                        if tick < player.next_cast {
+                            continue;
+                        }
+                        match magic::combat(player, sp, npc_id, tick) {
+                            Ok((spell, max)) => {
+                                spent_items.push(name.clone());
+                                xp_gains.push((name.clone(), skill_id::MAGIC, spell.xp));
+                                cast = Some(spell);
+                                (max, skill_id::MAGIC, spell.sequence, 5)
+                            }
+                            Err(reason) => {
+                                chat.push((name.clone(), reason.into()));
+                                player.combat_target = None;
+                                continue;
+                            }
+                        }
+                    }
+                };
+                // Quick Smash is an extra strike and leaves the normal swing timer running.
+                if !instant {
+                    player.combat_cooldown = speed;
+                }
+                let mut rng = rand::thread_rng();
+                let drain = self.hexes.get(&target_idx).map_or(0, |h| h.defence);
+                let hits = if shot.is_some() || special.is_some() {
+                    ranged::roll_hits(
+                        player,
+                        &self.item_defs,
+                        f64::from(crate::npcdata::stats(npc_id).map_or(1, |n| n.defence))
+                            * (1.0 - f64::from(drain) / 100.0),
+                        max,
+                        shot,
+                        special,
+                        &mut rng,
+                    )
+                } else {
+                    // Ordinary strikes use a single damage roll. Reduced Defence
+                    // gives a matching chance to retry an otherwise missed hit.
+                    let mut hit = rng.gen_range(0..=max);
+                    if hit == 0 && drain > 0 && rng.gen_ratio(u32::from(drain), 100) {
+                        hit = rng.gen_range(0..=max);
+                    }
+                    [hit, 0]
+                };
+                if let Some(volley) = shot {
+                    if let Some(drop) = volley.consume(player, &self.item_defs, &mut rng) {
+                        if !map.flags(npc_pos.x, npc_pos.y, npc_pos.plane).blocked {
+                            ammo_drops.push((drop, npc_pos));
+                        }
+                    }
+                    spent_items.push(name.clone());
+                }
+                if let Some(spec) = special {
+                    player.combat_settings.armed = false;
+                    player.combat_settings.energy -= spec.cost();
+                    if let Some(tx) = self.sessions.get(&name) {
+                        let _ = tx.send(player.combat_settings.frame().to_vec());
+                    }
+                    chat.push((name.clone(), format!("You use {}!", spec.label())));
+                }
+                let dmg = if cast.is_some() || shot.is_some() || special.is_some() {
+                    (hits[0] + hits[1]).min(npc.hp.max(0) as u32)
+                } else {
+                    hits[0]
+                };
+                let audio = cast.and_then(|spell| {
+                    magic::combat_audio(spell, player.position, npc_pos, dmg > 0)
+                });
+                animations.push((
+                    name.clone(),
+                    special.map_or(sequence, Special::sequence),
+                    audio,
+                ));
+                if let Some(spell) = cast {
+                    // CombatPulse.addExperience runs at launch, before the delayed
+                    // impact. Use the launch-time HP cap from MagicSwingHandler.
+                    if dmg > 0 {
+                        xp_gains.push((name.clone(), skill_id::MAGIC, f64::from(dmg) * 2.0));
+                        xp_gains.push((
+                            name.clone(),
+                            skill_id::HITPOINTS,
+                            f64::from(dmg) * 4.0 / 3.0,
+                        ));
+                    }
+                    self.spell_hits.push(magic::PendingHit {
+                        caster: name.clone(),
+                        caster_uid: player.uid,
+                        target: target_idx,
+                        generation: self.npc_generations.get(&target_idx).copied().unwrap_or(0),
+                        spell,
+                        damage: dmg,
+                        at: tick + magic::hit_delay(spell, player.position, npc_pos),
+                    });
+                    // MagicSwingHandler.adjustBattleState fires spell effects
+                    // at launch, before the delayed HP impact.
+                    let npc = self
+                        .npcs
+                        .iter_mut()
+                        .find(|n| n.index == target_idx)
+                        .expect("npc exists");
+                    magic::impact(player, npc, spell, dmg, tick, &mut self.hexes);
+                    continue;
+                }
+                (style, skill, cast, dmg, weapon_poison)
             };
-            let audio = cast
-                .and_then(|spell| magic::combat_audio(spell, player.position, npc_pos, dmg > 0));
-            animations.push((
-                name.clone(),
-                special.map_or(sequence, Special::sequence),
-                audio,
-            ));
             let def = npc_def(npc_id);
             // land the hit on the NPC
             let (npc_died, hp_after) = {
@@ -3108,11 +3189,8 @@ impl WorldState {
                     .find(|n| n.index == target_idx)
                     .expect("npc exists");
                 npc.hp -= dmg as i16;
-                if let Some(spell) = cast {
-                    magic::impact(player, npc, spell, dmg, tick, &mut self.hexes);
-                }
                 if player.follower.is_some() {
-                    if let Some(line) = summoning::assist(player, npc, tick, rng.gen()) {
+                    if let Some(line) = summoning::assist(player, npc, tick, rand::random()) {
                         chat.push((name.clone(), line));
                     }
                 }
@@ -3141,21 +3219,22 @@ impl WorldState {
                     name.clone(),
                     format!("You {verb} the {} for {dmg} damage.", def.name),
                 ));
-                if cast.is_some() {
-                    xp_gains.push((name.clone(), skill, dmg as f64 * 2.0));
-                } else if style == CombatStyle::Ranged
+                if cast.is_none()
+                    && style == CombatStyle::Ranged
                     && player.combat_settings.stance == packets::Stance::LongRange
                 {
                     xp_gains.push((name.clone(), skill_id::DEFENCE, dmg as f64 * 2.0));
                     xp_gains.push((name.clone(), skill, dmg as f64 * 2.0));
-                } else {
+                } else if cast.is_none() {
                     xp_gains.push((name.clone(), skill, dmg as f64 * 4.0));
                 }
-                xp_gains.push((
-                    name.clone(),
-                    rs2009_protocol::packets::skill_id::HITPOINTS,
-                    (dmg as f64 * 4.0) / 3.0,
-                ));
+                if cast.is_none() {
+                    xp_gains.push((
+                        name.clone(),
+                        rs2009_protocol::packets::skill_id::HITPOINTS,
+                        (dmg as f64 * 4.0) / 3.0,
+                    ));
+                }
             } else if let Some(spell) = cast.filter(|_| player.spell == 255) {
                 chat.push((
                     name.clone(),
@@ -3195,6 +3274,7 @@ impl WorldState {
                     .expect("npc exists");
                 npc.hp = 0;
                 npc.respawn_at = Some(tick + 16);
+                *self.npc_generations.entry(target_idx).or_default() += 1;
                 npc.target = None;
                 removals.push(target_idx);
                 self.slayer_kill(&name, npc_id);
@@ -3251,7 +3331,9 @@ impl WorldState {
             // any player whose NPC died stops fighting
             if npc_died {
                 if let Some(player) = self.players.get_mut(&name) {
-                    player.combat_target = None;
+                    if player.combat_target == Some(target_idx) {
+                        player.combat_target = None;
+                    }
                 }
             }
         }
@@ -7365,6 +7447,7 @@ impl WorldState {
         };
         // Make sure the spawn chunks are loaded for the fresh position.
         let (px, py) = (player.position.x, player.position.y);
+        self.spell_hits.retain(|hit| hit.caster != display_name);
         self.players.insert(display_name.clone(), player);
         self.restore_encounter(&display_name);
         if let Some(map) = &mut self.terrain {
@@ -11376,5 +11459,14 @@ mod tests {
         assert!(world_npc_spawns().iter().any(|s| {
             s.npc_id == crate::conditions::POISON_SPIDER_ID && s.position == p3(3088, 9945, 0)
         }));
+    }
+
+    #[test]
+    fn jaraah_has_the_normal_talk_action_and_original_spawn() {
+        assert!(is_talkable(962));
+        assert_eq!(npc_def(962).name, "Jaraah");
+        assert!(world_npc_spawns()
+            .iter()
+            .any(|spawn| spawn.npc_id == 962 && spawn.position == p3(3362, 3276, 0)));
     }
 }

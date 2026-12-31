@@ -431,8 +431,9 @@ fn native_elemental_cast_emits_one_explicit_action_and_no_generic_sequence() {
         ),
         (711, 220, 20, 110, 1)
     );
-    let hp = w.npcs.iter().find(|n| n.index == id).unwrap().hp;
-    assert_eq!(action.impact_sound, if hp < 100 { 221 } else { 227 });
+    assert_eq!(w.npcs.iter().find(|n| n.index == id).unwrap().hp, 100);
+    let hit = w.spell_hits.last().unwrap();
+    assert_eq!(action.impact_sound, if hit.damage > 0 { 221 } else { 227 });
     assert!(!frames
         .iter()
         .any(|frame| frame[0] == packets::OPCODE_PLAYER_SEQUENCE));
@@ -441,4 +442,209 @@ fn native_elemental_cast_emits_one_explicit_action_and_no_generic_sequence() {
     }
     assert!(!std::iter::from_fn(|| rx.try_recv().ok())
         .any(|frame| frame[0] == packets::OPCODE_SPELL_SEQUENCE));
+}
+
+fn launch_at_distance(distance: u16) -> (WorldState, u16, PendingHit) {
+    launch_with_hitpoints(distance, 100)
+}
+
+fn launch_with_hitpoints(distance: u16, hp: i16) -> (WorldState, u16, PendingHit) {
+    let mut w = world(99);
+    let npc = w.npcs.iter_mut().find(|n| n.npc_id == 1).unwrap();
+    npc.hp = hp;
+    npc.wander_cooldown = 200;
+    let (id, pos) = (npc.index, npc.position);
+    w.npcs.retain(|npc| npc.index == id);
+    player(&mut w).position = Position {
+        x: pos.x + distance,
+        ..pos
+    };
+    pack(&mut w, &[(556, 1), (558, 1)]);
+    cast(&mut w, "Wind Strike");
+    assert!(w.attack_npc(USER, id));
+    w.step_tick();
+    let hit = w.spell_hits.last().unwrap().clone();
+    (w, id, hit)
+}
+
+#[test]
+fn damage_waits_for_reference_tick_and_retains_target_after_movement() {
+    let (mut w, id, hit) = launch_at_distance(3);
+    assert_eq!(hit.at, 5);
+    assert_eq!(w.npcs[0].hp, 100);
+    // Keep damage deterministic while exercising the real cast and tick path.
+    w.spell_hits[0].damage = 7;
+    let xp_at_launch = w.players[USER].skills.xp;
+    player(&mut w).position.x += 40;
+    player(&mut w).combat_target = None;
+    player(&mut w).spell = 255;
+    w.npcs[0].position.y += 2;
+    while w.tick_count < hit.at - 1 {
+        w.step_tick();
+        assert_eq!(w.npcs[0].hp, 100);
+    }
+    w.step_tick();
+    assert_eq!(w.npcs[0].index, id);
+    assert_eq!(w.npcs[0].hp, 93);
+    assert_eq!(w.players[USER].skills.xp, xp_at_launch);
+    assert!(w.spell_hits.is_empty());
+    w.step_tick();
+    assert_eq!(w.npcs[0].hp, 93);
+}
+
+#[test]
+fn magic_experience_is_awarded_once_at_launch() {
+    let (mut w, _, hit) = launch_at_distance(3);
+    let spell = hit.spell;
+    assert_eq!(
+        w.players[USER].skills.xp[MAGIC],
+        xp_for_level(99) + spell.xp.round() as u32 + hit.damage * 2
+    );
+    assert_eq!(
+        w.players[USER].skills.xp[skill_id::HITPOINTS],
+        xp_for_level(10) + (f64::from(hit.damage) * 4.0 / 3.0).round() as u32
+    );
+    let xp = w.players[USER].skills.xp;
+    player(&mut w).combat_target = None;
+    while w.tick_count <= hit.at {
+        w.step_tick();
+    }
+    assert_eq!(w.players[USER].skills.xp, xp);
+}
+
+#[test]
+fn launch_damage_and_experience_are_capped_to_current_target_hitpoints() {
+    let (w, _, hit) = launch_with_hitpoints(3, 1);
+    assert!(hit.damage <= 1);
+    assert_eq!(w.npcs[0].hp, 1);
+    assert_eq!(
+        w.players[USER].skills.xp[MAGIC],
+        xp_for_level(99) + hit.spell.xp.round() as u32 + hit.damage * 2
+    );
+}
+
+#[test]
+fn all_spell_tiers_use_euclidean_travel_time_and_blitz_adds_one_tick() {
+    let from = Position {
+        x: 3200,
+        y: 3200,
+        plane: 0,
+    };
+    for (dx, dy, ticks) in [
+        (0, 0, 2),
+        (1, 0, 3),
+        (2, 0, 3),
+        (2, 2, 4),
+        (3, 4, 5),
+        (8, 8, 8),
+    ] {
+        let target = Position {
+            x: from.x + dx,
+            y: from.y + dy,
+            ..from
+        };
+        for name in [
+            "Wind Strike",
+            "Curse",
+            "Bind",
+            "Blood Barrage",
+            "Ice Blitz",
+            "Smoke Blitz",
+        ] {
+            let spell = SPELLS[lookup(name).unwrap()];
+            assert_eq!(
+                hit_delay(spell, from, target),
+                ticks + u64::from(name.ends_with("Blitz"))
+            );
+        }
+    }
+}
+
+#[test]
+fn dead_and_respawned_npc_cannot_receive_a_previous_lifes_projectile() {
+    let (mut w, _, hit) = launch_at_distance(8);
+    player(&mut w).combat_target = None;
+    w.spell_hits[0].damage = 7;
+    w.npcs[0].hp = 1;
+    w.npcs[0].poison_severity = 20;
+    w.npcs[0].poison_ticks = 1;
+    w.step_tick();
+    assert!(!w.npcs[0].alive());
+    w.npcs[0].respawn_at = Some(w.tick_count + 1);
+    w.step_tick();
+    assert!(w.npcs[0].alive());
+    let hp = w.npcs[0].hp;
+    while w.tick_count <= hit.at {
+        w.step_tick();
+    }
+    assert_eq!(w.npcs[0].hp, hp);
+    assert!(w.spell_hits.is_empty());
+}
+
+#[test]
+fn removed_encounter_index_can_be_reused_without_receiving_old_spell_damage() {
+    let (mut w, id, hit) = launch_at_distance(3);
+    let replacement = w.npcs[0].clone();
+    w.spell_hits[0].damage = 7;
+    player(&mut w).encounter_index = Some(id);
+    w.remove_encounter(USER);
+    assert!(w.npcs.is_empty());
+    w.npcs.push(replacement);
+    while w.tick_count <= hit.at {
+        w.step_tick();
+    }
+    assert_eq!(w.npcs[0].hp, 100);
+}
+
+#[test]
+fn caster_death_logout_and_disconnect_cancel_launched_projectiles() {
+    for reason in ["death", "logout", "disconnect"] {
+        let (mut w, _, hit) = launch_at_distance(3);
+        w.spell_hits[0].damage = 7;
+        match reason {
+            "death" => w.kill_player(USER),
+            "logout" => {
+                w.logout_player(USER).unwrap();
+                w.login_player(USER, "pw").unwrap();
+            }
+            _ => w.detach_session(USER),
+        }
+        if let Some(p) = w.players.get_mut(USER) {
+            p.combat_target = None;
+        }
+        assert!(w.spell_hits.is_empty());
+        while w.tick_count <= hit.at {
+            w.step_tick();
+        }
+        assert_eq!(w.npcs[0].hp, 100, "{reason}");
+    }
+}
+
+#[test]
+fn simultaneous_lethal_impacts_resolve_death_drops_and_kill_experience_once() {
+    let (mut w, id, mut hit) = launch_at_distance(3);
+    player(&mut w).combat_target = None;
+    w.npcs[0].hp = 5;
+    hit.damage = 5;
+    w.spell_hits = vec![hit.clone(), hit.clone()];
+    let xp = w.players[USER].skills.xp;
+    let def = super::super::npc_def(w.npcs[0].npc_id);
+    while w.tick_count < hit.at {
+        w.step_tick();
+    }
+    assert!(!w.npcs[0].alive());
+    assert_eq!(w.npcs[0].hp, 0);
+    assert_eq!(w.npc_generations[&id], 1);
+    assert_eq!(
+        w.ground_items
+            .iter()
+            .filter(|item| item.item_id == super::super::ITEM_BONES)
+            .count(),
+        1
+    );
+    assert_eq!(
+        w.players[USER].skills.xp[MAGIC],
+        xp[MAGIC] + (def.xp * 4.0).round() as u32
+    );
+    assert!(w.spell_hits.is_empty());
 }

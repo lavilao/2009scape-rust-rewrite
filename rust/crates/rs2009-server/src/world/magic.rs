@@ -482,6 +482,26 @@ pub(super) fn combat(p: &mut Player, spell: u8, npc: u16, tick: u64) -> Result<(
     Ok((spell, max))
 }
 
+/// A launch-time damage roll tied to one NPC incarnation.
+#[derive(Clone, Debug)]
+pub(super) struct PendingHit {
+    pub caster: String,
+    pub caster_uid: i64,
+    pub target: u16,
+    pub generation: u64,
+    pub spell: Spell,
+    pub damage: u32,
+    pub at: u64,
+}
+
+/// MagicSwingHandler measures Euclidean distance at launch. CombatPulse
+/// visualizes at T - 1 and applies damage at T (reference 88f3482b).
+pub(super) fn hit_delay(spell: Spell, from: Position, target: Position) -> u64 {
+    let dx = f64::from(from.x.abs_diff(target.x));
+    let dy = f64::from(from.y.abs_diff(target.y));
+    2 + (dx.hypot(dy) * 0.5).ceil() as u64 + u64::from(spell.name.ends_with("Blitz"))
+}
+
 /// Elemental spell audio from AirSpell, WaterSpell, EarthSpell and FireSpell
 /// at reference revision 88f3482b. CombatSpell adds 20 client cycles to each
 /// sound. MagicSwingHandler returns 2 + ceil(Euclidean distance / 2) ticks.
@@ -489,7 +509,6 @@ pub(super) fn combat(p: &mut Player, spell: u8, npc: u16, tick: u64) -> Result<(
 /// on the following tick. Each server tick is 30 client cycles.
 /// Native combat has no separate accuracy flag. Zero damage selects splash,
 /// including accurate zero-damage hits that the reference can distinguish.
-/// This schedules audio only. Native combat still resolves damage immediately.
 pub(super) fn combat_audio(
     spell: Spell,
     from: Position,
@@ -515,9 +534,7 @@ pub(super) fn combat_audio(
         "Fire Wave" => 162,
         _ => return None,
     };
-    let dx = f64::from(from.x.abs_diff(target.x));
-    let dy = f64::from(from.y.abs_diff(target.y));
-    let visual_ticks = 1 + (dx.hypot(dy) * 0.5).ceil() as u16;
+    let visual_ticks = (hit_delay(spell, from, target) - 1) as u16;
     Some(rs2009_protocol::packets::SpellSequence {
         sequence: spell.sequence,
         cast_sound,

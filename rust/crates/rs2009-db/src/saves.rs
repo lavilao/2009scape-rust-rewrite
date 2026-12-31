@@ -153,7 +153,12 @@ pub struct Summoning {
 
 /// Scroll items encode the route and step. Auxiliary progress belongs to the player.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Trails {
+    pub catalog_version: u8,
+    pub defeated_clue: Option<u16>,
+    pub encounter_clue: Option<u16>,
+    pub second_emote: Option<u16>,
     pub read: Option<u16>,
     pub puzzle: Option<[u8; 9]>,
     pub wizard_defeated: bool,
@@ -726,5 +731,24 @@ mod tests {
         assert_eq!(save.levels[3], 10, "hitpoints");
         assert_eq!(save.run_energy, 100);
         assert!(!save.inventory.is_empty(), "starter kit present");
+    }
+}
+
+#[cfg(test)]
+mod trail_compatibility_tests {
+    use super::*;
+
+    #[test]
+    fn previous_trail_save_defaults_new_catalog_fields() {
+        let old = r#"{"read":2725,"puzzle":[1,2,3,4,5,6,7,0,8],"wizard_defeated":true,"completed":[1,2,3],"skill_ticks_left":17,"encounter":null}"#;
+        let trails: Trails = serde_json::from_str(old).unwrap();
+        assert_eq!(trails.catalog_version, 0);
+        assert_eq!(trails.read, Some(2725));
+        assert!(trails.wizard_defeated);
+        assert_eq!(trails.defeated_clue, None);
+        assert_eq!(trails.encounter_clue, None);
+        assert_eq!(trails.second_emote, None);
+        let json = serde_json::to_string(&trails).unwrap();
+        assert_eq!(serde_json::from_str::<Trails>(&json).unwrap(), trails);
     }
 }

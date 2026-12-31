@@ -484,6 +484,9 @@ impl Effects {
     pub(crate) fn volume(&self, value: u8) {
         set_volume(&self.shared, value);
     }
+    pub(crate) fn reset(&self) {
+        let _ = self.tx.send(vec![Command::Reset]);
+    }
     pub(crate) fn on_event(&self, game: &GameState, event: &SessionEvent, level_up: bool) {
         if let SessionEvent::Options(options) = event {
             self.volume(options.effects);

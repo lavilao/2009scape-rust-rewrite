@@ -22,7 +22,9 @@ class SelectionTests(unittest.TestCase):
 
     def test_default_selection_contains_every_footer_state_and_no_music(self):
         indexes, selected = FETCH.selection()
-        self.assertEqual(indexes, [4, 8, 13, 255])
+        self.assertEqual(indexes, [3, 4, 8, 13, 255])
+        self.assertIn((3, 548), selected)
+        self.assertIn((8, 907), selected)
         self.assertTrue(set((8, group) for group in range(1017, 1026)) <= set(selected))
         self.assertTrue(all(index not in (6, 11) for index, _ in selected))
 

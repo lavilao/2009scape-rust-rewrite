@@ -2,7 +2,7 @@
 """Fetch selected original HUD sprites and action effects using HTTP Range.
 
 Requires a trusted local Git checkout of 2009Scape, including its LFS pointers.
-Only indexes 4, 8, 13 and 255 and their selected sectors are requested. The sparse
+Only indexes 3, 4, 8, 13 and 255 and their selected sectors are requested. The sparse
 dat2 output contains holes for all other sectors. No full dat2 is downloaded.
 """
 
@@ -19,7 +19,7 @@ from pathlib import Path
 
 REVISION = '88f3482b0f86f9d8e22bab6172950c664d512d33'
 BATCH_URL = 'https://gitlab.com/2009scape/2009scape.git/info/lfs/objects/batch'
-HUD = [169, 423, 494, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1024, 1025, 1129, 1130, 1186,
+HUD = [169, 423, 494, 907, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1024, 1025, 1129, 1130, 1186,
        1197, 1198, 1200, 1206, 1208, 1209, 1244, 1245, 1457]
 # Named non-musical effects used by doors, configured weapon attacks, gathering
 # and cooking. These are oscillator definitions from index 4.
@@ -77,10 +77,10 @@ def selection(sprite_groups=None):
         if not sprite_groups or any(not 0 <= group <= 65535 for group in sprite_groups):
             raise ValueError('Sprite group must fit the cache sector header')
         return [8, 255], [(255, 8)] + [(8, group) for group in dict.fromkeys(sprite_groups)]
-    selected = [(255, group) for group in (4, 8, 13)]
-    selected += [(13, 494)]
+    selected = [(255, group) for group in (3, 4, 8, 13)]
+    selected += [(3, 548), (13, 494)]
     selected += [(8, group) for group in HUD] + [(4, group) for group in EFFECTS]
-    return [4, 8, 13, 255], selected
+    return [3, 4, 8, 13, 255], selected
 
 
 def main():

@@ -18,27 +18,36 @@ fn trails_emote_visitor_dig_and_casket_over_tcp() {
         IronManMode::None,
     )
     .unwrap();
-    let save = PlayerSave {
-        position: rs2009_server::world::SPAWN,
+    let start = rs2009_db::saves::Position {
+        x: 2600,
+        y: 3280,
+        plane: 0,
+    };
+    let mut save = PlayerSave {
+        position: start,
         trails: Trails {
             encounter: Some(Encounter {
                 npc: LADY,
-                position: rs2009_server::world::SPAWN,
+                position: start,
                 hp: 0,
                 ticks: 200,
                 choice: 1,
             }),
             ..Trails::default()
         },
-        equipment: vec![ItemStack {
-            id: 1351,
-            amount: 1,
-        }],
-        inventory: [MEDIUM, EASY, SPADE]
+        equipment: [1133, 1075, 1379]
             .map(|id| ItemStack { id, amount: 1 })
             .to_vec(),
+        inventory: [EASY, SPADE].map(|id| ItemStack { id, amount: 1 }).to_vec(),
         ..PlayerSave::default()
     };
+    for skill in [
+        rs2009_protocol::packets::skill_id::DEFENCE,
+        rs2009_protocol::packets::skill_id::RANGED,
+    ] {
+        save.levels[skill] = 20;
+        save.xp[skill] = rs2009_server::skills::xp_for_level(20) as i32;
+    }
     store_save(&db, account.uid, &save).unwrap();
     let server = rt.block_on(boot_with_db(db));
     let mut peer = Peer::connect(server.ports.0, "tracker");
@@ -77,14 +86,14 @@ fn trails_emote_visitor_dig_and_casket_over_tcp() {
             action: client::game::item_action_for(id),
         })
     };
-    click(&peer, MEDIUM);
+    click(&peer, EASY);
     peer.wait(
-        |e| matches!(e,SessionEvent::Dialogue(d) if d.line.contains("Wave")),
+        |e| matches!(e,SessionEvent::Dialogue(d) if d.line.contains("Blow a raspberry at the monkey cage")),
         10,
     )
-    .expect("emote hint");
+    .expect("original easy emote hint");
     peer.send(Command::DialogueChoice(0));
-    peer.send(Command::Emote(863));
+    peer.send(Command::Emote(2110));
     let Some(SessionEvent::NpcUpdate(uri)) = peer.wait(
         |e| matches!(e,SessionEvent::NpcUpdate(n) if n.npc_id==URI),
         10,
@@ -100,47 +109,48 @@ fn trails_emote_visitor_dig_and_casket_over_tcp() {
     .expect("Uri's response");
     peer.send(Command::DialogueChoice(0));
     peer.wait(
-        |e| matches!(e,SessionEvent::Inventory(items) if items.iter().any(|s|s.item_id==2803)),
+        |e| matches!(e,SessionEvent::Inventory(items) if items.iter().any(|s|s.item_id==2745)),
         10,
     )
-    .expect("next medium scroll");
+    .expect("original Wizards' Tower map scroll");
     peer.wait(
         |e| matches!(e, SessionEvent::Dialogue(d) if d.name.is_empty()),
         10,
     )
     .expect("closing Uri's dialogue");
-    click(&peer, EASY);
+    assert_eq!(peer.count(EASY), 0);
+    click(&peer, 2745);
     peer.wait(
-        |e| matches!(e,SessionEvent::Dialogue(d) if d.line.contains("ORE MO")),
+        |e| matches!(e,SessionEvent::Dialogue(d) if d.line.contains("Wizards' Tower island")),
         10,
     )
-    .expect("anagram hint");
+    .expect("original map destination");
     peer.send(Command::DialogueChoice(0));
-    let walk = |peer: &mut Peer, x: u16, y: u16| {
+    // Use the existing public home command, then ordinary walking packets.
+    // The cache-free integration world does not validate original terrain.
+    peer.send(Command::Chat("::home".into()));
+    peer.wait(
+        |e| {
+            matches!(
+                e,
+                SessionEvent::PlayerPos {
+                    x: 3222,
+                    y: 3218,
+                    ..
+                }
+            )
+        },
+        10,
+    )
+    .expect("return home");
+    for (x, y) in [(3180, 3180), (3140, 3152), (3110, 3152)] {
         peer.send(Command::Walk { x, y, run: true });
         peer.wait(
             |e| matches!(e, SessionEvent::PlayerPos{x:px,y:py,..} if (*px,*py)==(x,y)),
-            15,
+            45,
         )
-        .expect("arrive at the clue location");
-    };
-    let romeo = list.iter().find(|n| n.npc_id == 639).expect("Romeo");
-    walk(&mut peer, 3221, 3224);
-    peer.send(Command::NpcTalk(romeo.index));
-    peer.wait(
-        |e| matches!(e,SessionEvent::Inventory(items) if items.iter().any(|s|s.item_id==2678 && s.name == "Clue scroll (easy)")),
-        10,
-    )
-    .expect("Romeo gives the next scroll");
-    assert_eq!(peer.count(EASY), 0);
-    click(&peer, 2678);
-    peer.wait(
-        |e| matches!(e,SessionEvent::Dialogue(d) if d.line.contains("Dig")),
-        10,
-    )
-    .expect("dig hint");
-    peer.send(Command::DialogueChoice(0));
-    walk(&mut peer, 3222, 3218);
+        .expect("walk to the original map cross");
+    }
     click(&peer, SPADE);
     peer.wait(|e|matches!(e,SessionEvent::Inventory(items) if items.iter().any(|s|s.item_id==EASY_CASKET)),10).expect("casket");
     click(&peer, EASY_CASKET);

@@ -7,6 +7,7 @@ impl Player {
     pub(crate) fn discover_music(&mut self) -> bool {
         let n = self.unlocked_music.len();
         self.unlocked_music.extend([SCAPE_MAIN, TUTORIAL_MUSIC]);
+        self.unlocked_music.extend(music_tracks::automatic_tracks());
         self.unlocked_music
             .extend(mapped_area_track(self.position.x, self.position.y));
         for &(quest, id) in QUEST_TRACKS {
@@ -48,18 +49,30 @@ mod tests {
         w.tick_music();
         let f = rx.try_recv().unwrap();
         assert_eq!(f[0], music_tracks::UNLOCKS);
-        assert_eq!(
-            music_tracks::decode(&f[1..]).unwrap(),
-            [0, 36, 62, 76, 397, 398].into()
-        );
+        let mut expected = std::collections::BTreeSet::from([0, 36, 62, 76, 397, 398]);
+        expected.extend(music_tracks::automatic_tracks());
+        assert_eq!(music_tracks::decode(&f[1..]).unwrap(), expected);
         assert!(rx.try_recv().is_err());
         assert!(music_tracks::decode(&[1]).is_none());
         w.players.get_mut(user).unwrap().position = super::super::SPAWN;
         w.logout_player(user).unwrap();
         w.login_player(user, "pw").unwrap();
-        assert_eq!(
-            w.players[user].unlocked_music,
-            [0, 36, 62, 76, 397, 398].into()
-        );
+        assert_eq!(w.players[user].unlocked_music, expected);
+    }
+
+    #[test]
+    fn login_grants_automatic_entries_and_tutorial_once() {
+        let mut world =
+            WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
+        world.login_player("automatic_music", "pw").unwrap();
+        let player = world.players.get_mut("automatic_music").unwrap();
+        for id in music_tracks::automatic_tracks().chain([SCAPE_MAIN, TUTORIAL_MUSIC]) {
+            assert!(
+                player.unlocked_music.contains(&id),
+                "missing automatic track {id}"
+            );
+        }
+        assert!(!player.unlocked_music.contains(&556));
+        assert!(!player.discover_music());
     }
 }

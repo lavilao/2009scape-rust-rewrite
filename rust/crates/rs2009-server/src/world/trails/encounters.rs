@@ -11,7 +11,7 @@ pub(in crate::world) fn actor_def(id: u16) -> Option<NpcDef> {
     }
     let name = npc_label(id)?;
     let (max_hp, max_hit) = match id {
-        WIZARD => (30, 4),
+        WIZARD | ZAMORAK_WIZARD => (30, 4),
         CHICKEN => (10, 1),
         _ => (0, 0),
     };
@@ -60,6 +60,12 @@ impl WorldState {
             self.message(name, "Deal with your current visitor first.");
             return;
         }
+        p.trails.encounter_clue = if matches!(id, URI | WIZARD | ZAMORAK_WIZARD) {
+            active(p).map(|(clue, _)| clue)
+        } else {
+            None
+        };
+        p.trails.second_emote = None;
         p.trails.encounter = Some(encounter(id, p.position));
         self.restore_encounter(name);
     }
@@ -132,6 +138,8 @@ impl WorldState {
             return;
         };
         p.trails.encounter = None;
+        p.trails.encounter_clue = None;
+        p.trails.second_emote = None;
         let Some(index) = p.encounter_index.take() else {
             return;
         };
@@ -142,6 +150,7 @@ impl WorldState {
             p.dialogue = None;
             self.close_dialogue(name);
         }
+        *self.npc_generations.entry(index).or_default() += 1;
         self.npcs.retain(|n| n.index != index);
         self.hexes.remove(&index);
         for seen in self.npc_seen.values_mut() {
@@ -179,8 +188,12 @@ impl WorldState {
                     self.activity_victory(&name, n.npc_id);
                 } else if let Some(line) = crate::world::arenas::victory(p, n.npc_id) {
                     self.message(&name, &line);
-                } else if n.npc_id == WIZARD && pack_count(p, 2725) > 0 {
-                    p.trails.wizard_defeated = true;
+                } else if matches!(n.npc_id, WIZARD | ZAMORAK_WIZARD)
+                    && p.trails
+                        .encounter_clue
+                        .is_some_and(|id| pack_count(p, id) > 0)
+                {
+                    p.trails.defeated_clue = p.trails.encounter_clue;
                     self.message(&name, "The wizard falls. Dig again to claim the treasure.");
                 } else if n.npc_id == CHICKEN {
                     self.spawn_ground_item(2138, 1, n.position);
@@ -202,7 +215,7 @@ impl WorldState {
         };
         let (line, options) = match e.npc {
             URI => (
-                "The owl wears no boots. Did you bring my message?".into(),
+                "Once, I was a poor man, but then I found a party hat.".into(),
                 vec!["Yes, here is the scroll.", "Not yet."],
             ),
             LADY => {
@@ -245,15 +258,17 @@ impl WorldState {
         }
         let reward: &[(u16, u32)] = match (e.npc, choice) {
             (URI, 0) => {
-                if let Some((id, Task::Emote(_, at, tool))) = active(p) {
-                    if near(p.position, at)
-                        && p.equipment.iter().any(|s| s.id == tool && s.amount > 0)
+                if let Some((id, Task::Emote(_, at, gear, reply))) = active(p) {
+                    if at.contains(p.position)
+                        && wears(p, gear)
+                        && p.trails.encounter_clue == Some(id)
+                        && (reply.is_none() || p.trails.second_emote == Some(id))
                     {
                         self.advance(name, id);
                         return;
                     }
                 }
-                self.message(name, "Bring the scroll and wear the correct equipment.");
+                self.message(name, "Bring the scroll, wear the correct equipment and perform any second emote before talking.");
                 return;
             }
             (LADY, 0..=2) => {
