@@ -51,6 +51,15 @@ impl Camera {
 
     /// Pans the camera by screen-pixel deltas.
     pub fn pan(&mut self, dx: f32, dy: f32) {
+        if rs2009_protocol::construction::private_region(self.center_x as u16, self.center_y as u16)
+        {
+            let anchor = |center: f32| (center / 128.0).floor() * 128.0 + 64.0;
+            let x = anchor(self.center_x);
+            let y = anchor(self.center_y);
+            self.center_x = (self.center_x - dx / self.zoom).clamp(x - 18.0, x + 18.0);
+            self.center_y = (self.center_y - dy / self.zoom).clamp(y - 18.0, y + 18.0);
+            return;
+        }
         self.center_x -= dx / self.zoom;
         self.center_y -= dy / self.zoom;
         self.clamp_to_world();
@@ -147,6 +156,13 @@ impl WorldMap {
         self.cache.is_some()
     }
 
+    /// Read remote regions without filling the local scene's chunk caches.
+    pub(crate) fn atlas_source(&self) -> Option<(&DiskCache, &FloorColors)> {
+        let cache = self.cache.as_ref()?;
+        cache.ref_table(rs2009_protocol::cache::MAP_INDEX).ok()?;
+        Some((cache, &self.floor_colors))
+    }
+
     fn chunk(&mut self, chunk_x: i32, chunk_y: i32) -> Option<&TerrainChunk> {
         if !self.chunks.contains_key(&(chunk_x, chunk_y)) {
             let chunk = self.cache.as_ref().and_then(|cache| {
@@ -239,6 +255,9 @@ impl WorldMap {
     /// Height units: the byte value of the map file over 16 = tile units
     /// (the period client multiplies by 8 in a 128-unit tile).
     pub fn corner_height(&mut self, x: u16, y: u16, plane: u8) -> f32 {
+        if rs2009_protocol::construction::private_region(x, y) {
+            return 0.0;
+        }
         let scale = |h: u8| h as f32 / 16.0;
         let explicit = |map: &mut Self, x: u16, y: u16| {
             map.tile(x, y, plane)

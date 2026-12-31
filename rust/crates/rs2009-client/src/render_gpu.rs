@@ -155,7 +155,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
     }
-    var rgb = base * shade;
+    var rgb = base * shade * (1.0 + u.sun.w);
     if srgb_target {
         // Mesh colors are already sRGB. Undo that encoding before an sRGB
         // target encodes the output, otherwise all the colors wash out.
@@ -768,13 +768,13 @@ impl GpuRenderer {
     }
 
     /// Sets the view-projection for this frame.
-    pub fn set_camera(&mut self, view_proj: &Mat4) {
+    pub fn set_camera(&mut self, view_proj: &Mat4, brightness: f32) {
         self.queue.write_buffer(
             &self.uniform_buf,
             0,
             bytemuck::bytes_of(&Uniforms {
                 view_proj: *view_proj,
-                sun: [SUN[0], SUN[1], SUN[2], 0.0],
+                sun: [SUN[0], SUN[1], SUN[2], brightness - 1.0],
             }),
         );
     }

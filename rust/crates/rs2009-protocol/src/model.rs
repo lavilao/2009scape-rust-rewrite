@@ -1350,6 +1350,15 @@ pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
     Ok(def)
 }
 
+/// A frame carries one packed effect and optional alternative effect IDs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FrameSound {
+    pub frame: u16,
+    pub effects: Vec<u16>,
+    pub loops: u8,
+    pub radius: u8,
+}
+
 /// An animation sequence (config group 12).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct SeqDef {
@@ -1357,6 +1366,7 @@ pub struct SeqDef {
     pub frame_ids: Vec<u32>,
     /// Client cycles per keyframe.
     pub frame_lengths: Vec<u32>,
+    pub sounds: Vec<FrameSound>,
     pub max_loops: u8,
 }
 
@@ -1414,16 +1424,22 @@ pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
                 }
             }
             13 => {
-                // sound effects (not rendered)
-                let count = d.u16()? as usize;
-                for _ in 0..count {
-                    let n = d.u8()? as usize;
+                let count = d.u16()? as u16;
+                for frame in 0..count {
+                    let n = d.u8()?;
                     if n > 0 {
-                        let _ = d.u8()?; // sound id (medium int)
-                        let _ = d.u8()?;
+                        // Three bytes: effect id << 8 | loops << 4 | radius.
+                        let mut effects = vec![d.u16()? as u16];
+                        let flags = d.u8()? as u8;
                         for _ in 1..n {
-                            let _ = d.u16()?;
+                            effects.push(d.u16()? as u16);
                         }
+                        def.sounds.push(FrameSound {
+                            frame,
+                            effects,
+                            loops: (flags >> 4) & 7,
+                            radius: flags & 15,
+                        });
                     }
                 }
             }
@@ -1641,6 +1657,23 @@ impl DiskCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sequence_sounds_use_three_byte_headers_and_keep_later_opcodes_aligned() {
+        let data = [13, 0, 2, 0, 2, 1, 2, 0x34, 4, 5, 8, 6, 0];
+        let seq = decode_seq_def(&data).unwrap();
+        assert_eq!(
+            seq.sounds,
+            [FrameSound {
+                frame: 1,
+                effects: vec![258, 1029],
+                loops: 3,
+                radius: 4,
+            }]
+        );
+        assert_eq!(seq.max_loops, 6);
+        assert!(decode_seq_def(&data[..9]).is_err());
+    }
 
     fn cache() -> Option<DiskCache> {
         let dir = std::env::var("RS2009_CACHE_DIR")

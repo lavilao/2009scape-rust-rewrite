@@ -1683,3 +1683,117 @@ fn summoning_infusion_special_and_logout_over_tcp() {
         .expect("follower removed at logout");
     observer.send(Command::Logout);
 }
+
+#[test]
+fn construction_portal_build_and_relogin_over_tcp() {
+    use rs2009_db::{
+        accounts::{create_account, IronManMode, Rights},
+        saves::{store_save, ItemStack, Position},
+        PlayerSave,
+    };
+    use rs2009_protocol::{
+        construction::{CHAIR_SPACE, CRUDE_CHAIR, PLOT},
+        packets::ObjectView,
+    };
+    fn click(peer: &mut Peer, x: u16, y: u16, option: u8) {
+        peer.send(Command::ObjectAction { x, y });
+        peer.wait(
+            |e| matches!(e,SessionEvent::Dialogue(d) if d.name=="Player-owned house"),
+            20,
+        )
+        .expect("house dialogue");
+        peer.send(Command::DialogueChoice(option));
+    }
+    fn object(peer: &mut Peer, id: u16) -> ObjectView {
+        let Some(SessionEvent::ObjectList(list)) = peer.wait(
+            |e| matches!(e,SessionEvent::ObjectList(v) if v.iter().any(|o|o.obj_id==id)),
+            15,
+        ) else {
+            panic!("missing scenery {id}")
+        };
+        list.into_iter().find(|o| o.obj_id == id).unwrap()
+    }
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let db = Db::open_in_memory().unwrap();
+    let account = create_account(
+        &db,
+        "builder",
+        "hunter2pass",
+        Rights::Player,
+        IronManMode::None,
+    )
+    .unwrap();
+    store_save(
+        &db,
+        account.uid,
+        &PlayerSave {
+            position: Position {
+                x: 2954,
+                y: 3224,
+                plane: 0,
+            },
+            inventory: [
+                (995, 2000),
+                (960, 1),
+                (960, 1),
+                (1539, 2),
+                (8794, 1),
+                (2347, 1),
+            ]
+            .map(|(id, amount)| ItemStack { id, amount })
+            .to_vec(),
+            ..PlayerSave::default()
+        },
+    )
+    .unwrap();
+    let server = rt.block_on(boot_with_db(db));
+    let mut peer = Peer::login(server.ports.0, "builder");
+    click(&mut peer, 2953, 3224, 0);
+    click(&mut peer, 2953, 3224, 2);
+    let plot = object(&mut peer, PLOT);
+    click(&mut peer, plot.x, plot.y, 0);
+    let spot = object(&mut peer, CHAIR_SPACE);
+    click(&mut peer, spot.x, spot.y, 0);
+    object(&mut peer, CRUDE_CHAIR);
+    for id in [995, 960, 1539] {
+        assert_eq!(peer.count(id), 0);
+    }
+    peer.send(Command::Logout);
+    peer.wait(|e| matches!(e, SessionEvent::Disconnected(_)), 10)
+        .expect("saved logout");
+    let mut peer = Peer::login(server.ports.0, "builder");
+    click(&mut peer, 2953, 3224, 0);
+    object(&mut peer, CRUDE_CHAIR);
+    peer.send(Command::Logout);
+}
+
+#[test]
+fn client_preferences_survive_logout_over_tcp() {
+    use rs2009_protocol::options::Options;
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let server = rt.block_on(boot_server());
+    let mut peer = Peer::connect(server.ports.0, "prefs");
+    peer.wait(|e| matches!(e, SessionEvent::Options(_)), 30)
+        .expect("initial options");
+    let saved = Options {
+        music: 10,
+        effects: 30,
+        brightness: 4,
+        fixed: true,
+        hide_roofs: false,
+        one_button: true,
+    };
+    peer.send(Command::Options(saved));
+    peer.send(Command::Logout);
+    peer.wait(|e| matches!(e, SessionEvent::Disconnected(_)), 10)
+        .expect("saved logout");
+    let mut peer = Peer::connect(server.ports.0, "prefs");
+    let restored = peer
+        .wait(|e| matches!(e, SessionEvent::Options(_)), 30)
+        .expect("saved options");
+    assert!(
+        matches!(restored,SessionEvent::Options(o) if o==saved),
+        "{restored:?}"
+    );
+    peer.send(Command::Logout);
+}

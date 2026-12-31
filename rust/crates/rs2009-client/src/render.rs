@@ -57,6 +57,16 @@ impl Screen {
         self.buf = vec![0; width * height];
     }
 
+    pub fn light_scene(&mut self, gain: f32) {
+        if gain == 1.0 {
+            return;
+        }
+        let curve: [u8; 256] = std::array::from_fn(|n| (n as f32 * gain).round() as u8);
+        for px in &mut self.buf {
+            let [a, r, g, b] = px.to_be_bytes();
+            *px = u32::from_be_bytes([a, curve[r as usize], curve[g as usize], curve[b as usize]]);
+        }
+    }
     pub fn clear(&mut self, color: u32) {
         self.buf.fill(color);
     }

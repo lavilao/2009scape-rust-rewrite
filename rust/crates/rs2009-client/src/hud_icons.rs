@@ -1,7 +1,7 @@
-//! Cache-backed artwork for the resizable HUD (interface 746).
+//! Cache-backed artwork shared by fixed (548) and resizable (746) frames.
 
 use crate::app::{draw_centered, draw_stone_panel};
-use crate::render::{pack, Font, Screen, BLACK, GOLD, WHITE};
+use crate::render::{pack, Font, Screen, BLACK, WHITE};
 use crate::sprites::SpriteCache;
 
 /// Interfaces 752 and 751 occupy a 519x142 chat area and 519x23 footer.
@@ -125,11 +125,53 @@ impl Orb {
     }
 }
 
-pub(crate) fn draw_map_frame(sprites: &mut SpriteCache, screen: &mut Screen) {
-    let w = screen.width as i32;
-    sprites.draw_named(screen, "map_ring", 0, w - 164, 0);
-    sprites.draw_named(screen, "compass_ring", 0, w - 169, 0);
+fn disc(screen: &mut Screen, cx: i32, cy: i32, radius: i32, color: u32) {
+    for y in -radius..=radius {
+        let half = ((radius * radius - y * y) as f32).sqrt() as i32;
+        screen.fill_rect(cx - half, cy + y, 2 * half + 1, 1, color);
+    }
+}
+
+pub(crate) fn draw_map_frame(
+    sprites: &mut SpriteCache,
+    screen: &mut Screen,
+    (map_x, map_y): (i32, i32),
+    fixed_compass: Option<[i32; 4]>,
+) {
+    let [cx, cy, cw, ch] = fixed_compass.unwrap_or([map_x - 5, 5, 33, 33]);
+    if !sprites.draw_named(screen, "map_ring", 0, map_x - 5, map_y - 5) && fixed_compass.is_some() {
+        // The native fallback has no map mask. Add a rim around its circular
+        // tile projection so the boundary stays legible on the stone panel.
+        for y in -76i32..=76 {
+            for x in -76i32..=76 {
+                let r = x * x + y * y;
+                if (73 * 73..=76 * 76).contains(&r) {
+                    screen.px(
+                        map_x + 76 + x,
+                        map_y + 76 + y,
+                        if r < 75 * 75 {
+                            pack(154, 126, 77)
+                        } else {
+                            BLACK
+                        },
+                    );
+                }
+            }
+        }
+    }
+    sprites.draw_named(screen, "compass_ring", 0, cx - 5, cy - 5);
     let (Some(compass), Some(mask)) = (sprites.pack_named("compass"), sprites.pack(1186)) else {
+        if fixed_compass.is_some() {
+            let (x, y) = (cx + cw / 2, cy + ch / 2);
+            disc(screen, x, y, 16, BLACK);
+            disc(screen, x, y, 15, pack(154, 126, 77));
+            disc(screen, x, y, 13, pack(47, 40, 30));
+            screen.line(x - 10, y, x + 10, y, pack(122, 94, 57));
+            screen.line(x - 4, y + 1, x, y - 10, WHITE);
+            screen.line(x + 4, y + 1, x, y - 10, WHITE);
+            screen.line(x - 4, y + 1, x, y + 10, pack(170, 48, 28));
+            screen.line(x + 4, y + 1, x, y + 10, pack(170, 48, 28));
+        }
         return;
     };
     let Some(shape) = mask.children.first() else {
@@ -137,7 +179,7 @@ pub(crate) fn draw_map_frame(sprites: &mut SpriteCache, screen: &mut Screen) {
     };
     // The map is currently north-up, so use the original compass at angle 0.
     // Sprite 1186 is a stencil, not the artwork to draw in the empty ring.
-    let (mx, my) = (w - 164, 5);
+    let (mx, my) = (cx, cy);
     SpriteCache::draw_where(
         screen,
         &compass,
@@ -159,11 +201,11 @@ pub(crate) fn draw_orb(
     screen: &mut Screen,
     font: &mut Font,
     orb: Orb,
+    [x, y, w, h]: [i32; 4],
     value: u8,
     percent: u8,
     enabled: bool,
 ) {
-    let [x, y, w, h] = orb.bounds(screen.width as i32);
     // Interfaces 747–750 use one run graphic and three layered orbs.
     let shown = if orb == Orb::Run {
         // CS2 script 1741 swaps these two run-button graphics.
@@ -180,27 +222,33 @@ pub(crate) fn draw_orb(
             && sprites.draw_pack(screen, orb_fill, 0, x + 1, y + 1)
             && sprites.draw_pack(screen, icon, 0, x + icon_x, y + 7)
     };
-    let text = if shown {
-        value.to_string()
-    } else {
-        draw_stone_panel(screen, [x, y, w, h]);
-        let label = match orb {
-            Orb::Health => "HP",
-            Orb::Prayer => "Pray",
-            Orb::Run => "Run",
-            Orb::Summoning => "Summ",
+    if !shown {
+        let (label, fill) = match orb {
+            Orb::Health => ("HP", pack(145, 34, 28)),
+            Orb::Prayer => ("Pr", pack(24, 98, 112)),
+            Orb::Run => (
+                "Run",
+                if enabled {
+                    pack(38, 120, 52)
+                } else {
+                    pack(125, 81, 21)
+                },
+            ),
+            Orb::Summoning => ("Su", pack(86, 56, 111)),
         };
-        format!("{label} {value}")
-    };
-    let center = x + if shown { 42 } else { w / 2 };
-    let top = y + if shown { 15 } else { 9 };
-    let color = if shown {
-        value_color(percent)
-    } else if enabled {
-        GOLD
-    } else {
-        WHITE
-    };
+        let (cx, cy) = (x + 16, y + h / 2);
+        screen.fill_rect(cx, cy - 10, w - 16, 21, pack(30, 24, 18));
+        screen.rect_outline(cx, cy - 10, w - 16, 21, pack(135, 111, 79));
+        disc(screen, cx, cy, 16, BLACK);
+        disc(screen, cx, cy, 15, pack(177, 141, 88));
+        disc(screen, cx, cy, 13, pack(50, 39, 29));
+        disc(screen, cx, cy, 12, fill);
+        draw_centered(screen, font, cx, cy - 6, 10, WHITE, label);
+    }
+    let text = value.to_string();
+    let center = x + if shown { 42 } else { 44 };
+    let top = y + if shown { 15 } else { 10 };
+    let color = value_color(percent);
     draw_centered(screen, font, center + 1, top + 1, 12, BLACK, &text);
     draw_centered(screen, font, center, top, 12, color, &text);
 }

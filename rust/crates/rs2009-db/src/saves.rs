@@ -168,6 +168,9 @@ pub struct PlayerSave {
     pub bank: Vec<ItemStack>,
     #[serde(default)]
     pub bank_settings: BankSettings,
+    /// Music, effects, brightness and the display/input flags.
+    #[serde(default)]
+    pub client_options: Option<[u8; 4]>,
     /// Run energy 0..100.
     pub run_energy: u8,
     #[serde(default = "full_special_energy")]
@@ -187,6 +190,8 @@ pub struct PlayerSave {
     pub hunter_gear: Vec<u16>,
     #[serde(default)]
     pub summoning: Summoning,
+    #[serde(default)]
+    pub house: Option<crate::construction::House>,
     /// Boss kill counters (#111): (boss family ordinal, kills). Entries with
     /// zero kills are not stored; older saves default to an empty list.
     #[serde(default)]
@@ -295,6 +300,7 @@ impl Default for PlayerSave {
             equipment: vec![],
             bank: vec![],
             bank_settings: BankSettings::default(),
+            client_options: None,
             run_energy: 100,
             special_energy: full_special_energy(),
             spellbook: 0,
@@ -303,6 +309,7 @@ impl Default for PlayerSave {
             slayer: Slayer::default(),
             hunter_gear: Vec::new(),
             summoning: Summoning::default(),
+            house: None,
             boss_kills: Vec::new(),
             god_book: no_god_book(),
             god_pages: 0,

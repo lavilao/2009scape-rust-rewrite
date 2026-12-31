@@ -50,6 +50,7 @@ impl std::str::FromStr for RendererChoice {
 /// Login form state (username/password/status), UI-testable.
 #[derive(Debug, Clone, Default)]
 pub struct LoginState {
+    pub(crate) menu: crate::title::Menu,
     pub username: String,
     pub password: String,
     pub focus_password: bool,
@@ -65,7 +66,7 @@ impl LoginState {
         } else {
             &mut self.username
         };
-        if field.len() < 24 {
+        if field.len() + ch.len_utf8() <= 24 {
             field.push(ch);
         }
     }
@@ -85,7 +86,7 @@ impl LoginState {
 
     /// The password shown as asterisks.
     pub fn masked_password(&self) -> String {
-        "*".repeat(self.password.len())
+        "*".repeat(self.password.chars().count())
     }
 
     pub fn ready(&self) -> bool {
@@ -126,6 +127,7 @@ pub struct App {
     pub world_name: String,
     /// The music engine (#54): starts with the login theme, area track in game.
     pub music: crate::audio::MusicEngine,
+    effects: Option<crate::audio::effects::Effects>,
     /// The real 530 sprite packs: the title background and logo (#57).
     pub sprites: crate::sprites::SpriteCache,
     /// The area track currently playing (change detection).
@@ -134,6 +136,9 @@ pub struct App {
     skill_levels: std::collections::HashMap<u8, u8>,
     /// Master volume (0 is muted).
     volume: u32,
+    start_muted: bool,
+    title_scene: Option<Screen>,
+    restored_size: Option<winit::dpi::PhysicalSize<u32>>,
 }
 
 impl App {
@@ -162,11 +167,27 @@ impl App {
         mute: bool,
     ) -> Self {
         let music = crate::audio::MusicEngine::start(cache_dir.as_deref(), mute);
+        let effects = if mute {
+            None
+        } else {
+            crate::audio::effects::Effects::start(cache_dir.as_deref())
+        };
         let sprites = crate::sprites::SpriteCache::new(cache_dir.as_deref());
         Self {
             state: ClientState::Login,
             login: LoginState {
-                form_open: !username.is_empty() || !password.is_empty(),
+                menu: crate::title::Menu {
+                    spanish: ["LC_ALL", "LC_MESSAGES", "LANG"]
+                        .iter()
+                        .filter_map(|name| std::env::var(name).ok())
+                        .find(|s| !s.is_empty())
+                        .is_some_and(|s| s.starts_with("es")),
+                    options: rs2009_protocol::options::Options {
+                        music: if mute { 0 } else { 70 },
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
                 username,
                 password,
                 ..Default::default()
@@ -193,10 +214,14 @@ impl App {
             cache_dir,
             world_name,
             music,
+            effects,
             sprites,
             music_area: u16::MAX,
             skill_levels: Default::default(),
+            start_muted: mute,
             volume: if mute { 0 } else { 70 },
+            title_scene: None,
+            restored_size: None,
         }
     }
 
@@ -229,7 +254,23 @@ impl App {
         let _ = event_loop;
     }
 
+    fn return_to_menu(&mut self) {
+        // Dropping the session requests a graceful logout on the network thread.
+        self.session = None;
+        if let Some(game) = self.game.take() {
+            self.login.menu.options = game.options;
+            self.music.play_jukebox(crate::audio::track::SCAPE_MAIN);
+        }
+        self.skill_levels.clear();
+        self.keys_held.clear();
+        self.login.back();
+        self.state = ClientState::Login;
+    }
+
     fn poll_session(&mut self) {
+        if let (Some(effects), Some(game)) = (&self.effects, &self.game) {
+            effects.volume(game.options.effects);
+        }
         let Some(session) = &self.session else {
             return;
         };
@@ -242,6 +283,9 @@ impl App {
                         self.login.username.trim().to_string(),
                     );
                     game.mode3d = self.gpu.is_some();
+                    game.apply_options(self.login.menu.options);
+                    self.login.password.clear();
+                    self.title_scene = None;
                     if !message.is_empty() {
                         game.push_chat(&message);
                     }
@@ -251,28 +295,74 @@ impl App {
                     self.music_area = u16::MAX;
                     self.update_area_music();
                 }
+                SessionEvent::Options(saved) => {
+                    let options = self.login.menu.merge(saved);
+                    if options != saved {
+                        if let Some(handle) = &self.session {
+                            handle.send(Command::Options(options));
+                        }
+                    }
+                    self.login.menu.changed = 0;
+                    if let Some(game) = &mut self.game {
+                        game.apply_options(options);
+                    }
+                }
                 SessionEvent::LoginFailed(code) => {
-                    self.login.status =
-                        format!("Login rejected (code {code}). Check username/password.");
+                    let message = match code {
+                        3 => self.login.menu.choose(
+                            "Check your username and password.",
+                            "Revisa el usuario y la contraseña.",
+                        ),
+                        5 => self.login.menu.choose(
+                            "Already logged in. Try again shortly.",
+                            "Sesión activa. Inténtalo en unos segundos.",
+                        ),
+                        _ => self
+                            .login
+                            .menu
+                            .choose("Login rejected.", "Acceso rechazado."),
+                    };
+                    self.login.status = format!("{message} ({code})");
+                    self.login.password.clear();
+                    self.login.menu.selected = 1;
+                    self.login.focus_password = true;
                     self.state = ClientState::Login;
                     self.session = None;
+                    break;
                 }
                 SessionEvent::Disconnected(reason) => {
+                    tracing::info!(%reason, "session ended");
                     if self.state == ClientState::Playing {
-                        if let Some(game) = &mut self.game {
-                            game.push_chat(&format!("Disconnected: {reason}"));
-                        }
+                        self.return_to_menu();
+                        self.login.status = self
+                            .login
+                            .menu
+                            .choose(
+                                "Connection lost. Select Play to retry.",
+                                "Conexión perdida. Pulsa Jugar para volver.",
+                            )
+                            .into();
                     } else {
-                        self.login.status = format!("Connection failed: {reason}");
+                        self.login.status = self
+                            .login
+                            .menu
+                            .choose(
+                                "Could not connect. Check the server.",
+                                "No se pudo conectar al servidor.",
+                            )
+                            .into();
                         self.state = ClientState::Login;
+                        self.session = None;
                     }
-                    self.session = None;
+                    break;
                 }
                 other => {
+                    let mut level_up = false;
                     // level-up jingle: skill packets carry the new level
                     if let SessionEvent::Skill { skill, level, .. } = &other {
                         let previous = self.skill_levels.insert(*skill, *level);
                         if previous.is_some_and(|old| old < *level) {
+                            level_up = true;
                             self.music.play_level_up();
                         }
                     }
@@ -282,6 +372,9 @@ impl App {
                         SessionEvent::PlayerPos { .. } | SessionEvent::Region { .. }
                     );
                     if let Some(game) = &mut self.game {
+                        if let Some(effects) = &self.effects {
+                            effects.on_event(game, &other, level_up);
+                        }
                         game.handle_event(other);
                     }
                     if moved {
@@ -296,6 +389,9 @@ impl App {
         let Some(game) = &mut self.game else {
             return;
         };
+        if game.atlas.is_some() {
+            return;
+        }
         if game.mode3d {
             // RS-style camera: arrows orbit (yaw/pitch), wheel zooms (dist)
             let (mut d_yaw, mut d_pitch) = (0.0f32, 0.0f32);
@@ -399,80 +495,72 @@ impl App {
         self.frame_count += 1;
     }
 
+    fn sync_options(&mut self) {
+        let options = self
+            .game
+            .as_ref()
+            .map(|g| g.options)
+            .unwrap_or(self.login.menu.options);
+        if self.login.menu.changed & 1 != 0 {
+            self.start_muted = false;
+        }
+        let volume = if self.start_muted {
+            0
+        } else {
+            u32::from(options.music)
+        };
+        if self.volume != volume {
+            self.volume = volume;
+            self.music.set_volume(self.volume);
+        }
+        if let Some(window) = &self.window {
+            if options.fixed && self.restored_size.is_none() {
+                self.restored_size = Some(window.inner_size());
+                window.set_resizable(false);
+                let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(765, 503));
+            } else if !options.fixed {
+                if let Some(size) = self.restored_size.take() {
+                    window.set_resizable(true);
+                    let _ = window.request_inner_size(size);
+                }
+            }
+        }
+    }
     fn draw_login(&mut self) {
         crate::title::draw(
             &mut self.screen,
             &mut self.font,
             &mut self.sprites,
+            &mut self.title_scene,
             &self.login,
             self.state == ClientState::Connecting,
-            self.volume,
             self.mouse,
         );
     }
-
-    fn click_title(&mut self, event_loop: &ActiveEventLoop) {
-        use crate::title::Action;
-        if self.state != ClientState::Login {
-            return;
-        }
-        let action = crate::title::click(
-            self.screen.width,
-            self.screen.height,
-            self.login.form_open,
-            self.mouse,
-        );
+    fn title_action(&mut self, action: Option<crate::title::Action>, event_loop: &ActiveEventLoop) {
         match action {
-            Some(Action::Open { new_user }) => {
-                self.login.form_open = true;
-                self.login.new_user = new_user;
-                self.login.focus_password = false;
-            }
-            Some(Action::Focus { password }) => self.login.focus_password = password,
-            Some(Action::Submit) if self.login.ready() => self.connect(event_loop),
-            Some(Action::Back) => {
-                self.login.form_open = false;
-                self.login.password.clear();
-                self.login.status.clear();
-            }
-            Some(Action::Volume(volume)) => {
-                self.volume = volume;
-                self.music.set_volume(volume);
-            }
-            Some(Action::Quit) => event_loop.exit(),
-            _ => {}
+            Some(crate::title::Action::Submit) => self.connect(event_loop),
+            Some(crate::title::Action::Quit) => event_loop.exit(),
+            _ => self.sync_options(),
         }
     }
-
+    fn click_title(&mut self, event_loop: &ActiveEventLoop) {
+        if self.state == ClientState::Login {
+            let action = self
+                .login
+                .menu_click(self.screen.width, self.screen.height, self.mouse);
+            self.title_action(action, event_loop);
+        }
+    }
     fn handle_key(&mut self, key: KeyCode, text: Option<&str>, event_loop: &ActiveEventLoop) {
         match self.state {
-            ClientState::Login => match key {
-                KeyCode::Tab => self.login.toggle_field(),
-                KeyCode::Backspace => self.login.backspace(),
-                KeyCode::Escape => {
-                    self.login.form_open = false;
-                    self.login.password.clear();
-                    self.login.status.clear();
-                }
-                KeyCode::Enter | KeyCode::NumpadEnter => {
-                    if !self.login.form_open {
-                        self.login.form_open = true;
-                    } else if self.login.ready() && self.session.is_none() {
-                        self.connect(event_loop);
-                    }
-                }
-                _ if self.login.form_open => {
-                    if let Some(text) = text {
-                        for ch in text.chars() {
-                            if !ch.is_control() {
-                                self.login.type_char(ch);
-                            }
-                        }
-                    }
-                }
-                _ => {}
-            },
+            ClientState::Login => {
+                let action = self.login.menu_key(key, text);
+                self.title_action(action, event_loop);
+            }
+            ClientState::Connecting if key == KeyCode::Escape => self.return_to_menu(),
             ClientState::Connecting => {}
+            ClientState::Playing if key == KeyCode::F10 => self.return_to_menu(),
             ClientState::Playing => {
                 if let Some(game) = self
                     .game
@@ -484,11 +572,15 @@ impl App {
                             session.send(Command::CharacterDesign(design));
                         }
                     } else if key == KeyCode::Escape {
-                        event_loop.exit();
+                        self.return_to_menu();
                     }
                     return;
                 }
                 let game = self.game.as_mut().expect("playing state has a game");
+                if game.atlas.is_some() {
+                    game.atlas_key(key);
+                    return;
+                }
                 if game.bank_open && game.bank_ui.editing() {
                     if let Some(cmd) = game.bank_key(key, text) {
                         if let Some(session) = &self.session {
@@ -588,7 +680,12 @@ impl App {
                         game.notes_open = !game.notes_open;
                     }
                     KeyCode::KeyM if !game.chat_open => {
+                        self.start_muted = false;
                         self.volume = if self.volume == 0 { 70 } else { 0 };
+                        game.options.music = self.volume as u8;
+                        if let Some(handle) = &self.session {
+                            handle.send(Command::Options(game.options));
+                        }
                         self.music.set_volume(self.volume);
                         if let Some(game) = &mut self.game {
                             game.push_chat(if self.volume == 0 {
@@ -714,18 +811,28 @@ impl ApplicationHandler for App {
                     }
                 }
             }
+            WindowEvent::Focused(false) => {
+                self.keys_held.clear();
+                if let Some(atlas) = self.game.as_mut().and_then(|game| game.atlas.as_mut()) {
+                    atlas.release();
+                }
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 self.mouse = (position.x as f32, position.y as f32);
                 if let Some(game) = &mut self.game {
                     game.mouse = self.mouse;
+                    if let Some(atlas) = &mut game.atlas {
+                        atlas.motion(self.mouse);
+                    }
                 }
                 // the cursor follows the hover target (issue #92):
                 // crosshair over an attackable NPC, hand over talk/pickup
                 if self.state == ClientState::Playing {
                     if let (Some(game), Some(window)) = (&mut self.game, &self.window) {
                         let (w, h) = (self.screen.width as f32, self.screen.height as f32);
-                        let hover = if game.menu.is_some()
-                            || chat_contains(w as i32, h as i32, self.mouse)
+                        let hover = if game.atlas.is_some()
+                            || game.menu.is_some()
+                            || game.hud_contains(w as i32, h as i32, self.mouse)
                         {
                             crate::game::HoverKind::Default
                         } else {
@@ -748,10 +855,18 @@ impl ApplicationHandler for App {
                         MouseScrollDelta::LineDelta(_, dy) => dy > 0.,
                         MouseScrollDelta::PixelDelta(pos) => pos.y > 0.,
                     };
+                    if let Some(atlas) = &mut game.atlas {
+                        let offset = (
+                            self.mouse.0 - (self.screen.width / 2) as f32,
+                            self.mouse.1 - (self.screen.height / 2) as f32,
+                        );
+                        atlas.zoom_at(up, offset);
+                        return;
+                    }
                     if game.bank_scroll(self.screen.width as i32, self.mouse, up) {
                         return;
                     }
-                    if chat_contains(
+                    if game.hud_contains(
                         self.screen.width as i32,
                         self.screen.height as i32,
                         self.mouse,
@@ -787,6 +902,10 @@ impl ApplicationHandler for App {
                 button: MouseButton::Left,
                 ..
             } => {
+                if let Some(atlas) = self.game.as_mut().and_then(|game| game.atlas.as_mut()) {
+                    atlas.release();
+                    return;
+                }
                 if let (Some(game), Some(session)) = (&mut self.game, &self.session) {
                     if let Some(cmd) = game.bank_release(self.screen.width as i32, self.mouse) {
                         session.send(cmd);
@@ -812,6 +931,14 @@ impl ApplicationHandler for App {
                                     session.send(Command::CharacterDesign(design));
                                 }
                             }
+                            return;
+                        }
+                        if game.atlas_press(
+                            w as i32,
+                            h as i32,
+                            self.mouse,
+                            button == MouseButton::Left,
+                        ) {
                             return;
                         }
                         if game.exchange.open {
@@ -864,7 +991,10 @@ impl ApplicationHandler for App {
                             }
                         }
                         if !right {
-                            if hit_rect(GameState::run_orb(w as i32), self.mouse) {
+                            if hit_rect(
+                                game.orb_rect(crate::hud_icons::Orb::Run, w as i32),
+                                self.mouse,
+                            ) {
                                 game.run_enabled = !game.run_enabled;
                                 if game.run_enabled && game.tutorial_step.is_some() {
                                     session.send(Command::TutorialInput(
@@ -876,7 +1006,15 @@ impl ApplicationHandler for App {
                             if game.status_orb_hit(w as i32, self.mouse) {
                                 return;
                             }
+                            let last_music = game.options.music;
                             let (hit, cmd) = game.click_extra_tab(w as i32, h as i32, self.mouse);
+                            if game.options.music != last_music {
+                                self.start_muted = false;
+                            }
+                            if matches!(cmd, Some(Command::Logout)) {
+                                self.return_to_menu();
+                                return;
+                            }
                             if hit {
                                 if let Some(cmd) = cmd {
                                     session.send(cmd);
@@ -907,13 +1045,13 @@ impl ApplicationHandler for App {
                         // Panels drawn over the chat retain their actions.
                         // Empty chat paper and footer clicks stop here before
                         // either one-button menus or world interaction.
-                        if cmd.is_none() && chat_contains(w as i32, h as i32, self.mouse) {
+                        if cmd.is_none() && game.hud_contains(w as i32, h as i32, self.mouse) {
                             return;
                         }
                         if cmd.is_none()
                             && game.using_item.is_none()
                             && !right
-                            && game.design.is_some_and(|design| design.one_button)
+                            && game.options.one_button
                         {
                             game.build_menu(w, h, self.mouse.0, self.mouse.1);
                             return;
@@ -970,7 +1108,9 @@ impl ApplicationHandler for App {
                 ..
             } => match state {
                 ElementState::Pressed => {
-                    self.keys_held.insert(code);
+                    if !self.game.as_ref().is_some_and(|game| game.atlas.is_some()) {
+                        self.keys_held.insert(code);
+                    }
                     self.handle_key(code, text.as_deref(), event_loop);
                 }
                 ElementState::Released => {
@@ -988,6 +1128,7 @@ impl ApplicationHandler for App {
                         TITLE_FRAME
                     };
                 self.poll_session();
+                self.sync_options();
                 if let Some(game) = self.game.as_mut() {
                     // Use time between frames, not the cost of painting the HUD.
                     game.frame_delta_ms = (elapsed.as_secs_f32() * 1000.0).min(250.0);
@@ -1019,7 +1160,7 @@ impl ApplicationHandler for App {
                         }
                         // entities: every frame
                         gpu.upload_markers(&self.dynamic_mesh.verts, &self.dynamic_mesh.idx);
-                        gpu.set_camera(&game.cam3.view_proj(aspect));
+                        gpu.set_camera(&game.cam3.view_proj(aspect), game.options.light());
                     }
                     gpu.upload_hud(&self.screen.buf, w, h);
                     if let Err(err) = gpu.render() {
@@ -1068,13 +1209,6 @@ pub(crate) fn hit_rect([x, y, w, h]: [i32; 4], (sx, sy): (f32, f32)) -> bool {
     (x..x + w).contains(&sx) && (y..y + h).contains(&sy)
 }
 
-fn chat_contains(width: i32, height: i32, mouse: (f32, f32)) -> bool {
-    hit_rect(
-        crate::hud_icons::chatbox_rect(width, height, GameState::TAB_STRIP_H),
-        mouse,
-    )
-}
-
 pub(crate) fn draw_centered(
     screen: &mut Screen,
     font: &mut Font,
@@ -1101,6 +1235,7 @@ mod tests {
 
     #[test]
     fn chat_input_shield_covers_paper_and_footer_without_covering_world_or_tabs() {
+        let game = GameState::new(None, "test".into(), "tester".into());
         for (width, height) in [(640, 480), (765, 503), (1024, 768)] {
             let [x, y, w, h] =
                 crate::hud_icons::chatbox_rect(width, height, GameState::TAB_STRIP_H);
@@ -1109,7 +1244,7 @@ mod tests {
                 ((x + w - 1) as f32, (y + 141) as f32),
                 ((x + 10) as f32, (y + h - 1) as f32),
             ] {
-                assert!(chat_contains(width, height, mouse));
+                assert!(game.hud_contains(width, height, mouse));
             }
             for mouse in [
                 (10.0, (y - 1) as f32),
@@ -1117,7 +1252,7 @@ mod tests {
                 (10.0, (y + h) as f32),
                 (10.0, (height - 1) as f32),
             ] {
-                assert!(!chat_contains(width, height, mouse));
+                assert!(!game.hud_contains(width, height, mouse));
             }
         }
     }

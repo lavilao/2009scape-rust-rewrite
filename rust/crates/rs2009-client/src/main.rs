@@ -101,7 +101,7 @@ fn main() {
         cli.mute,
     );
     app.rt4 = rt4;
-    event_loop.run_app(&mut app);
+    event_loop.run_app(&mut app).expect("run client window");
 }
 
 fn smoke(session: &rs2009_client::SessionHandle) -> Result<(), String> {

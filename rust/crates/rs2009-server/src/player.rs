@@ -42,6 +42,7 @@ pub struct Player {
     pub equipment: Vec<ItemStack>,
     pub bank: Vec<ItemStack>,
     pub bank_settings: rs2009_db::saves::BankSettings,
+    pub client_options: Option<rs2009_protocol::options::Options>,
     pub bank_unlocked: bool,
     pub bank_tab: u8,
     pub deposit_only: bool,
@@ -81,6 +82,8 @@ pub struct Player {
     pub quest_points: u16,
     pub slayer: rs2009_db::saves::Slayer,
     pub(crate) hunt: crate::world::hunter::Hunt,
+    pub house: Option<rs2009_db::construction::House>,
+    pub(crate) house_visit: Option<crate::world::construction::Visit>,
     pub(crate) summoning: rs2009_db::saves::Summoning,
     pub(crate) follower: Option<crate::world::summoning::Follower>,
     /// Remaining prayer points (drained by active prayers).
@@ -167,6 +170,9 @@ impl Player {
             equipment: save.equipment.clone(),
             bank: save.bank.clone(),
             bank_settings: save.bank_settings.clone(),
+            client_options: save
+                .client_options
+                .and_then(|data| rs2009_protocol::options::Options::decode(&data)),
             bank_unlocked: false,
             bank_tab: 0,
             deposit_only: false,
@@ -193,6 +199,8 @@ impl Player {
             quest_points: save.quest_points,
             slayer: save.slayer,
             hunt: crate::world::hunter::Hunt::recover(&save.hunter_gear),
+            house: save.house.clone(),
+            house_visit: None,
             summoning: save.summoning.clone(),
             follower: None,
             prayer_points: xp[skill_id::PRAYER].max(0) as u8, // level-derived; refined below
@@ -246,7 +254,11 @@ impl Player {
             social: self.social.clone(),
             spirit_tree: self.spirit_tree,
             farm: self.farm.clone(),
-            position: self.position,
+            house: self.house.clone(),
+            position: self
+                .house_visit
+                .filter(|v| v.contains(self.position))
+                .map_or(self.position, |v| v.outside),
             appearance: self.appearance.clone(),
             tutorial_step: self.tutorial_step,
             levels: *self.skills.levels(),
@@ -255,6 +267,7 @@ impl Player {
             equipment: self.equipment.clone(),
             bank: self.bank.clone(),
             bank_settings: self.bank_settings.clone(),
+            client_options: self.client_options.map(|o| o.bytes()),
             run_energy: self.run_energy,
             special_energy: self.combat_settings.energy,
             spellbook: self.spellbook,
@@ -329,7 +342,8 @@ impl Player {
 
     /// True for items that merge into one stack (coins, runes, arrows).
     pub fn stackable(item_id: u16) -> bool {
-        if crate::world::summoning::stackable(item_id) {
+        if item_id == crate::world::ITEM_STEEL_NAILS || crate::world::summoning::stackable(item_id)
+        {
             return true;
         }
         matches!(item_id, 10033 | 10034 | 10087..=10091 | 10105 | 10109 | 995 | 554..=566 | 9075 | 5096..=5106 | 5280..=5324 | 12148 | 12176 | 14589)

@@ -18,6 +18,8 @@
 //! Soundfont: GeneralUser GS (mrbumpy409/GeneralUser-GS, free license),
 //! downloaded by `rs2009-launcher fetch-cache` into `<game>/data/soundfont.sf2`.
 
+pub(crate) mod effects;
+
 use crate::music_tracks::{self, jingle};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rs2009_protocol::cache::DiskCache;

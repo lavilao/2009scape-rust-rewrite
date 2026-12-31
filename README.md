@@ -25,10 +25,16 @@ offline on your PC — no Java, no MySQL, no GPU drivers.
 3. **Run**: double-click `run-windows.cmd`, or `./run-linux.sh` /
    `./run-macos.sh` in a terminal. Ejecuta el script de tu sistema.
 
-That is all: the server boots, the native client window opens on the real
-Lumbridge map, and your SQLite save lives inside `game/data/global.db`.
-No Java anywhere (see [QUICKSTART](rust/packaging/QUICKSTART.md) for the
-optional original Java client).
+The native client opens on the **main menu**. Choose **Play** to sign in,
+**Create account** to start with a blank form, **Settings** for language,
+sound, brightness and window size, or **Quit**. Use the mouse or the arrow
+keys and Enter. Esc goes back. F10 logs out and returns to the menu. The
+local server keeps your save in `game/data/global.db`. See the
+[quickstart](rust/packaging/QUICKSTART.md) for the optional Java client.
+
+El cliente abre el **menú principal**. Elige **Jugar**, **Crear cuenta**,
+**Ajustes** o **Salir**. Puedes cambiar el idioma del menú en Ajustes.
+Usa el ratón o las flechas e Intro. Esc vuelve atrás y F10 cierra la sesión.
 
 **If your zip has no cache** (the download step can fail in CI), the game
 still runs on the procedural world; get the real map with:
@@ -89,6 +95,8 @@ listener and client mode. See the [configuration and tested features](docs/rt4-c
 | X / Esc | Close the shop / panels |
 | J | Jukebox (25 tracks, click to play) |
 | M | Mute / unmute music |
+| F10 | Log out and return to the menu |
+| Map beside the minimap | Pan, zoom, track your position and change floors. See [world map](docs/world-map.md). |
 
 **Bank controls.** Press B or speak to a banker. Click an empty tab to name it. Right-click a tab to rename it or submit an empty name to remove it. Drag an item to a tab or another row. Scroll with the wheel. Insert mode keeps a placeholder when you withdraw the last item. Click a zero row to release it. Notes mode uses certificate pairs from index 19, with a fallback for matching adjacent entries in the bundled item data. A PIN prompts on login and stays active during a pending deletion.
 
@@ -139,6 +147,14 @@ the unfilled part. If your pack fills up, the remainder stays in the slot.
 | [Slayer](docs/slayer.md) | Six masters, 48 task families, combat requirements, streak rewards, Slayer helmet and dungeon access | [#68](https://github.com/lavilao/2009scape-rust-rewrite/issues/68) |
 | Bank | 250 slots, nine named tabs, drag to file or reorder, insert/swap, placeholders, notes, deposit boxes and a four-digit PIN with a seven-day removal delay | [#43](https://github.com/lavilao/2009scape-rust-rewrite/issues/43), [#94](https://github.com/lavilao/2009scape-rust-rewrite/issues/94) |
 | Farming | 44 personal patches, offline growth, compost bins, disease and cures, protection payments, tool storage and harvest XP. See the [field guide](docs/farming.md) | [#69](https://github.com/lavilao/2009scape-rust-rewrite/issues/69) |
+| Hunter | [Trap sites, falconry, butterflies and implings](docs/hunter.md) | [#74](https://github.com/lavilao/2009scape-rust-rewrite/issues/74) |
+| Summoning | [Six familiars, scrolls, cargo, cats and dogs](docs/summoning.md) | [#76](https://github.com/lavilao/2009scape-rust-rewrite/issues/76) |
+| Magic | [44 Standard, 24 Ancient and 17 Lunar spells](docs/magic.md), including teleports and item transformations | [#78](https://github.com/lavilao/2009scape-rust-rewrite/issues/78) |
+| Construction | [Private houses](docs/construction.md) with four room types, furniture, flatpacks and a saved grid | [#72](https://github.com/lavilao/2009scape-rust-rewrite/issues/72) |
+| World map | [Live marker, panning, zoom, floors, underground view and selected place labels](docs/world-map.md) | [#88](https://github.com/lavilao/2009scape-rust-rewrite/issues/88) |
+| Preferences | Music and effects, brightness, roof visibility, fixed or resizable window, mouse controls, split chat and an emote tab | [#93](https://github.com/lavilao/2009scape-rust-rewrite/issues/93) |
+| Fixed HUD | Interface 548 layout, chat, status orbs, minimap, compass and tab buttons, with a fallback when local sprites are unavailable | [#62](https://github.com/lavilao/2009scape-rust-rewrite/issues/62) |
+| Effects | Local sequence sounds and synthesized fallback effects for doors, combat, gathering and level gains | [#64](https://github.com/lavilao/2009scape-rust-rewrite/issues/64) |
 | Shops | Lumbridge General Store + Bob's Brilliant Axes (real NPC ids): buy with coins, sell at 60%, stock restocks | [#46](https://github.com/lavilao/2009scape-rust-rewrite/issues/46) |
 | Quests | **19 F2P quests** with dialogue trees, journal and rewards, all persisted. Batch 1-2 around Lumbridge: Cook's Assistant, Sheep Shearer, Romeo & Juliet, The Restless Ghost, Doric's Quest, Rune Mysteries (research relay with stage items), Imp Catcher (875 Magic XP + amulet of accuracy), Goblin Diplomacy (5 QP + gold bar; kill goblins, buy Aggie's dyes, dye the mail), Witch's Potion (325 Magic XP), Ernest the Chicken (4 QP + 300 coins), Pirate's Treasure (2 QP + the 450-coin treasure). Batch 3 (#58) at the real world locations: Myths of the White Lands (the yeti's antique lamp — rub it for 500 XP), Black Knights' Fortress (**12 QP gate**; spoil the cauldron with a cabbage), Vampire Slayer (beer → stake → Count Draynor), Shield of Arrav (Baraek's fee, the Black Arms' shield half, the museum's 1200 coins), Demon Slayer (Traiborn's 25 bones, Rovin's key, Silverlight — Delrith is immune without it), The Knight's Sword (**10 Mining gate**; blurite rock, Thurgo's sword, 12,725 Smithing XP), Prince Ali Rescue (Ned's wig and rope, 3 beers for Joe, tie up Keli, the bone key), Dragon Slayer (**33 QP gate** for the Champions' Guild; the Duke's anti-dragon shield, the Oracle's riddle, Melzar's map part, Wormbrain's 10,000-coin fee, Klarense's ship — Elvarg refuses combat without the shield equipped; 18,650 Strength + 18,650 Defence XP). The Blood Pact is 2010 content (Xenia and the Catacombs are post-530), so it is not part of this port — same as the Java 2009Scape | [#47](https://github.com/lavilao/2009scape-rust-rewrite/issues/47), [#53](https://github.com/lavilao/2009scape-rust-rewrite/issues/53), [#58](https://github.com/lavilao/2009scape-rust-rewrite/issues/58) |
 | Doors | Real Door/Gate locs from the cache l-files toggle open/closed (collision follows); you can walk into the castle | [#45](https://github.com/lavilao/2009scape-rust-rewrite/issues/45) |
@@ -159,13 +175,8 @@ the unfilled part. If your pack fills up, the remainder stays in the slot.
 
 ## What is still ahead
 
-- **Ambient SFX** — door creaks, chops and mining ticks use the client's
-  oscillator-synth definitions (not cache files); a future batch ports
-  that engine for full audio parity.
-- **Real 530 interfaces, deeper** — the engine, sprites, title screen,
-  bank/shop frames, tab strip and context menu landed (#56 #57); next:
-  render item inventory models into the grid cells and port the original
-  chatbox frame.
+- **Client comparisons** — verify the fixed HUD and action sounds against an
+  installed revision 530 cache. The full map uses selected destination labels.
 - **More quests** — 19 of the ~130 quests ship today (5 + 6 in the first
   two batches, 8 more in batch 3 #58 including Dragon Slayer); the
   framework (dialogue trees, stages, hand-ins, QP/skill gates, kill

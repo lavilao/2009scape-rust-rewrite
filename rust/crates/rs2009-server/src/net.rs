@@ -375,6 +375,9 @@ pub async fn handle_game_connection(
             .players
             .get(&session.username)
             .expect("player just logged in");
+        let mut options = player.client_options.unwrap_or_default();
+        options.one_button = player.appearance.one_button_mouse;
+        send_frame(&mut stream, &mut encode_cipher, &options.frame()).await?;
         let views: Vec<packets::QuestView> = crate::quests::QUESTS
             .iter()
             .map(|q| packets::QuestView {
@@ -542,6 +545,14 @@ async fn session_loop(
                 }
                 Err(err) => warn!(username, err, "bad item-on-item payload"),
             },
+            rs2009_protocol::options::OPCODE => {
+                if let Some(options) = rs2009_protocol::options::Options::decode(&payload) {
+                    if let Some(player) = world.write().await.players.get_mut(username) {
+                        player.client_options = Some(options);
+                        player.appearance.one_button_mouse = options.one_button;
+                    }
+                }
+            }
             rs2009_protocol::bank::CONTROL => {
                 if let Ok(action) = serde_json::from_slice(&payload) {
                     world.write().await.bank_control(username, action);

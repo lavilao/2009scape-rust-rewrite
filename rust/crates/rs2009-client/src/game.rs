@@ -1,9 +1,13 @@
 //! Game state: local player, NPCs, chat, camera — and the software renderer
 //! that draws the world + HUD into the screen buffer.
 
+mod atlas;
 mod bank;
+mod construction;
 mod exchange;
+mod fixed;
 mod magic;
+mod options;
 mod social;
 
 use crate::actor_heading::{ActorHeading, Stride};
@@ -61,6 +65,7 @@ fn loc_origin(
 /// Commands the UI wants the session to send.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
+    Options(rs2009_protocol::options::Options),
     CharacterDesign(CharacterDesign),
     TutorialInput(rs2009_protocol::packets::TutorialInput),
     Walk {
@@ -116,6 +121,7 @@ pub enum Command {
 /// Events produced by the network session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
+    Options(rs2009_protocol::options::Options),
     Exchange(rs2009_protocol::exchange::Exchange),
     Social(rs2009_protocol::social::SocialEvent),
     Nearby(Vec<rs2009_protocol::packets::NearbyPlayer>),
@@ -318,6 +324,9 @@ pub fn npc_name(npc_id: u16) -> &'static str {
 
 /// Classic item id → label (client-side mirror of the server names).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(name) = rs2009_protocol::construction::item(id) {
+        return name;
+    }
     if let Some(name) = rs2009_protocol::summoning::item_label(id) {
         return name;
     }
@@ -562,6 +571,9 @@ pub fn item_examine(id: u16) -> &'static str {
 
 /// The real left-click verb for a world object id (issue #92).
 pub fn object_verb(obj_id: u16) -> &'static str {
+    if let Some((_, verb)) = rs2009_protocol::construction::label(obj_id) {
+        return verb;
+    }
     if let Some((_, verb)) = rs2009_protocol::hunter::trap_label(obj_id) {
         return verb;
     }
@@ -717,6 +729,9 @@ pub fn is_pickpocketable(npc_id: u16) -> bool {
 
 /// The display name of a seeded world object (issue #92).
 pub fn object_name(obj_id: u16) -> &'static str {
+    if let Some((label, _)) = rs2009_protocol::construction::label(obj_id) {
+        return label;
+    }
     if let Some((label, _)) = rs2009_protocol::hunter::trap_label(obj_id) {
         return label;
     }
@@ -1344,6 +1359,7 @@ struct PackLayout {
     x: i32,
     y: i32,
     cell_h: i32,
+    width: i32,
 }
 
 impl PackLayout {
@@ -1363,6 +1379,7 @@ impl PackLayout {
         let cell_h = (available / (1 + Self::INV_ROWS)).clamp(24, Self::CELL_W);
         Self {
             x: screen_w - Self::WIDTH - Self::PAD,
+            width: Self::WIDTH,
             y,
             cell_h,
         }
@@ -1373,11 +1390,15 @@ impl PackLayout {
     }
 
     fn contains(&self, x: i32, y: i32) -> bool {
-        (self.x..self.x + Self::WIDTH).contains(&x) && (self.y..self.y + self.height()).contains(&y)
+        (self.x..self.x + self.width).contains(&x) && (self.y..self.y + self.height()).contains(&y)
     }
 
     fn cells_x(&self) -> i32 {
         self.x + Self::PAD
+    }
+
+    fn cell_width(&self, cols: i32) -> i32 {
+        ((self.width - 2 * Self::PAD) / cols).min(Self::CELL_W)
     }
 
     fn equipment_y(&self) -> i32 {
@@ -1391,10 +1412,11 @@ impl PackLayout {
     fn slot_at(&self, sx: i32, sy: i32, top: i32, cols: i32, rows: i32) -> Option<u8> {
         let dx = sx - self.cells_x();
         let dy = sy - top;
-        if !(0..cols * Self::CELL_W).contains(&dx) || !(0..rows * self.cell_h).contains(&dy) {
+        let cell_w = self.cell_width(cols);
+        if !(0..cols * cell_w).contains(&dx) || !(0..rows * self.cell_h).contains(&dy) {
             return None;
         }
-        Some((dy / self.cell_h * cols + dx / Self::CELL_W) as u8)
+        Some((dy / self.cell_h * cols + dx / cell_w) as u8)
     }
 }
 
@@ -1432,6 +1454,8 @@ struct OtherPlayer {
 
 /// Everything the playing screen needs.
 pub struct GameState {
+    pub options: rs2009_protocol::options::Options,
+    emote_page: usize,
     pub(crate) tutorial_step: Option<u8>,
     pub(crate) design: Option<CharacterDesign>,
     pub(crate) setup: crate::setup::Setup,
@@ -1448,6 +1472,7 @@ pub struct GameState {
     pub models: ModelCache,
     /// The real 530 interface layouts (issue #56).
     pub ifaces: crate::ifaces::InterfaceStore,
+    fixed_frame: fixed::Frame,
     /// The real 530 sprite packs — title art, bank/shop frames, tab icons
     /// (issue #57).
     pub sprites: crate::sprites::SpriteCache,
@@ -1461,6 +1486,7 @@ pub struct GameState {
     /// The local player's animation player.
     pub player_anim: EntityAnim,
     pub map: WorldMap,
+    pub(crate) atlas: Option<atlas::Atlas>,
     pub player: LocalPlayer,
     /// The 24-skill book, kept live from the server's skill packets.
     pub skills: [SkillState; 24],
@@ -1534,6 +1560,7 @@ impl GameState {
         let mut camera = Camera::default();
         camera.center_x = 3222.0;
         camera.center_y = 3218.0;
+        let ifaces = crate::ifaces::InterfaceStore::open(cache_dir);
         Self {
             tutorial_step: None,
             design: None,
@@ -1544,7 +1571,8 @@ impl GameState {
             terrain_anchor: None,
             objects_anchor: None,
             models: ModelCache::new(cache_dir),
-            ifaces: crate::ifaces::InterfaceStore::open(cache_dir),
+            fixed_frame: fixed::Frame::new(ifaces.group(548).unwrap_or_default()),
+            ifaces,
             sprites: crate::sprites::SpriteCache::new(cache_dir),
             item_icons: crate::item_icons::ItemIcons::new(cache_dir),
             menu: None,
@@ -1552,6 +1580,7 @@ impl GameState {
             npc_anims: HashMap::new(),
             player_anim: EntityAnim::player(),
             map: WorldMap::open(cache_dir),
+            atlas: None,
             player: LocalPlayer::default(),
             skills: crate::skills::default_skills(),
             skills_open: false,
@@ -1579,6 +1608,8 @@ impl GameState {
             trade: None,
             quests: Vec::new(),
             inv_open: true,
+            options: Default::default(),
+            emote_page: 0,
             bank_ui: Default::default(),
             bank_open: false,
             quest_open: false,
@@ -1624,7 +1655,11 @@ impl GameState {
                 self.speech.insert(name, (strip_colour_tags(&text), 3000.0));
             }
             SessionEvent::PlayerSequence(sequence) => self.player_anim.play_action(sequence),
+            SessionEvent::Options(options) => self.apply_options(options),
             SessionEvent::Intro { step, design } => {
+                if let Some(d) = design {
+                    self.options.one_button = d.one_button;
+                }
                 self.tutorial_step = step;
                 self.design = design;
             }
@@ -1661,6 +1696,11 @@ impl GameState {
                 self.camera.center_y = y as f32;
             }
             SessionEvent::PlayerPos { x, y, plane } => {
+                use rs2009_protocol::construction::private_region;
+                if private_region(x, y) != private_region(self.player.x, self.player.y) {
+                    self.camera.center_x = f32::from(x);
+                    self.camera.center_y = f32::from(y);
+                }
                 self.player_anim.record_position(
                     x,
                     y,
@@ -2044,7 +2084,7 @@ impl GameState {
                 return Some(cmd);
             }
             // The pack stays clickable while trading; other world clicks do not.
-            let pack = PackLayout::new(screen_w as i32, screen_h as i32);
+            let pack = self.pack_layout(screen_w as i32, screen_h as i32);
             if !pack.contains(sx as i32, sy as i32) {
                 return None;
             }
@@ -2096,7 +2136,7 @@ impl GameState {
         if !self.inv_open {
             return None;
         }
-        let pack = PackLayout::new(screen_w as i32, screen_h as i32);
+        let pack = self.pack_layout(screen_w as i32, screen_h as i32);
         if let Some(slot) = pack.slot_at(sx, sy, pack.equipment_y(), PackLayout::EQUIP_COLS, 1) {
             if right_click || !self.equipment.iter().any(|item| item.slot == slot) {
                 return None;
@@ -2453,12 +2493,11 @@ impl GameState {
         height: i32,
         mouse: (f32, f32),
     ) -> (bool, Option<Command>) {
-        use rs2009_protocol::packets::TutorialInput;
         use rs2009_protocol::tutorial::tab;
         let Some(tab) = self.extra_tab else {
             return (false, None);
         };
-        let rect @ [x, y, _, _] = Self::extra_tab_rect(width, height);
+        let rect @ [x, y, _, _] = self.side_panel_rect(width, height);
         if !crate::app::hit_rect(rect, mouse) {
             return (false, None);
         }
@@ -2466,25 +2505,8 @@ impl GameState {
             |index: i32| crate::app::hit_rect([x + 8, y + 33 + index * 26, 182, 22], mouse);
         let command = match tab {
             tab::FRIENDS | tab::IGNORE | tab::CLAN => self.click_social(tab, rect, mouse),
-            tab::EMOTES if choice(0) || choice(1) || choice(2) => {
-                self.player_anim.play_action(if choice(0) {
-                    863
-                } else if choice(1) {
-                    866
-                } else {
-                    858
-                });
-                self.tutorial_step
-                    .map(|_| Command::TutorialInput(TutorialInput::Emote))
-            }
-
-            tab::OPTIONS if choice(0) => {
-                self.run_enabled = !self.run_enabled;
-                self.tutorial_step
-                    .filter(|_| self.run_enabled)
-                    .map(|_| Command::TutorialInput(TutorialInput::Run))
-            }
-
+            tab::EMOTES => self.click_emotes(rect, mouse),
+            tab::OPTIONS => self.click_options(rect, mouse),
             tab::COMBAT if choice(0) => Some(Command::Chat("::stance accurate".into())),
             tab::COMBAT if choice(1) => Some(Command::Chat("::stance rapid".into())),
             tab::COMBAT if choice(2) => Some(Command::Chat("::stance longrange".into())),
@@ -2500,7 +2522,7 @@ impl GameState {
         let Some(id) = self.extra_tab else {
             return;
         };
-        let rect @ [x, y, w, _] = Self::extra_tab_rect(screen.width as i32, screen.height as i32);
+        let rect @ [x, y, w, _] = self.side_panel_rect(screen.width as i32, screen.height as i32);
         crate::app::draw_stone_panel(screen, rect);
         self.sprites.tile_named(
             screen,
@@ -2513,15 +2535,8 @@ impl GameState {
             return;
         }
         let (name, buttons): (&str, &[&str]) = match id {
-            tab::OPTIONS => (
-                "Game Options",
-                if self.run_enabled {
-                    &["Run: On"]
-                } else {
-                    &["Run: Off"]
-                },
-            ),
-            tab::EMOTES => ("Emotes", &["Wave", "Dance", "Bow"]),
+            tab::OPTIONS => return self.draw_options(rect, screen, font),
+            tab::EMOTES => return self.draw_emotes(rect, screen, font),
             tab::MAGIC => return self.draw_magic(rect, screen, font),
             tab::COMBAT => {
                 let state = self.combat_settings;
@@ -2616,19 +2631,18 @@ impl GameState {
     }
 
     pub fn tab_hit(&self, w: i32, h: i32, sx: f32, sy: f32) -> Option<&'static str> {
-        let rect @ [x, _, ..] = Self::tab_strip_rect(w, h);
-        if !crate::app::hit_rect(rect, (sx, sy)) {
-            return None;
-        }
-        let &(label, id, _) =
-            crate::sprites::HUD_TABS.get(((sx as i32 - x) / Self::TAB_W) as usize)?;
-        self.tab_available(id).then_some(label)
+        crate::sprites::HUD_TABS
+            .iter()
+            .enumerate()
+            .find_map(|(index, &(label, id, _))| {
+                let rect = self.tab_rect(w, h, index, id);
+                (self.tab_available(id) && crate::app::hit_rect(rect, (sx, sy))).then_some(label)
+            })
     }
 
     fn draw_tabs(&mut self, screen: &mut Screen, font: &mut Font) {
-        let [x, y, _, _] = Self::tab_strip_rect(screen.width as i32, screen.height as i32);
         for (i, &(label, id, icon)) in crate::sprites::HUD_TABS.iter().enumerate() {
-            let cx = x + i as i32 * Self::TAB_W;
+            let [cx, y, _, _] = self.tab_rect(screen.width as i32, screen.height as i32, i, id);
             if !self.sprites.draw_pack(screen, 1128, 0, cx, y) {
                 crate::app::draw_stone_panel(screen, [cx, y, Self::TAB_W, Self::TAB_STRIP_H]);
             }
@@ -2889,8 +2903,8 @@ impl GameState {
         if !self.inv_open {
             return;
         }
-        let layout = PackLayout::new(screen.width as i32, screen.height as i32);
-        let (px, py, pw, ph) = (layout.x, layout.y, PackLayout::WIDTH, layout.height());
+        let layout = self.pack_layout(screen.width as i32, screen.height as i32);
+        let (px, py, pw, ph) = (layout.x, layout.y, layout.width, layout.height());
         crate::app::draw_stone_panel(screen, [px, py, pw, ph]);
         font.draw(
             screen,
@@ -2901,7 +2915,7 @@ impl GameState {
             true,
             "Equipment",
         );
-        let cell_w = PackLayout::CELL_W;
+        let cell_w = layout.cell_width(PackLayout::EQUIP_COLS);
         let cell_h = layout.cell_h;
         let strip_y = layout.equipment_y();
         for col in 0..PackLayout::EQUIP_COLS {
@@ -2919,6 +2933,7 @@ impl GameState {
                 );
             }
         }
+        let cell_w = layout.cell_width(PackLayout::INV_COLS);
         let grid_y = layout.inventory_y();
         font.draw(
             screen,
@@ -3320,12 +3335,10 @@ impl GameState {
                     .map(|loc| ((loc.x, loc.y), loc.obj_id))
                     .collect();
                 for loc in locs.iter() {
-                    if loc.plane != plane {
-                        continue;
-                    }
-                    // Upper-plane roofs remain hidden; include ground decorations
-                    // (e.g. tile-by-tile carpets) and both scenery orientations.
-                    if !matches!(loc.loc_type, 0..=11 | 22) {
+                    let roof = matches!(loc.loc_type, 12..=21) && loc.plane == plane + 1;
+                    if !(loc.plane == plane && matches!(loc.loc_type, 0..=11 | 22)
+                        || roof && !self.options.hide_roofs)
+                    {
                         continue;
                     }
                     let wx = crx * 64 + loc.x as i32;
@@ -3349,8 +3362,11 @@ impl GameState {
                     };
                     let (x, y) = (wx as u16, wy as u16);
                     let size = loc_size(def.size_x, def.size_y, loc.loc_type, loc.rotation);
-                    let [mut center_x, ground, mut center_y] =
+                    let [mut center_x, mut ground, mut center_y] =
                         loc_origin(&mut self.map, x, y, plane, size);
+                    if roof {
+                        ground += 1.875;
+                    }
                     let angle = loc.rotation;
                     let other_side = (angle + 2) & 3;
                     let (shape, angles) = match loc.loc_type {
@@ -3439,6 +3455,9 @@ impl GameState {
         // rotated open — the server's depleted flag doubles as "open")
         for obj in &self.objects {
             if obj.plane != plane || !nearby(obj.x, obj.y) {
+                continue;
+            }
+            if construction::draw(b, &mut self.map, obj) {
                 continue;
             }
             let is_door = is_door(obj.obj_id);
@@ -3688,6 +3707,10 @@ impl GameState {
                 self.level_up = None;
             }
         }
+        if let Some(atlas) = &mut self.atlas {
+            atlas.draw(screen, font, &self.map, &self.player, self.mouse);
+            return;
+        }
         if self.mode3d {
             self.draw_3d(screen, font);
             return;
@@ -3732,6 +3755,8 @@ impl GameState {
                 }
             }
         }
+
+        construction::draw_rooms(screen, &self.camera, &self.objects);
 
         // click marker
         if let Some((mx, my)) = self.click_marker {
@@ -3809,7 +3834,7 @@ impl GameState {
 
         // interactive objects: green squares (dimmed when depleted)
         for obj in &self.objects {
-            if obj.plane != self.player.plane {
+            if obj.plane != self.player.plane || construction::floor(obj.obj_id) {
                 continue;
             }
             let (sx, sy) = self.camera.world_to_screen(w, h, obj.x, obj.y);
@@ -3844,6 +3869,7 @@ impl GameState {
 
         self.draw_player_labels(screen, font);
         self.draw_darkness(screen);
+        screen.light_scene(self.options.light());
         self.draw_interface(screen, font);
     }
 
@@ -3925,7 +3951,7 @@ impl GameState {
 
         // interactive objects: label above
         for obj in &self.objects {
-            if obj.plane != plane {
+            if obj.plane != plane || construction::floor(obj.obj_id) {
                 continue;
             }
             let y = self.map.corner_height(obj.x, obj.y, plane) + 1.0;
@@ -3982,8 +4008,9 @@ impl GameState {
             .and_then(rs2009_protocol::tutorial::objective)
         {
             if self.dialogue.is_none() && !self.chat_open && self.speech.is_empty() {
-                let [x, y, w, h] =
-                    Self::tutorial_chat_rect(screen.width as i32, screen.height as i32);
+                let [x, y, w, h] = hud_icons::chat_content_rect(
+                    self.chat_rect(screen.width as i32, screen.height as i32),
+                );
                 crate::app::draw_stone_panel(screen, [x, y, w, h]);
                 screen.fill_rect(x + 6, y + 6, w - 12, h - 12, pack(216, 196, 155));
                 crate::app::draw_centered(
@@ -4301,7 +4328,7 @@ impl GameState {
     /// The minimap: terrain colours around the player + entity dots.
     /// Clicking it walks (the app layer calls [`Self::minimap_click`]).
     fn draw_minimap(&mut self, screen: &mut Screen, font: &mut Font) {
-        let (mx, my) = Self::minimap_origin(screen.width as i32);
+        let (mx, my) = self.map_origin(screen.width as i32);
         let (px, py) = (self.player.x as i32, self.player.y as i32);
         let half = MINIMAP_SIZE / 2 / MINIMAP_SCALE;
 
@@ -4358,45 +4385,38 @@ impl GameState {
             3,
             WHITE,
         );
-        hud_icons::draw_map_frame(&mut self.sprites, screen);
+        let compass = self.options.fixed.then_some(self.fixed_frame.compass);
+        hud_icons::draw_map_frame(&mut self.sprites, screen, (mx, my), compass);
+        let rect @ [x, y, w, _] = self.map_button_rect(screen.width as i32);
+        crate::app::draw_stone_panel(screen, rect);
+        crate::app::draw_centered(screen, font, x + w / 2, y + 6, 11, GOLD, "Map");
         use rs2009_protocol::packets::skill_id;
-        let prayer = self.skills[skill_id::PRAYER].level;
-        let summoning = self.skills[skill_id::SUMMONING].level;
-        let hp = self.player.hitpoints_level;
-        hud_icons::draw_orb(&mut self.sprites, screen, font, Orb::Health, hp, 100, false);
-        hud_icons::draw_orb(
-            &mut self.sprites,
-            screen,
-            font,
-            Orb::Prayer,
-            prayer,
-            100,
-            false,
-        );
-        hud_icons::draw_orb(
-            &mut self.sprites,
-            screen,
-            font,
-            Orb::Run,
-            self.run_energy,
-            self.run_energy,
-            self.run_enabled,
-        );
-        if self.tab_available(48) {
+        for (orb, value, percent, enabled) in [
+            (Orb::Health, self.player.hitpoints_level, 100, false),
+            (Orb::Prayer, self.skills[skill_id::PRAYER].level, 100, false),
+            (Orb::Run, self.run_energy, self.run_energy, self.run_enabled),
+            (
+                Orb::Summoning,
+                self.skills[skill_id::SUMMONING].level,
+                100,
+                false,
+            ),
+        ] {
+            if orb == Orb::Summoning && !self.tab_available(48) {
+                continue;
+            }
+            let rect = self.orb_rect(orb, screen.width as i32);
             hud_icons::draw_orb(
                 &mut self.sprites,
                 screen,
                 font,
-                Orb::Summoning,
-                summoning,
-                100,
-                false,
+                orb,
+                rect,
+                value,
+                percent,
+                enabled,
             );
         }
-    }
-
-    pub(crate) fn run_orb(w: i32) -> [i32; 4] {
-        Orb::Run.bounds(w)
     }
 
     pub(crate) fn status_orb_hit(&self, width: i32, mouse: (f32, f32)) -> bool {
@@ -4404,17 +4424,23 @@ impl GameState {
             .into_iter()
             .any(|orb| {
                 (orb != Orb::Summoning || self.tab_available(48))
-                    && crate::app::hit_rect(orb.bounds(width), mouse)
+                    && crate::app::hit_rect(self.orb_rect(orb, width), mouse)
             })
-    }
-
-    pub(crate) fn tutorial_chat_rect(w: i32, h: i32) -> [i32; 4] {
-        hud_icons::chat_content_rect(hud_icons::chatbox_rect(w, h, Self::TAB_STRIP_H))
     }
 
     /// Maps a minimap click to a walk target (None when outside the map).
     pub fn minimap_click(&self, screen_w: i32, sx: f32, sy: f32) -> Option<(u16, u16)> {
-        let (mx, my) = Self::minimap_origin(screen_w);
+        if crate::app::hit_rect(self.map_button_rect(screen_w), (sx, sy)) {
+            return None;
+        }
+        if self.options.fixed
+            && (crate::app::hit_rect(self.fixed_frame.compass, (sx, sy))
+                || self.status_orb_hit(screen_w, (sx, sy))
+                || crate::app::hit_rect(self.orb_rect(Orb::Run, screen_w), (sx, sy)))
+        {
+            return None;
+        }
+        let (mx, my) = self.map_origin(screen_w);
         let (sx, sy) = (sx as i32, sy as i32);
         if !(mx..mx + MINIMAP_SIZE).contains(&sx) || !(my..my + MINIMAP_SIZE).contains(&sy) {
             return None;
@@ -4442,7 +4468,10 @@ impl GameState {
             screen.blend_rect(4, 4, 260, 22, BLACK, 200);
             font.draw(screen, 10, 7, 13, WHITE, false, &status);
         }
-        let chat_rect = hud_icons::chatbox_rect(w, h, Self::TAB_STRIP_H);
+        if self.options.fixed {
+            self.fixed_frame.draw(&mut self.sprites, screen);
+        }
+        let chat_rect = self.chat_rect(w, h);
         self.draw_whispers(screen, font, chat_rect);
         hud_icons::draw_chatbox(&mut self.sprites, screen, font, chat_rect);
         let [chat_x, chat_y, chat_w, _] = hud_icons::chat_content_rect(chat_rect);
@@ -4672,7 +4701,7 @@ mod tests {
             let mut after = Screen::new(width as usize, height as usize);
             s.chat_input = "Typing gyp _ chat text".repeat(4);
             s.draw_hud(&mut after, &mut font);
-            let [x, y, w, h] = GameState::tutorial_chat_rect(width, height);
+            let [x, y, w, h] = hud_icons::chat_content_rect(s.chat_rect(width, height));
             let mut changed = 0;
             for (index, (a, b)) in before.buf.iter().zip(&after.buf).enumerate() {
                 if a != b {
@@ -5117,7 +5146,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn context_menu_builds_and_picks() {
         let mut s = state();
         // an NPC under the cursor (talkable Cook) + a tile + cancel
@@ -5537,8 +5565,11 @@ mod tests {
         assert!(matches!(cmd, Some(Command::BankAction { slot: 0, .. })));
     }
 
+    #[test]
     fn draw_produces_varied_pixels() {
+        // F3 enables the translucent status band in the upper left.
         let mut s = state();
+        s.show_debug = true;
         s.npcs.insert(
             7,
             NpcView {
@@ -6110,7 +6141,7 @@ mod tests {
         assert_eq!(pixel(&screen, x + 17, y + 17), 0xffc02c02);
         let [x, y, _, _] = Orb::Prayer.bounds(765);
         assert_eq!(pixel(&screen, x + 17, y + 17), 0xffcbe4cf);
-        let [x, y, _, _] = GameState::run_orb(765);
+        let [x, y, _, _] = game.orb_rect(Orb::Run, 765);
         let walking = pixel(&screen, x + 21, y + 19);
         game.run_enabled = true;
         game.draw_minimap(&mut screen, &mut font);

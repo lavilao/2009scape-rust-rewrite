@@ -36,6 +36,20 @@ list) and **43593** (JS5), then opens the native client window. Stop with
 El launcher arranca el servidor en los puertos **43594 / 5555 / 43593** y
 abre la ventana del cliente nativo. Para con `Ctrl+C`.
 
+## Main menu / Menú principal
+
+Choose **Play** to sign in or **Create account** for an empty form. The
+server creates a new character on first login with its default configuration.
+**Settings** lets you select English or Spanish for the menu, set sound and
+brightness, and choose a fixed 765 × 503 or resizable window. Use the mouse,
+arrows and Enter. Esc goes back. F10 logs out without closing the window.
+
+Elige **Jugar** para entrar o **Crear cuenta** para abrir el formulario vacío.
+El servidor local crea el personaje al iniciar sesión por primera vez con la
+configuración predeterminada. En **Ajustes** puedes cambiar el idioma del menú,
+el sonido, el brillo y el tamaño de la ventana. Usa el ratón o las flechas e
+Intro. Esc vuelve atrás y F10 cierra la sesión sin cerrar la ventana.
+
 ## Start each program separately / Ejecutar por separado
 
 Run these in two terminals from the package directory:

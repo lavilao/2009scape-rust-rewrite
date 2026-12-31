@@ -25,6 +25,7 @@ use std::collections::HashMap;
 use tokio::sync::mpsc;
 
 mod bank;
+pub(crate) mod construction;
 mod exchange;
 pub(crate) mod farming;
 pub(crate) mod hunter;
@@ -628,6 +629,9 @@ pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
 
 /// Classic item names for server messages (mirrored client-side for labels).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(label) = rs2009_protocol::construction::item(id) {
+        return label;
+    }
     if let Some(label) = rs2009_protocol::summoning::item_label(id) {
         return label;
     }
@@ -935,6 +939,7 @@ impl WorldState {
                     .chain(farming::scenery())
                     .chain(slayer::scenery())
                     .chain(summoning::scenery())
+                    .chain(construction::scenery())
                     .chain(hunter::scenery())
                     .chain(magic::scenery())
                     .map(|(obj_id, position)| LiveObject {
@@ -1183,6 +1188,7 @@ impl WorldState {
         self.tick_count = self.tick_count.wrapping_add(1);
         self.tick_players();
         self.tick_npcs();
+        self.tick_houses();
         self.tick_followers();
         if self.tick_count % 5 == 0 {
             self.stream_npcs();
@@ -2041,6 +2047,9 @@ impl WorldState {
         let Some(plane) = self.players.get(username).map(|p| p.position.plane) else {
             return false;
         };
+        if self.house_action(username, x, y) {
+            return true;
+        }
         // ---- interactive quest/skill objects (#44 #45) ----------------------
         let obj_here = self
             .objects
@@ -2106,6 +2115,9 @@ impl WorldState {
                 return true;
             }
             if self.hunter_scenery(username, obj_id, pos) {
+                return true;
+            }
+            if self.house_portal(username, obj_id, pos) {
                 return true;
             }
             if self.summoning_obelisk(username, obj_id, pos) {
@@ -2517,9 +2529,15 @@ impl WorldState {
                 }
                 // re-validate (the world may have changed since planning)
                 // disjoint field borrows: terrain (immutable) vs players (mutable)
-                let ok = match &self.terrain {
-                    Some(map) => crate::movement::step_allowed(map, player.position, next),
-                    None => crate::movement::step_allowed(&OpenWorldMap, player.position, next),
+                let ok = if let Some(map) = construction::inside(player) {
+                    crate::movement::step_allowed(&map, player.position, next)
+                } else if rs2009_protocol::construction::private_region(next.x, next.y) {
+                    false
+                } else {
+                    match &self.terrain {
+                        Some(map) => crate::movement::step_allowed(map, player.position, next),
+                        None => crate::movement::step_allowed(&OpenWorldMap, player.position, next),
+                    }
                 };
                 if !ok {
                     player.cancel_route();
@@ -3229,6 +3247,24 @@ impl WorldState {
             player.running = run && player.run_energy > 0;
             player.position
         };
+        if let Some(map) = construction::inside(&self.players[username]) {
+            let to = Position {
+                x,
+                y,
+                plane: from.plane,
+            };
+            let Some(path) = crate::movement::find_path(&map, from, to, 4_000) else {
+                self.message(username, "Use the garden portal to leave your house.");
+                return false;
+            };
+            let player = self.players.get_mut(username).unwrap();
+            player.walk_path = path.into();
+            player.walk_target = Some(to);
+            return true;
+        }
+        if rs2009_protocol::construction::private_region(x, y) {
+            return false;
+        }
         if let Some(map) = &mut self.terrain {
             map.prepare_route(
                 from,
@@ -3264,6 +3300,14 @@ impl WorldState {
 
     /// Starts a melee fight with an NPC (click-attack).
     pub fn attack_npc(&mut self, username: &str, index: u16) -> bool {
+        if self
+            .players
+            .get(username)
+            .and_then(construction::inside)
+            .is_some()
+        {
+            return false;
+        }
         let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
             return false;
         };
@@ -3705,6 +3749,20 @@ impl WorldState {
         if let Some(p) = self.players.get_mut(username) {
             p.pending_travel = None;
             p.pending_farm = None;
+        }
+        if matches!(
+            action,
+            packets::item_action::DROP
+                | packets::item_action::LIGHT
+                | packets::item_action::LAY_TRAP
+        ) && self
+            .players
+            .get(username)
+            .and_then(construction::inside)
+            .is_some()
+        {
+            self.message(username, "Take that outside the house first.");
+            return true;
         }
         // bank open: inventory clicks deposit instead (#43)
         {
@@ -5150,6 +5208,14 @@ impl WorldState {
             p.pending_travel = None;
             p.pending_farm = None;
         }
+        if self
+            .players
+            .get(username)
+            .and_then(construction::inside)
+            .is_some()
+        {
+            return false;
+        }
         // which NPC is this?
         let (npc_id, npc_pos) = {
             let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
@@ -5163,7 +5229,11 @@ impl WorldState {
         if let Some(player) = self.players.get_mut(username) {
             if matches!(
                 player.dialogue,
-                Some((_, slayer::DIALOGUE | summoning::DIALOGUE, _))
+                Some((
+                    _,
+                    slayer::DIALOGUE | summoning::DIALOGUE | construction::DIALOGUE,
+                    _
+                ))
             ) {
                 player.dialogue = None;
             }
@@ -5505,6 +5575,10 @@ impl WorldState {
         };
         if quest == slayer::DIALOGUE {
             self.slayer_choice(username, index, node_id, option);
+            return;
+        }
+        if quest == construction::DIALOGUE {
+            self.house_choice(username, index, node_id, option);
             return;
         }
         if quest == summoning::DIALOGUE {
@@ -6804,6 +6878,7 @@ impl WorldState {
                 }
                 ("hunter", _) => self.hunter_status(username),
                 ("summon", action) => self.summon_command(username, action, parts.next()),
+                ("house", _) => self.house_status(username),
                 ("slayer", _) => self.slayer_status(username),
                 ("npcs", _) => {
                     let alive = self.npcs.iter().filter(|n| n.alive()).count();
