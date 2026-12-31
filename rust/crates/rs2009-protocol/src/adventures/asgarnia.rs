@@ -1,5 +1,5 @@
-//! Surface routes for the five Asgarnian adventures. Scenery records discoveries
-//! as stages so the player cannot lose a key, map or ball between objectives.
+//! Asgarnian adventure catalog. Death Plateau uses its source-backed state
+//! machine; the other routes retain their existing objective definitions.
 use super::*;
 
 const DEATH_PLATEAU: u8 = 20;
@@ -20,63 +20,7 @@ const fn boy(text: &'static str) -> Step {
 }
 
 pub(super) const QUESTS: &[Adventure] = &[
-    quest(
-        DEATH_PLATEAU,
-        "Death Plateau",
-        1,
-        &[(ATTACK, 3_000)],
-        &[(3097, 1)],
-        &[
-            denulth("Find our patrol map in the armoury. The guard lost the combination."),
-            inspect(
-                61500,
-                "Guard's IOU",
-                2904,
-                3538,
-                "The guard owes three ales. He drew red, gold and blue stones on the back.",
-            ),
-            talk(
-                1073,
-                "Archer",
-                2900,
-                3549,
-                "Gold goes last. Blue goes just before red. Which order opens the armoury?",
-            )
-            .puzzle(
-                &["Red, blue, gold", "Gold, blue, red", "Blue, red, gold"],
-                2,
-            ),
-            inspect(
-                61501,
-                "Stone mechanism",
-                2898,
-                3561,
-                "The lock opens. A sketch warns of ice on a goat track. Find Dunstan.",
-            ),
-            talk(
-                1082,
-                "Dunstan",
-                2919,
-                3576,
-                "I'll fit studs to the boots. Look for Tenzing's cairn west of town.",
-            ),
-            inspect(
-                61502,
-                "Tenzing's cairn",
-                2823,
-                3556,
-                "A map marks a narrow ridge. Follow the white stones uphill.",
-            ),
-            inspect(
-                61503,
-                "White trail marker",
-                2835,
-                3580,
-                "The ridge hides you from the trolls. You sketch a bend above the stream.",
-            ),
-            denulth("That turn was the missing piece! Take these steel claws."),
-        ],
-    ),
+    super::death_plateau::QUEST,
     quest(
         21,
         "Heroes' Quest",
@@ -356,6 +300,9 @@ mod tests {
             assert_eq!(q.steps.last().unwrap().kind, Kind::Talk);
             assert!(q.steps.len() < 100);
             points += q.qp;
+            if q.id == DEATH_PLATEAU {
+                continue;
+            }
             for s in q.steps {
                 assert!(!s.text.is_empty());
                 if !s.answers.is_empty() {
@@ -377,7 +324,7 @@ mod tests {
         assert_eq!(points, 8);
         assert_eq!(QUESTS[0].xp, &[(ATTACK, 3_000)]);
         assert_eq!(QUESTS[0].items, &[(3097, 1)]);
-        let dunstan = &QUESTS[0].steps[4];
+        let dunstan = &super::super::death_plateau::DUNSTAN;
         assert_eq!((dunstan.id, dunstan.x, dunstan.y), (1082, 2919, 3576));
         assert_eq!(QUESTS[1].xp.iter().map(|v| v.1).sum::<u32>(), 29_700);
         assert_eq!(

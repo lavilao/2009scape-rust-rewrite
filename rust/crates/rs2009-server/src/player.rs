@@ -85,6 +85,7 @@ pub struct Player {
     /// Quest points earned.
     pub quest_points: u16,
     pub tears_at: u64,
+    pub(crate) death_plateau: rs2009_db::saves::DeathPlateau,
     pub unlocked_music: std::collections::BTreeSet<u16>,
     pub diaries: rs2009_db::saves::Diaries,
     pub slayer: rs2009_db::saves::Slayer,
@@ -163,6 +164,12 @@ impl Player {
         tick: u64,
     ) -> Self {
         let xp = save.xp.map(|x| x.max(0) as u32);
+        // Condensed legacy stages do not certify any original quest objective.
+        let mut save = save.clone();
+        if !save.death_plateau.source_stages {
+            save.quests.retain(|&(id, stage)| id != 20 || stage == 100);
+            save.death_plateau.source_stages = true;
+        }
         let mut player = Self {
             uid,
             username: username.to_string(),
@@ -213,6 +220,7 @@ impl Player {
             quests: save.quests.iter().copied().collect(),
             quest_points: save.quest_points,
             tears_at: save.tears_at,
+            death_plateau: save.death_plateau.clone(),
             unlocked_music: save.unlocked_music.clone(),
             diaries: save.diaries.clone(),
             slayer: save.slayer,
@@ -302,6 +310,7 @@ impl Player {
             quests: self.quests.iter().map(|(q, s)| (*q, *s)).collect(),
             quest_points: self.quest_points,
             tears_at: self.tears_at,
+            death_plateau: self.death_plateau.clone(),
             unlocked_music: self.unlocked_music.clone(),
             diaries: self.diaries.clone(),
             slayer: self.slayer,

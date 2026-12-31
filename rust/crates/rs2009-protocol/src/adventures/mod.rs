@@ -152,6 +152,7 @@ mod items;
 pub mod routes;
 pub use items::{item_label, ITEMS};
 mod asgarnia;
+pub mod death_plateau;
 mod desert;
 mod islands;
 mod kandarin;
@@ -174,6 +175,12 @@ type SiteIndex = std::collections::HashMap<u16, &'static Step>;
 fn index(objects: bool) -> SiteIndex {
     all()
         .flat_map(|q| q.steps)
+        .chain(
+            death_plateau::ACTORS
+                .iter()
+                .chain(death_plateau::OBJECTS)
+                .map(|(s, _)| s),
+        )
         .filter(|s| (s.kind == Kind::Inspect) == objects)
         .map(|s| (s.id, s))
         .collect()

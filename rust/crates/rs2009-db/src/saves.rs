@@ -264,6 +264,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub tears_at: u64,
     #[serde(default)]
+    pub death_plateau: DeathPlateau,
+    #[serde(default)]
     pub unlocked_music: std::collections::BTreeSet<u16>,
     #[serde(default)]
     pub diaries: Diaries,
@@ -318,6 +320,24 @@ pub struct PlayerSave {
     /// Remaining teleblock ticks (#75).
     #[serde(default)]
     pub teleblock_ticks: u16,
+}
+
+/// Persistent private puzzle placements and Harold's finite wager bankroll.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DeathPlateau {
+    pub source_stages: bool,
+    pub harold_money: u32,
+    pub balls: [u16; 6],
+}
+impl Default for DeathPlateau {
+    fn default() -> Self {
+        Self {
+            source_stages: false,
+            harold_money: 200,
+            balls: [0; 6],
+        }
+    }
 }
 
 /// Serde default for [`PlayerSave::god_book`] (no book in progress).
@@ -399,6 +419,7 @@ impl Default for PlayerSave {
             quests: Vec::new(),
             quest_points: 0,
             tears_at: 0,
+            death_plateau: DeathPlateau::default(),
             unlocked_music: Default::default(),
             diaries: Diaries::default(),
             slayer: Slayer::default(),
@@ -750,5 +771,26 @@ mod trail_compatibility_tests {
         assert_eq!(trails.second_emote, None);
         let json = serde_json::to_string(&trails).unwrap();
         assert_eq!(serde_json::from_str::<Trails>(&json).unwrap(), trails);
+    }
+}
+
+#[cfg(test)]
+mod death_plateau_tests {
+    use super::*;
+    #[test]
+    fn death_plateau_bankroll_and_ball_placements_roundtrip_with_old_save_defaults() {
+        let mut save = PlayerSave::default();
+        save.death_plateau = DeathPlateau {
+            source_stages: true,
+            harold_money: 150,
+            balls: [0, 3113, 3109, 0, 3110, 3111],
+        };
+        let json = serde_json::to_string(&save).unwrap();
+        let loaded: PlayerSave = serde_json::from_str(&json).unwrap();
+        assert_eq!(save, loaded);
+        let mut old = serde_json::to_value(&save).unwrap();
+        old.as_object_mut().unwrap().remove("death_plateau");
+        let loaded: PlayerSave = serde_json::from_value(old).unwrap();
+        assert_eq!(loaded.death_plateau, DeathPlateau::default());
     }
 }
