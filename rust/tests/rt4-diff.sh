@@ -20,3 +20,22 @@ if "$compare" from-client "$scratch/large" "$scratch/reference" > "$scratch/erro
   exit 1
 fi
 grep -Fx 'reference: input exceeds 16777216 bytes' "$scratch/error"
+
+# Compare both directions in the same observed order. Interchanging two lines
+# preserves both one-way streams, but must fail the trace comparison.
+printf 'C 5d\nS 0b01\nC d705810c960c12\nS e10000\n' > "$scratch/ref.trace"
+printf 'C 5D\r\nS 0B01\r\nC D705810C960C12\r\nS E10000' > "$scratch/test.trace"
+"$compare" trace "$scratch/ref.trace" "$scratch/test.trace" | grep -Fx 'Matched 4 frames (13 bytes)'
+expect_trace_failure() {
+  if "$compare" trace "$scratch/ref.trace" "$scratch/test.trace" > "$scratch/error" 2>&1; then
+    echo 'Unexpected trace match' >&2
+    exit 1
+  fi
+  grep -Fx "$1" "$scratch/error"
+}
+printf 'C 5d\nC d705810c960c12\nS 0b01\nS e10000\n' > "$scratch/test.trace"
+expect_trace_failure 'line 2: expected from-server, got from-client'
+printf 'C 5d\nS 0b01\nC d705810c960c13\nS e10000\n' > "$scratch/test.trace"
+expect_trace_failure 'line 3 (from-client) at stream offset 3: opcode 215 differs at body offset 4 (stream offset 9)'
+printf 'C 5d\nS 0b010b02\n' > "$scratch/test.trace"
+expect_trace_failure 'line 2: candidate: trailing bytes after frame'
