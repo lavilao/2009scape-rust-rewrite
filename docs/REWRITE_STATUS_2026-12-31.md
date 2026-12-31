@@ -140,8 +140,9 @@ En el servidor pasaron 455 pruebas y falló una prueba antigua de jefes que
 comenzaba con el NPC a cero HP. Se corrigieron esa prueba y la de NPC ordinario
 para causar una muerte con daño determinista sobre un NPC vivo. Las cuatro
 pruebas de contadores de jefes pasaron después del cambio. El primer registro
-conserva WORKSPACE_EXIT=101. La repetición completa del servidor se registra
-por separado en npc-priest-server-final.log.
+conserva WORKSPACE_EXIT=101. La repetición completa del servidor aprobó las 456 pruebas, con dos omisiones
+opcionales y SERVER_EXIT=0 en npc-priest-server-final.log. Este resultado
+corresponde al código publicado en cc75b4d508dea173552e47450810b6d2fa4659d7.
 
 Pasaron las pruebas originales de las secuencias de Bork 8754 y 8756 y la
 reproducción de efectos de acciones. El comparador Java contrastó 326 efectos
@@ -204,14 +205,16 @@ repetición sin red utilizando los sectores de metadatos locales.
 
 ## Seguimiento de las incidencias
 
-La última consulta confirmada de GitHub devuelve ocho incidencias abiertas.
-Las incidencias #62, #83 y #102 están cerradas como completadas. El cierre de
+La última consulta confirmada de GitHub devuelve siete incidencias abiertas.
+Las incidencias #62, #64, #83 y #102 están cerradas como completadas. El cierre
+de #64 incluye los efectos de acciones, hechizos y NPC, comparación PCM exacta
+con Java y verificación de recursos originales seleccionados. La escucha
+mediante un dispositivo y la cadencia original de combate siguen sin verificarse. El cierre de
 Asgarnia incluye las cinco máquinas de estado y las adaptaciones documentadas
 anteriormente, con una repetición independiente de las 59 pruebas de aventuras.
 
 | Incidencias | Trabajo pendiente |
 | --- | --- |
-| #64 | Verificar la integración de reproducción, prioridades y cancelaciones. Completar sonidos e información remota aún ausentes |
 | #80 | Verificar los requisitos y recompensas restantes de Kandarin. WGS conserva dependencias ausentes y una fuente original inacabada |
 | #81, #86, #87 | Completar etapas, mapas e interacciones originales. Las rutas condensadas siguen siendo parciales |
 | #89 | Completar desbloqueos por región y misión. Los enums contienen 576 archivos con nombre |
