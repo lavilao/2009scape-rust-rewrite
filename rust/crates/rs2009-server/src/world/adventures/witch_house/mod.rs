@@ -426,6 +426,9 @@ impl WorldState {
             if p.combat_target == Some(index) {
                 p.combat_target = None;
             }
+            // A later private experiment may immediately reuse this index.
+            // Projectiles from the removed incarnation must remain invalid.
+            *self.npc_generations.entry(index).or_default() += 1;
             self.npcs.retain(|n| n.index != index);
             self.hexes.remove(&index);
             for seen in self.npc_seen.values_mut() {

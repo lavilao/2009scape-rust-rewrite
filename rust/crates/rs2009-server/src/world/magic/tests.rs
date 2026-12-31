@@ -604,6 +604,25 @@ fn removed_encounter_index_can_be_reused_without_receiving_old_spell_damage() {
 }
 
 #[test]
+fn removed_witch_experiment_index_cannot_receive_an_old_projectile() {
+    let (mut w, id, hit) = launch_at_distance(3);
+    let replacement = w.npcs[0].clone();
+    w.spell_hits[0].damage = 7;
+    player(&mut w).witch_experiment = Some(id);
+    w.witch_cleanup(USER);
+    assert!(w.npcs.is_empty());
+    assert_eq!(w.npc_generations[&id], 1);
+    assert!(w.players[USER].witch_experiment.is_none());
+    assert!(w.players[USER].combat_target.is_none());
+    w.npcs.push(replacement);
+    while w.tick_count <= hit.at {
+        w.step_tick();
+    }
+    assert_eq!(w.npcs[0].hp, 100);
+    assert!(w.spell_hits.is_empty());
+}
+
+#[test]
 fn caster_death_logout_and_disconnect_cancel_launched_projectiles() {
     for reason in ["death", "logout", "disconnect"] {
         let (mut w, _, hit) = launch_at_distance(3);
