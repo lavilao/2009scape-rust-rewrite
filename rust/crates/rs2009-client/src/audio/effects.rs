@@ -1,6 +1,7 @@
 //! Short local sound effects (#64). The worker decodes action sequences and
 //! mixes their timed effects. Neither cache I/O nor synthesis runs on the UI
 //! or audio callback. The output and gain are independent of the music player.
+mod runtime;
 mod synth;
 #[cfg(test)]
 mod tests;
@@ -9,6 +10,7 @@ use super::{output_stream, PcmQueue, Shared};
 use crate::game::{is_door, GameState, SessionEvent};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use rs2009_protocol::{cache::DiskCache, model::SeqDef};
+use runtime::{Actor, Command, Position, Runtime};
 use std::path::Path;
 use std::sync::{
     atomic::{AtomicU32, AtomicUsize, Ordering},
@@ -107,6 +109,75 @@ fn event_cues(game: &GameState, event: &SessionEvent, level_up: bool) -> Vec<(Cu
         .collect()
 }
 
+// on_event precedes game.handle_event, so movement compares with the last
+// authoritative tile. Nearby snapshots carry remote actor identity/plane.
+fn event_commands(game: &GameState, event: &SessionEvent, level_up: bool) -> Vec<Command> {
+    let listener = Position::new(game.player.x, game.player.y, game.player.plane);
+    let action = |actor, id, delay, cue| Command::Action {
+        actor,
+        id,
+        delay,
+        cue,
+    };
+    let mut commands = vec![
+        Command::Listener(listener),
+        Command::Enabled(game.options.effects > 0),
+    ];
+    match event {
+        SessionEvent::Options(options) => commands.push(Command::Enabled(options.effects > 0)),
+        SessionEvent::PlayerSequence(id) | SessionEvent::PlayerSequenceDelayed(id, _) => {
+            let delay = match event {
+                SessionEvent::PlayerSequenceDelayed(_, delay) => *delay,
+                _ => 0,
+            };
+            commands.push(action(Actor::Local, *id, delay, cue(game, event, level_up)));
+        }
+        SessionEvent::SpellSequence(spell) => {
+            // Explicit effects are independent even if animation loses priority.
+            commands.push(action(Actor::Local, spell.sequence, 0, None));
+            commands.extend(
+                event_cues(game, event, level_up)
+                    .into_iter()
+                    .map(|(cue, delay)| Command::Independent(cue, delay)),
+            );
+        }
+        SessionEvent::RemoteSequence(name, id) => commands.push(action(
+            Actor::Remote(name.clone()),
+            *id,
+            0,
+            Some(Cue::Action(*id)),
+        )),
+        SessionEvent::RemoteSequenceDelayed(name, id, delay) => commands.push(action(
+            Actor::Remote(name.clone()),
+            *id,
+            *delay,
+            Some(Cue::Action(*id)),
+        )),
+        SessionEvent::PlayerPos { x, y, plane } | SessionEvent::Region { x, y, plane } => {
+            let position = Position::new(*x, *y, *plane);
+            commands.push(Command::Listener(position));
+            if position != listener {
+                commands.push(Command::Movement(Actor::Local));
+            }
+        }
+        SessionEvent::Nearby(players) => commands.push(Command::Nearby(
+            players
+                .iter()
+                .map(|p| (p.name.clone(), Position::new(p.x, p.y, p.plane)))
+                .collect(),
+        )),
+        SessionEvent::Disconnected(_) | SessionEvent::LoginOk { .. } => {
+            commands.push(Command::Reset)
+        }
+        _ => commands.extend(
+            event_cues(game, event, level_up)
+                .into_iter()
+                .map(|(cue, delay)| Command::Independent(cue, delay)),
+        ),
+    }
+    commands
+}
+
 // Original procedural one-shots for actions without frame sounds and worlds
 // without an installed cache. Each preset combines a swept resonance, a
 // second partial and a short noise transient. No samples or music required.
@@ -155,6 +226,7 @@ fn fallback(cue: Cue) -> Vec<f32> {
         .collect()
 }
 
+#[cfg(test)]
 fn timeline(
     seq: &SeqDef,
     variation: usize,
@@ -163,6 +235,7 @@ fn timeline(
     timeline_delayed(seq, variation, 0, read)
 }
 
+#[cfg(test)]
 fn timeline_delayed(
     seq: &SeqDef,
     variation: usize,
@@ -262,24 +335,21 @@ fn render(cue: Cue, cache: Option<&DiskCache>, variation: usize) -> Vec<f32> {
         return fallback(cue);
     };
     let read = |id, loops| synth::decode(&cache.read_data(4, id).ok()?, loops);
-    let sequence = match cue {
-        Cue::Action(id) => cache.seq_def(id).ok().flatten(),
-        _ => None,
-    };
-    render_original(cue, variation, sequence.as_ref(), read)
+    render_original(cue, variation, None, read)
 }
 
 fn render_original(
     cue: Cue,
     variation: usize,
-    sequence: Option<&SeqDef>,
+    _sequence: Option<&SeqDef>,
     mut read: impl FnMut(u16, u8) -> Option<Vec<f32>>,
 ) -> Vec<f32> {
     // Native generic attack animations do not identify the equipped weapon.
     // Their cached timeline can contain an unarmed attack, so a weapon cue
     // must retain the equipment-specific effect selected from item configs.
+    #[cfg(test)]
     if let Cue::Action(_) = cue {
-        if let Some(seq) = sequence {
+        if let Some(seq) = _sequence {
             let pcm = timeline(seq, variation, &mut read);
             if !pcm.is_empty() {
                 return pcm;
@@ -303,24 +373,6 @@ struct Voice {
     index: f64,
 }
 
-fn render_scheduled(
-    cue: Cue,
-    cache: Option<&DiskCache>,
-    variation: usize,
-    delay: u16,
-) -> (Vec<f32>, u16) {
-    if let (Cue::Action(id), Some(cache)) = (cue, cache) {
-        if let Ok(Some(seq)) = cache.seq_def(id) {
-            let pcm = timeline_delayed(&seq, variation, delay, |id, loops| {
-                synth::decode(&cache.read_data(4, id).ok()?, loops)
-            });
-            if !pcm.is_empty() {
-                return (pcm, 0);
-            }
-        }
-    }
-    (render(cue, cache, variation), delay)
-}
 impl Voice {
     fn new(samples: Vec<f32>, delay: u16) -> Self {
         // Animation masks express their delay in 20 ms client ticks.
@@ -348,13 +400,13 @@ impl Voice {
     }
 }
 
-fn run(rx: mpsc::Receiver<(Cue, u16)>, shared: Arc<Shared>, cache: Option<DiskCache>, rate: u32) {
-    let mut voices = Vec::<Voice>::new();
+fn run(rx: mpsc::Receiver<Vec<Command>>, shared: Arc<Shared>, cache: Option<DiskCache>, rate: u32) {
+    let mut runtime = Runtime::default();
     let mut variation = 0usize;
     let step = HZ as f64 / f64::from(rate);
     let mut chunk = [0.; 256];
     loop {
-        let timeout = if voices.is_empty() {
+        let timeout = if !runtime.has_work() {
             Duration::from_secs(5)
         } else if shared.pcm.writable() < chunk.len() {
             Duration::from_millis(2)
@@ -362,22 +414,19 @@ fn run(rx: mpsc::Receiver<(Cue, u16)>, shared: Arc<Shared>, cache: Option<DiskCa
             Duration::ZERO
         };
         match rx.recv_timeout(timeout) {
-            Ok((cue, delay)) => {
-                let (samples, delay) = render_scheduled(cue, cache.as_ref(), variation, delay);
-                variation = variation.wrapping_add(1);
-                if !samples.is_empty() {
-                    if voices.len() == 8 {
-                        voices.remove(0);
-                    }
-                    voices.push(Voice::new(samples, delay));
+            Ok(commands) => {
+                // Keep each network event atomic: a position update and its
+                // movement interruption must precede the next frame trigger.
+                for command in commands.into_iter().chain(rx.try_iter().flatten()) {
+                    runtime.command(command, cache.as_ref(), &mut variation);
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => return,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
-        if !voices.is_empty() && shared.pcm.writable() >= chunk.len() {
+        if runtime.has_work() && shared.pcm.writable() >= chunk.len() {
             chunk.fill(0.);
-            voices.retain_mut(|v| v.mix(&mut chunk, step));
+            runtime.mix(&mut chunk, step);
             shared.pcm.push(&chunk, &chunk);
         }
     }
@@ -390,7 +439,7 @@ fn set_volume(shared: &Shared, value: u8) {
 }
 
 pub(crate) struct Effects {
-    tx: mpsc::SyncSender<(Cue, u16)>,
+    tx: mpsc::Sender<Vec<Command>>,
     shared: Arc<Shared>,
     _stream: cpal::Stream,
 }
@@ -419,7 +468,7 @@ impl Effects {
         }
         .ok()?;
         let cache = dir.and_then(DiskCache::open_optional);
-        let (tx, rx) = mpsc::sync_channel(16);
+        let (tx, rx) = mpsc::channel();
         let worker = shared.clone();
         std::thread::Builder::new()
             .name("rs2009-effects".into())
@@ -438,10 +487,8 @@ impl Effects {
     pub(crate) fn on_event(&self, game: &GameState, event: &SessionEvent, level_up: bool) {
         if let SessionEvent::Options(options) = event {
             self.volume(options.effects);
-        } else if game.options.effects > 0 {
-            for effect in event_cues(game, event, level_up) {
-                let _ = self.tx.try_send(effect);
-            }
         }
+        // Controls must not be dropped behind a burst of sound requests.
+        let _ = self.tx.send(event_commands(game, event, level_up));
     }
 }
