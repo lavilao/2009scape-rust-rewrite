@@ -60,6 +60,18 @@ impl ActionSequence {
         self.playing.as_ref().map(|playing| playing.id)
     }
 
+    /// PathingEntity.move and method2683 cancel interruptible actions as soon
+    /// as a new movement update is received, including during their delay.
+    pub(crate) fn movement_received(&mut self) {
+        if self
+            .playing
+            .as_ref()
+            .is_some_and(|playing| playing.sequence.new_movement_mode == 1)
+        {
+            self.playing = None;
+        }
+    }
+
     pub(crate) fn visible_frame(&self) -> Option<(usize, u32)> {
         let playing = self.playing.as_ref()?;
         if playing.delay != 0 {
@@ -220,5 +232,33 @@ mod tests {
             action.advance(140.0);
             assert_eq!(action.id(), None);
         }
+    }
+
+    #[test]
+    fn new_movement_only_cancels_mode_one_including_delayed_actions() {
+        for mode in [0, 1, 2] {
+            for delay in [0, 10] {
+                let mut action = ActionSequence::default();
+                let mut definition = (*sequence(5, 1)).clone();
+                definition.new_movement_mode = mode;
+                action.request(10, delay, Arc::new(definition));
+                action.movement_received();
+                assert_eq!(action.id(), (mode != 1).then_some(10));
+            }
+        }
+    }
+
+    #[test]
+    fn movement_before_a_new_action_does_not_cancel_the_later_request() {
+        let mut action = ActionSequence::default();
+        let mut definition = (*sequence(5, 1)).clone();
+        definition.new_movement_mode = 1;
+        let definition = Arc::new(definition);
+        action.request(10, 0, definition.clone());
+        action.movement_received();
+        assert_eq!(action.id(), None);
+        assert!(action.request(11, 2, definition));
+        assert_eq!(action.id(), Some(11));
+        assert_eq!(action.visible_frame(), None);
     }
 }

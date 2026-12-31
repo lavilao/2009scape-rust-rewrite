@@ -13,6 +13,25 @@ FETCH = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(FETCH)
 
 
+class SelectionTests(unittest.TestCase):
+    def test_targeted_sprites_exclude_effects_fonts_and_music_indexes(self):
+        indexes, selected = FETCH.selection([1020, 1021, 1022, 1023, 1025, 1020])
+        self.assertEqual(indexes, [8, 255])
+        self.assertEqual(selected, [(255, 8), (8, 1020), (8, 1021),
+                                    (8, 1022), (8, 1023), (8, 1025)])
+
+    def test_default_selection_contains_every_footer_state_and_no_music(self):
+        indexes, selected = FETCH.selection()
+        self.assertEqual(indexes, [4, 8, 13, 255])
+        self.assertTrue(set((8, group) for group in range(1017, 1026)) <= set(selected))
+        self.assertTrue(all(index not in (6, 11) for index, _ in selected))
+
+    def test_invalid_sprite_groups_are_rejected(self):
+        for groups in ([], [-1], [65536]):
+            with self.subTest(groups=groups), self.assertRaises(ValueError):
+                FETCH.selection(groups)
+
+
 class Response:
     def __init__(self, status, content_range, data):
         self.status = status

@@ -1,4 +1,4 @@
-//! Original cache glyph masks and metrics for the HUD's p11_full numerals.
+//! Original cache glyph masks and metrics for the HUD's p11_full text.
 
 use crate::render::{Screen, BLACK};
 use rs2009_protocol::cache::{DiskCache, SpritePack};
@@ -117,10 +117,28 @@ impl BitmapFont {
 
     /// Original single-line centered interface text, including its black shadow.
     pub(crate) fn draw_number(&self, screen: &mut Screen, rect: [i32; 4], value: u8, color: u32) {
-        let text = value.to_string();
+        self.draw_text(screen, rect, &value.to_string(), color, true);
+    }
+
+    /// Mode rows use top alignment, as authored in interface 751.
+    pub(crate) fn draw_text(
+        &self,
+        screen: &mut Screen,
+        rect: [i32; 4],
+        text: &str,
+        color: u32,
+        centered_vertically: bool,
+    ) {
+        debug_assert!(text.is_ascii());
         let [x, y, width, height] = rect;
-        let mut cursor = x + (width - self.width(&text)) / 2;
-        let baseline = y + self.top_padding + (height - self.top_padding - self.bottom_padding) / 2;
+        let mut cursor = x + (width - self.width(text)) / 2;
+        let baseline = y
+            + self.top_padding
+            + if centered_vertically {
+                (height - self.top_padding - self.bottom_padding) / 2
+            } else {
+                0
+            };
         let mut previous = None;
         for current in text.bytes() {
             cursor += self.pair(previous, current);
@@ -214,6 +232,31 @@ mod tests {
                 }
             }
             assert_eq!(screen.buf, expected);
+        }
+    }
+
+    #[test]
+    fn ascii_labels_use_variable_advances_and_original_row_alignment() {
+        let mut glyphs = glyphs();
+        for letter in b"AllOnFriends" {
+            glyphs.children[usize::from(*letter)] = glyphs.children[usize::from(b'1')].clone();
+        }
+        let mut metrics = simple_metrics();
+        metrics[usize::from(b'l')] = 2;
+        let font = BitmapFont::decode(glyphs, &metrics).unwrap();
+        assert_eq!(font.width("All"), 8);
+        for (height, centered, first_y) in [(22, true, 10), (11, true, 4), (11, false, 0)] {
+            let mut screen = Screen::new(56, 30);
+            font.draw_text(&mut screen, [0, 0, 56, height], "All", 0xffffffff, centered);
+            // Baseline and glyph offsets follow the reference paragraph rules.
+            // Glyph advances are A=4, l=2, l=2 and each mask starts one pixel in.
+            for x in [25, 29, 31] {
+                assert_eq!(screen.buf[first_y * 56 + x], 0xffffffff);
+                assert_eq!(screen.buf[(first_y + 1) * 56 + x], 0xffffffff);
+                assert_eq!(screen.buf[(first_y + 1) * 56 + x + 1], 0xffffffff);
+                assert_eq!(screen.buf[(first_y + 2) * 56 + x + 2], BLACK);
+            }
+            assert!(screen.buf[..first_y * 56].iter().all(|&pixel| pixel == 0));
         }
     }
 

@@ -1,7 +1,7 @@
 //! Cache-backed artwork shared by fixed (548) and resizable (746) frames.
 
 use crate::app::{draw_centered, draw_stone_panel};
-use crate::game::chat::{Channel, FILTERS};
+use crate::game::chat::{ChatHistory, ChatMode};
 use crate::render::{pack, Font, Screen, BLACK, WHITE};
 use crate::sprites::SpriteCache;
 
@@ -38,7 +38,9 @@ pub(crate) fn draw_chatbox(
     screen: &mut Screen,
     font: &mut Font,
     rect @ [x, y, w, _]: [i32; 4],
-    active: Option<Channel>,
+    chat: &mut ChatHistory,
+    mouse: (f32, f32),
+    private_mode: u8,
 ) {
     if w <= 0 {
         return;
@@ -61,7 +63,8 @@ pub(crate) fn draw_chatbox(
         pack(128, 118, 96),
     );
 
-    // Assist and reporting have no local service. Keep both muted.
+    let hovered = (0..8).find(|&i| crate::app::hit_rect(channel_rect(rect, i), mouse));
+    chat.hover(hovered.filter(|&i| i < 7));
     for (i, label) in [
         "All",
         "Game",
@@ -75,30 +78,74 @@ pub(crate) fn draw_chatbox(
     .into_iter()
     .enumerate()
     {
-        let button @ [bx, by, bw, bh] = channel_rect(rect, i);
-        let selected = FILTERS.get(i) == Some(&active);
-        let art = if i == 7 { 1024 } else { 1019 };
+        let button @ [bx, by, bw, _] = channel_rect(rect, i);
+        let art = chat.button_sprite(i, hovered == Some(i));
         if !draw_chat_art(sprites, screen, art, button) {
-            screen.rect_outline(bx, y + 143, bw, 22, pack(85, 75, 55));
+            draw_chat_button_fallback(screen, button, art);
         }
-        if selected {
-            screen.blend_rect(bx, by, bw, bh, pack(165, 114, 43), 90);
-            screen.rect_outline(bx, by, bw, bh, pack(215, 173, 94));
+        if (2..=6).contains(&i) {
+            draw_chat_label(sprites, screen, font, [bx, by, bw, 11], label, WHITE, true);
+            let mode = channel_mode(i, private_mode);
+            let (text, color) = mode
+                .map(ChatMode::label)
+                .unwrap_or(("N/A", pack(180, 174, 159)));
+            draw_chat_label(
+                sprites,
+                screen,
+                font,
+                [bx, by + 11, bw, 11],
+                text,
+                color,
+                false,
+            );
+        } else {
+            draw_chat_label(sprites, screen, font, button, label, WHITE, true);
         }
-        let text = font.fit_prefix(10, false, label, (bw - 4).max(0));
+    }
+}
+
+// Public, Clan and Trade have no delivery filter in the native transport.
+// Assist has no service. These read-only labels describe those capabilities.
+// Private is the only server-synchronized delivery setting.
+fn channel_mode(index: usize, private_mode: u8) -> Option<ChatMode> {
+    match index {
+        2 | 4 | 5 => Some(ChatMode::On),
+        3 if private_mode < 3 => ChatMode::from_value(private_mode),
+        6 => Some(ChatMode::Off),
+        _ => None,
+    }
+}
+
+fn draw_chat_button_fallback(screen: &mut Screen, [x, y, w, h]: [i32; 4], art: u16) {
+    let color = match art {
+        1020 | 1025 => pack(89, 77, 54),
+        1021 => pack(45, 79, 118),
+        1022 => pack(119, 90, 44),
+        1023 => pack(149, 118, 65),
+        _ => pack(48, 40, 28),
+    };
+    screen.fill_rect(x, y, w, h, color);
+    screen.rect_outline(x, y, w, h, pack(177, 141, 88));
+}
+
+fn draw_chat_label(
+    sprites: &mut SpriteCache,
+    screen: &mut Screen,
+    font: &mut Font,
+    rect @ [x, y, w, h]: [i32; 4],
+    text: &str,
+    color: u32,
+    centered_vertically: bool,
+) {
+    if !sprites.draw_hud_text(screen, rect, text, color, centered_vertically) {
+        let text = font.fit_prefix(10, false, text, (w - 4).max(0));
         draw_centered(
             screen,
             font,
-            bx + bw / 2,
-            y + 149,
+            x + w / 2,
+            y + if centered_vertically { (h - 10) / 2 } else { 0 },
             10,
-            if selected {
-                pack(255, 223, 143)
-            } else if i < FILTERS.len() {
-                WHITE
-            } else {
-                pack(180, 174, 159)
-            },
+            color,
             text,
         );
     }
@@ -459,13 +506,86 @@ mod tests {
     }
 
     #[test]
+    fn footer_modes_describe_native_delivery_and_assist_availability() {
+        for private_mode in 0..=u8::MAX {
+            for index in [2, 4, 5] {
+                assert_eq!(channel_mode(index, private_mode), Some(ChatMode::On));
+            }
+            assert_eq!(channel_mode(6, private_mode), Some(ChatMode::Off));
+            assert_eq!(
+                channel_mode(3, private_mode),
+                match private_mode {
+                    0 => Some(ChatMode::On),
+                    1 => Some(ChatMode::Friends),
+                    2 => Some(ChatMode::Off),
+                    _ => None,
+                }
+            );
+        }
+        for index in [0, 1, 7, 8] {
+            assert_eq!(channel_mode(index, 0), None);
+        }
+    }
+
+    #[test]
+    fn footer_hitboxes_match_interface_751_and_share_its_scaling() {
+        let rect = [0, 0, 519, 165];
+        for (index, left) in [5, 62, 119, 176, 233, 290, 347, 404]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                channel_rect(rect, index),
+                [left, 143, if index == 7 { 111 } else { 56 }, 22]
+            );
+        }
+        for width in [428, 519] {
+            let rect = [7, 15, width, 165];
+            let mut previous_right = 7;
+            for index in 0..8 {
+                let [x, y, w, h] = channel_rect(rect, index);
+                assert!(x >= previous_right && x + w <= 7 + width);
+                assert_eq!((y, h), (158, 22));
+                previous_right = x + w;
+            }
+        }
+    }
+
+    #[test]
+    fn missing_footer_sprites_preserve_selected_hovered_and_unread_states() {
+        let mut colors = std::collections::HashSet::new();
+        for art in 1019..=1023 {
+            let mut screen = Screen::new(60, 26);
+            draw_chat_button_fallback(&mut screen, [2, 2, 56, 22], art);
+            assert!(colors.insert(screen.buf[3 * screen.width + 3]));
+            assert_eq!(screen.buf[2 * screen.width + 2], pack(177, 141, 88));
+            assert_eq!(screen.buf[0], 0);
+        }
+        for (normal, hovered) in [(1019, 1020), (1024, 1025)] {
+            let mut screen = Screen::new(60, 26);
+            draw_chat_button_fallback(&mut screen, [2, 2, 56, 22], normal);
+            let before = screen.buf.clone();
+            draw_chat_button_fallback(&mut screen, [2, 2, 56, 22], hovered);
+            assert_ne!(screen.buf, before);
+        }
+    }
+
+    #[test]
     fn chatbox_fallback_fits_above_gameplay_tabs_at_small_and_large_sizes() {
         for (width, height) in [(640, 480), (1024, 768)] {
             let mut sprites = SpriteCache::default();
             let mut screen = Screen::new(width as usize, height as usize);
             let mut font = Font::embedded();
             let rect @ [x, y, w, h] = chatbox_rect(width, height, 36);
-            draw_chatbox(&mut sprites, &mut screen, &mut font, rect, None);
+            draw_chatbox(
+                &mut sprites,
+                &mut screen,
+                &mut font,
+                rect,
+                &mut ChatHistory::default(),
+                (-1., -1.),
+                0,
+            );
             assert_eq!(y + h, height - 36);
             assert!(x + w < width - 200, "leaves room for the sidebar");
             assert_ne!(screen.buf[(y as usize + 10) * screen.width + 10], 0);
@@ -487,7 +607,12 @@ mod tests {
             (1017, 519, 142),
             (1018, 519, 23),
             (1019, 56, 22),
+            (1020, 56, 22),
+            (1021, 56, 22),
+            (1022, 56, 22),
+            (1023, 56, 22),
             (1024, 111, 22),
+            (1025, 111, 22),
         ] {
             let pack = sprites.pack(group).expect("real chat sprite");
             assert_eq!((pack.max_width, pack.max_height), (width, height));
@@ -496,7 +621,15 @@ mod tests {
         for (width, height) in [(640, 480), (1024, 768)] {
             let mut screen = Screen::new(width as usize, height as usize);
             let rect @ [_, y, w, _] = chatbox_rect(width, height, 36);
-            draw_chatbox(&mut sprites, &mut screen, &mut font, rect, None);
+            draw_chatbox(
+                &mut sprites,
+                &mut screen,
+                &mut font,
+                rect,
+                &mut ChatHistory::default(),
+                (-1., -1.),
+                0,
+            );
             let mut paper_colors = std::collections::HashSet::new();
             for py in y + 10..y + 100 {
                 for px in 10..w - 10 {

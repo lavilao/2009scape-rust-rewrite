@@ -1374,6 +1374,10 @@ pub struct SeqDef {
     pub priority: u8,
     /// Repeated action requests restart (1), reset the loop count (2), or do nothing.
     pub replay_mode: u8,
+    /// Opcode 9. Precedence while steps queued before the action remain.
+    pub queued_movement_mode: u8,
+    /// Opcode 10. New movement cancels the action when this is 1.
+    pub new_movement_mode: u8,
 }
 
 impl Default for SeqDef {
@@ -1386,6 +1390,8 @@ impl Default for SeqDef {
             replay_offset: None,
             priority: 5,
             replay_mode: 2,
+            queued_movement_mode: 0,
+            new_movement_mode: 0,
         }
     }
 }
@@ -1394,6 +1400,9 @@ impl Default for SeqDef {
 pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
     let mut d = Cursor::new(data, 0);
     let mut def = SeqDef::default();
+    let mut has_frame_group = false;
+    let mut queued_movement_mode = None;
+    let mut new_movement_mode = None;
     loop {
         let op = d.u8()? as u8;
         if op == 0 {
@@ -1422,6 +1431,7 @@ pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
                 let _ = d.u16()?; // off-hand / main-hand
             }
             3 => {
+                has_frame_group = true;
                 let len = d.u8()? as usize;
                 for _ in 0..len {
                     let _ = d.u8()?;
@@ -1429,9 +1439,8 @@ pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
             }
             4 => {} // stretches
             5 => def.priority = d.u8()? as u8,
-            9 | 10 => {
-                let _ = d.u8()?; // movement precedence
-            }
+            9 => queued_movement_mode = Some(d.u8()? as u8),
+            10 => new_movement_mode = Some(d.u8()? as u8),
             11 => def.replay_mode = d.u8()? as u8,
             8 => def.max_loops = d.u8()? as u8,
             12 => {
@@ -1472,6 +1481,10 @@ pub fn decode_seq_def(data: &[u8]) -> Result<SeqDef, CacheError> {
             }
         }
     }
+    // SeqType.postDecode uses framegroup presence, including an empty group.
+    let default_movement_mode = if has_frame_group { 2 } else { 0 };
+    def.queued_movement_mode = queued_movement_mode.unwrap_or(default_movement_mode);
+    def.new_movement_mode = new_movement_mode.unwrap_or(default_movement_mode);
     Ok(def)
 }
 
@@ -1984,6 +1997,24 @@ mod tests {
             (7, 1, 3)
         );
         for data in [vec![2, 1], vec![5], vec![8], vec![11]] {
+            assert!(decode_seq_def(&data).is_err());
+        }
+    }
+
+    #[test]
+    fn sequence_movement_defaults_follow_frame_group_presence() {
+        for (data, expected) in [
+            (vec![0], (0, 0)),
+            (vec![3, 0, 0], (2, 2)),
+            (vec![3, 2, 1, 99, 0], (2, 2)),
+            (vec![9, 1, 10, 0, 3, 0, 0], (1, 0)),
+            (vec![3, 0, 10, 1, 0], (2, 1)),
+            (vec![9, 2, 0], (2, 0)),
+        ] {
+            let seq = decode_seq_def(&data).unwrap();
+            assert_eq!((seq.queued_movement_mode, seq.new_movement_mode), expected);
+        }
+        for data in [vec![9], vec![10], vec![3, 1]] {
             assert!(decode_seq_def(&data).is_err());
         }
     }

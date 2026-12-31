@@ -19,7 +19,7 @@ from pathlib import Path
 
 REVISION = '88f3482b0f86f9d8e22bab6172950c664d512d33'
 BATCH_URL = 'https://gitlab.com/2009scape/2009scape.git/info/lfs/objects/batch'
-HUD = [169, 423, 494, 1017, 1018, 1019, 1024, 1129, 1130, 1186,
+HUD = [169, 423, 494, 1017, 1018, 1019, 1020, 1021, 1022, 1023, 1024, 1025, 1129, 1130, 1186,
        1197, 1198, 1200, 1206, 1208, 1209, 1244, 1245, 1457]
 # Named non-musical effects used by doors, configured weapon attacks, gathering
 # and cooking. These are oscillator definitions from index 4.
@@ -72,13 +72,27 @@ def decompress(data):
     return result
 
 
+def selection(sprite_groups=None):
+    if sprite_groups is not None:
+        if not sprite_groups or any(not 0 <= group <= 65535 for group in sprite_groups):
+            raise ValueError('Sprite group must fit the cache sector header')
+        return [8, 255], [(255, 8)] + [(8, group) for group in dict.fromkeys(sprite_groups)]
+    selected = [(255, group) for group in (4, 8, 13)]
+    selected += [(13, 494)]
+    selected += [(8, group) for group in HUD] + [(4, group) for group in EFFECTS]
+    return [4, 8, 13, 255], selected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('checkout', type=Path)
     parser.add_argument('output', type=Path)
+    parser.add_argument('--sprites', type=int, nargs='+',
+                        help='fetch only these index-8 groups and their reference table')
     args = parser.parse_args()
+    indexes, selected = selection(args.sprites)
     args.output.mkdir(parents=True, exist_ok=True)
-    files = ['main_file_cache.dat2'] + [f'main_file_cache.idx{i}' for i in (4, 8, 13, 255)]
+    files = ['main_file_cache.dat2'] + [f'main_file_cache.idx{i}' for i in indexes]
     pointers = {name: pointer(args.checkout, name) for name in files}
     request = urllib.request.Request(
         BATCH_URL, data=json.dumps({'operation': 'download', 'transfers': ['basic'],
@@ -102,9 +116,6 @@ def main():
     sparse_path = args.output / files[0]
     sparse_path.touch(exist_ok=True)
     records = []
-    selected = [(255, group) for group in (4, 8, 13)]
-    selected += [(13, 494)]  # p11_full metrics, paired with index-8 glyphs
-    selected += [(8, group) for group in HUD] + [(4, group) for group in EFFECTS]
     for index, group in selected:
         idx = (args.output / f'main_file_cache.idx{index}').read_bytes()
         entry = idx[group * 6:group * 6 + 6]

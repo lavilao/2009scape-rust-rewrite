@@ -1164,6 +1164,7 @@ impl ApplicationHandler for App {
                     }
                     // Use time between frames, not the cost of painting the HUD.
                     game.frame_delta_ms = (elapsed.as_secs_f32() * 1000.0).min(250.0);
+                    game.chat.advance(elapsed);
                 }
                 self.pan_camera();
                 if let Some(game) = self.game.as_mut().filter(|game| game.mode3d) {

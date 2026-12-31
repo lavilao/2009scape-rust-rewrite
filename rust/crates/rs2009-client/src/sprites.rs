@@ -58,6 +58,27 @@ impl SpriteCache {
         }
     }
 
+    pub(crate) fn draw_hud_text(
+        &mut self,
+        screen: &mut Screen,
+        rect: [i32; 4],
+        text: &str,
+        color: u32,
+        centered_vertically: bool,
+    ) -> bool {
+        let font = self.hud_font.get_or_insert_with(|| {
+            self.cache
+                .as_ref()
+                .and_then(crate::bitmap_font::BitmapFont::load)
+        });
+        if let Some(font) = font {
+            font.draw_text(screen, rect, text, color, centered_vertically);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Sprite pack `group` (index 8), cached. `None` = absent/undecodable.
     pub fn pack(&mut self, group: u16) -> Option<Arc<SpritePack>> {
         if let Some(p) = self.packs.get(&group) {

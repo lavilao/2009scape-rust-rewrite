@@ -1170,9 +1170,14 @@ pub fn item_secondary_action(item_id: u16) -> Option<(u8, &'static str)> {
     }
 }
 
-/// One entity's animation state: which sequence is playing and where in
-/// it. The caller advances with a frame delta and the model cache
-/// resolves the sequence data.
+#[derive(Debug)]
+enum AnimationRequest {
+    Action(u16, u8),
+    Movement,
+}
+
+/// One entity's animation state. The model cache resolves sequence data and
+/// movement and action requests retain their order between redraws.
 #[derive(Debug)]
 pub struct EntityAnim {
     idle: Option<u16>,
@@ -1185,7 +1190,7 @@ pub struct EntityAnim {
     frame_cycles: f32,
     finished: bool,
     action: crate::action_sequence::ActionSequence,
-    queued_actions: VecDeque<(u16, u8)>,
+    queued_actions: VecDeque<AnimationRequest>,
     /// Last accepted movement update. The native server sends each step,
     /// even when two running steps arrive in the same redraw.
     last_pos: Option<(u16, u16, u8)>,
@@ -1255,6 +1260,11 @@ impl EntityAnim {
         let dx = i32::from(x) - i32::from(ox);
         let dy = i32::from(y) - i32::from(oy);
         let steps = dx.abs().max(dy.abs());
+        if old_plane != plane || steps != 0 {
+            // Keep packet order when a native action has not loaded its
+            // sequence yet. A later action in the same update remains valid.
+            self.queued_actions.push_back(AnimationRequest::Movement);
+        }
         if old_plane != plane || steps > 2 {
             // A region/plane change or teleport is not a walking direction.
             self.reset_position(x, y, plane);
@@ -1342,7 +1352,8 @@ impl EntityAnim {
     }
 
     pub fn play_action(&mut self, sequence: u16) {
-        self.queued_actions.push_back((sequence, 0));
+        self.queued_actions
+            .push_back(AnimationRequest::Action(sequence, 0));
         if sequence == u16::MAX {
             self.seq_id = None;
             self.state = AnimState::Idle;
@@ -1356,12 +1367,21 @@ impl EntityAnim {
     }
 
     fn play_action_with_cache(&mut self, sequence: u16, delay: u8, seqs: &mut ModelCache) {
-        self.queued_actions.push_back((sequence, delay));
+        self.queued_actions
+            .push_back(AnimationRequest::Action(sequence, delay));
         self.apply_actions(seqs);
     }
 
     fn apply_actions(&mut self, seqs: &mut ModelCache) {
-        while let Some((id, delay)) = self.queued_actions.pop_front() {
+        while let Some(request) = self.queued_actions.pop_front() {
+            let AnimationRequest::Action(id, delay) = request else {
+                self.action.movement_received();
+                if self.action.id().is_none() && self.state == AnimState::Attack {
+                    self.seq_id = None;
+                    self.state = AnimState::Idle;
+                }
+                continue;
+            };
             let definition = seqs.seq(id).unwrap_or_default();
             if self.action.request(id, delay, definition) {
                 self.seq_id = self.action.id();
@@ -1905,6 +1925,7 @@ impl GameState {
                 }
             }
             SessionEvent::Region { x, y, plane } => {
+                self.player_anim.record_position(x, y, plane, false);
                 self.player_anim.reset_position(x, y, plane);
                 self.player.x = x;
                 self.player.y = y;
@@ -4717,7 +4738,15 @@ impl GameState {
         }
         let chat_rect = self.chat_rect(w, h);
         self.draw_whispers(screen, font, chat_rect);
-        hud_icons::draw_chatbox(&mut self.sprites, screen, font, chat_rect, self.chat.filter);
+        hud_icons::draw_chatbox(
+            &mut self.sprites,
+            screen,
+            font,
+            chat_rect,
+            &mut self.chat,
+            self.mouse,
+            self.social.view.privacy,
+        );
         let [chat_x, chat_y, chat_w, _] = hud_icons::chat_content_rect(chat_rect);
         for (row, line) in self.chat.visible().rev().take(8).enumerate() {
             let y = chat_y + 98 - row as i32 * 14;
@@ -5235,6 +5264,47 @@ mod tests {
         assert!(!anim.observe_position(3200, 3201, 1, 16.0));
         anim.heading.advance(1000.0);
         assert_eq!(anim.heading.yaw(), 1024, "teleports keep the previous yaw");
+    }
+
+    #[test]
+    fn received_steps_and_teleports_cancel_interruptible_actions() {
+        for (x, y, plane) in [(3001, 3000, 0), (3200, 3200, 0), (3000, 3000, 1)] {
+            let mut anim = EntityAnim::player();
+            anim.reset_position(3000, 3000, 0);
+            anim.action.request(
+                10,
+                20,
+                std::sync::Arc::new(rs2009_protocol::model::SeqDef {
+                    new_movement_mode: 1,
+                    ..Default::default()
+                }),
+            );
+            anim.record_position(x, y, plane, false);
+            anim.apply_actions(&mut ModelCache::new(None));
+            assert_eq!(anim.action.id(), None);
+        }
+    }
+
+    #[test]
+    fn repeated_position_snapshots_preserve_actions_and_step_then_action_order() {
+        let mut anim = EntityAnim::player();
+        anim.reset_position(3000, 3000, 0);
+        anim.action.request(
+            10,
+            20,
+            std::sync::Arc::new(rs2009_protocol::model::SeqDef {
+                new_movement_mode: 1,
+                ..Default::default()
+            }),
+        );
+        anim.record_position(3000, 3000, 0, false);
+        let mut models = ModelCache::new(None);
+        anim.apply_actions(&mut models);
+        assert_eq!(anim.action.id(), Some(10));
+        anim.record_position(3001, 3000, 0, false);
+        anim.play_action(11);
+        anim.apply_actions(&mut models);
+        assert_eq!(anim.action.id(), Some(11));
     }
 
     #[test]

@@ -55,6 +55,11 @@ and action state intact. These rules follow `Player.animate`, `SeqType.decode`
 and `NpcList.method879` in original revision
 `88f3482b0f86f9d8e22bab6172950c664d512d33`. Tests cover exact frame boundaries,
 priority during delay, cancellation, tail rewinds, and replay modes 0, 1 and 2.
+Sequence opcodes 9 and 10 retain the original movement modes, including the
+post-decode defaults derived from frame-group presence. New steps and teleports
+cancel actions whose opcode-10 mode is 1, even during a delay. The client keeps
+movement and action request order between redraws, so an animation received
+after a step remains active. Repeated position snapshots preserve the action.
 The client also applies NPC type and health changes. Movement precedence while
 an action is active, the remaining remote effects, full equipment, interface
 coverage and extended gameplay with both original programs remain open in #105.
