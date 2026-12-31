@@ -1014,6 +1014,7 @@ pub fn depleted_object_id(obj_id: u16) -> Option<u16> {
 pub fn item_action_for(item_id: u16) -> u8 {
     match item_id {
         3102..=3104 | 3114 => item_action::CHECK,
+        1505 => item_action::READ,
         _ if rs2009_protocol::trails::action(item_id).is_some() => item_action::TRAIL,
         6961 | 6962 | 6965 | 1971 => item_action::EAT,
         391 | 397 | 2084 | 2191 | 2209 | 2259 => item_action::EAT,
@@ -1072,6 +1073,7 @@ pub fn item_action_label(item_id: u16) -> &'static str {
         return "Drink";
     }
     match item_action_for(item_id) {
+        item_action::READ => "Read",
         item_action::EAT => "Eat",
         item_action::BURY => "Bury",
         item_action::LIGHT => "Light",
@@ -6219,6 +6221,9 @@ mod tests {
 
     #[test]
     fn item_actions_route_by_item_type() {
+        assert_eq!(item_name(1505), "A magic scroll");
+        assert_eq!(item_action_for(1505), item_action::READ);
+        assert_eq!(item_action_label(1505), "Read");
         assert_eq!(item_action_for(315), item_action::EAT); // cooked shrimp
         assert_eq!(item_action_for(379), item_action::EAT); // lobster
         assert_eq!(item_action_for(526), item_action::BURY); // bones

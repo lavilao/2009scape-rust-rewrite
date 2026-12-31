@@ -347,12 +347,14 @@ impl WorldState {
                 return Err("A magical force prevents you from teleporting.");
             }
             let gate = match spell.name {
-                "Ardougne" => Some(q::PLAGUE_CITY),
                 "Watchtower" => Some(q::WATCHTOWER),
                 _ => None,
             };
             if gate.is_some_and(|q| p.quests.get(&q) != Some(&STAGE_COMPLETE)) {
                 return Err("Complete the required quest before using this teleport.");
+            }
+            if spell.name == "Ardougne" && !p.ardougne_teleport {
+                return Err("Read the magic scroll to learn the Ardougne Teleport spell first.");
             }
         }
         if let Effect::Orb(obj, ..) = spell.effect {

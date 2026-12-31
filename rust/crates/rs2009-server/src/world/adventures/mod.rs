@@ -109,6 +109,35 @@ fn at(s: &Step, kind: Kind, id: u16, pos: Position) -> bool {
     s.kind == kind && s.id == id && tile(s.x, s.y) == pos
 }
 impl WorldState {
+    pub(super) fn read_ardougne_scroll(&mut self, user: &str, slot: u8) -> bool {
+        let Some(p) = self.players.get_mut(user) else {
+            return false;
+        };
+        if p.inventory
+            .get(slot as usize)
+            .is_none_or(|s| s.id != 1505 || s.amount == 0)
+        {
+            return false;
+        }
+        let known = p.ardougne_teleport;
+        let before = p.inventory.clone();
+        remove_items(p, 1505, 1);
+        if known && !p.add_item(592, 1) {
+            p.inventory = before;
+            self.message(user, "Free a space in your pack.");
+            return true;
+        }
+        // Upstream reading has no quest-stage or Magic-level requirement.
+        p.ardougne_teleport = true;
+        self.message(user, if known {
+            "The scroll explodes into ashes."
+        } else {
+            "You memorise the scroll. You can now cast Ardougne Teleport with the required Magic level and runes."
+        });
+        self.send_item_panels(user);
+        true
+    }
+
     pub(super) fn adventure_event(
         &mut self,
         user: &str,
@@ -132,6 +161,22 @@ impl WorldState {
             return true;
         }
         let p = &self.players[user];
+        // Edmond replaces a lost unread scroll after completion, as upstream.
+        if kind == Kind::Talk
+            && id == 61900
+            && p.stage(210) == STAGE_COMPLETE
+            && !p.ardougne_teleport
+            && !p.owns(1505)
+            && chebyshev(&p.position, &pos) <= 3
+        {
+            if self.players.get_mut(user).unwrap().add_item(1505, 1) {
+                self.send_item_panels(user);
+                self.message(user, "Edmond gives you another magic scroll.");
+            } else {
+                self.message(user, "Free a space in your pack.");
+            }
+            return true;
+        }
         let matches = adventures::all()
             .filter(|q| q.id != 20)
             .filter_map(|q| {

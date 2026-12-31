@@ -4059,6 +4059,7 @@ impl WorldState {
             let _ = bank_open;
         }
         match action {
+            packets::item_action::READ => self.read_ardougne_scroll(username, slot),
             packets::item_action::TRAIL => self.trail_item(username, slot),
             packets::item_action::LAY_TRAP => self.lay_trap(username, slot),
             packets::item_action::RELEASE => self.release_jar(username, slot),

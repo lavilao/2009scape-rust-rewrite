@@ -114,6 +114,8 @@ pub mod item_action {
     pub const RELEASE: u8 = 17;
     pub const SUMMON: u8 = 18;
     pub const TRAIL: u8 = 19;
+    /// Read an Ardougne teleport scroll.
+    pub const READ: u8 = 20;
 }
 
 /// Server → client: darkness overlay in a dark zone (#110). Payload

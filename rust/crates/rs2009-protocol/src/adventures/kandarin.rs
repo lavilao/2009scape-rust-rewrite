@@ -36,7 +36,7 @@ const GUTHIX_REWARDS: Items = &[
 
 #[rustfmt::skip]
 pub(super) const QUESTS: &[Adventure] = &[
-    quest(PLAGUE, "Plague City", 1, &[(MINING, 2425)], &[(1506, 1)], &[
+    quest(PLAGUE, "Plague City", 1, &[(MINING, 2425)], &[(1506, 1), (1505, 1)], &[
         talk(61900, "Edmond", 2569, 3335, "My daughter Elena went to tend the sick across the wall. Help me dig under it."),
         inspect(61800, "Soft earth", 2565, 3333, "The wet soil gives way. A pipe leads towards the old hospital."),
         inspect(61801, "Drain grate", 2548, 3327, "A torn sleeve catches on the grate. The stitching bears a nurse's mark."),
@@ -383,6 +383,7 @@ mod tests {
 
     #[test]
     fn first_batch_rewards() {
+        assert_eq!(find(PLAGUE).unwrap().items, &[(1506, 1), (1505, 1)]);
         let waterfall = find(WATERFALL).unwrap();
         assert_eq!(waterfall.qp, 2);
         assert_eq!(waterfall.xp, &[(ATTACK, 13750), (STRENGTH, 13750)]);
