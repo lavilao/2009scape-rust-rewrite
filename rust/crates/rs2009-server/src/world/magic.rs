@@ -504,43 +504,68 @@ pub(super) fn hit_delay(spell: Spell, from: Position, target: Position) -> u64 {
     2 + (dx.hypot(dy) * 0.5).ceil() as u64 + u64::from(spell.name.ends_with("Blitz"))
 }
 
-/// Elemental spell audio from AirSpell, WaterSpell, EarthSpell and FireSpell
-/// at reference revision 88f3482b. CombatSpell adds 20 client cycles to each
-/// sound. MagicSwingHandler returns 2 + ceil(Euclidean distance / 2) ticks.
+/// Combat audio from the four elemental families, four ancient families,
+/// CurseSpells and BindSpell at reference revision 88f3482b. CombatSpell
+/// adds 20 client cycles to each sound. MagicSwingHandler returns 2 + ceil(Euclidean distance / 2) ticks.
 /// CombatPulse visualizes the impact one tick earlier, then applies damage
 /// on the following tick. Each server tick is 30 client cycles.
-/// Native combat has no separate accuracy flag. Zero damage selects splash,
-/// including accurate zero-damage hits that the reference can distinguish.
+/// Native combat has no separate accuracy flag. Damaging spells use splash
+/// on zero damage. Pure curses and Bind retain their normal effect sound.
 pub(super) fn combat_audio(
     spell: Spell,
     from: Position,
     target: Position,
     hit: bool,
 ) -> Option<rs2009_protocol::packets::SpellSequence> {
-    let cast_sound = match spell.name {
-        "Wind Strike" => 220,
-        "Wind Bolt" => 218,
-        "Wind Blast" => 216,
-        "Wind Wave" => 222,
-        "Water Strike" => 211,
-        "Water Bolt" => 209,
-        "Water Blast" => 207,
-        "Water Wave" => 213,
-        "Earth Strike" => 132,
-        "Earth Bolt" => 130,
-        "Earth Blast" => 128,
-        "Earth Wave" => 134,
-        "Fire Strike" => 160,
-        "Fire Bolt" => 157,
-        "Fire Blast" => 155,
-        "Fire Wave" => 162,
+    let (cast_sound, impact_sound) = match spell.name {
+        "Bind" => (101, 99),
+        "Blood Barrage" => (106, 102),
+        "Blood Blitz" => (106, 104),
+        "Blood Burst" => (106, 105),
+        "Blood Rush" => (108, 110),
+        "Confuse" => (119, 121),
+        "Curse" => (127, 126),
+        "Earth Blast" => (128, 129),
+        "Earth Bolt" => (130, 131),
+        "Earth Strike" => (132, 133),
+        "Earth Wave" => (134, 135),
+        "Enfeeble" => (148, 150),
+        "Entangle" => (151, 153),
+        "Fire Blast" => (155, 156),
+        "Fire Bolt" => (157, 158),
+        "Fire Strike" => (160, 161),
+        "Fire Wave" => (162, 163),
+        "Ice Barrage" => (171, 168),
+        "Ice Blitz" => (171, 169),
+        "Ice Burst" => (171, 170),
+        "Ice Rush" => (171, 173),
+        "Shadow Barrage" => (178, 175),
+        "Shadow Blitz" => (178, 176),
+        "Shadow Burst" => (178, 177),
+        "Shadow Rush" => (178, 179),
+        "Smoke Barrage" => (183, 180),
+        "Smoke Blitz" => (183, 181),
+        "Smoke Burst" => (183, 182),
+        "Smoke Rush" => (183, 185),
+        "Snare" => (3003, 3002),
+        "Stun" => (3004, 3005),
+        "Vulnerability" => (3009, 3008),
+        "Water Blast" => (207, 208),
+        "Water Bolt" => (209, 210),
+        "Water Strike" => (211, 212),
+        "Water Wave" => (213, 214),
+        "Weaken" => (3011, 3010),
+        "Wind Blast" => (216, 217),
+        "Wind Bolt" => (218, 219),
+        "Wind Strike" => (220, 221),
+        "Wind Wave" => (222, 223),
         _ => return None,
     };
     let visual_ticks = (hit_delay(spell, from, target) - 1) as u16;
     Some(rs2009_protocol::packets::SpellSequence {
         sequence: spell.sequence,
         cast_sound,
-        impact_sound: if hit { cast_sound + 1 } else { 227 },
+        impact_sound: if hit { impact_sound } else { 227 },
         cast_delay: 20,
         impact_delay: visual_ticks.saturating_mul(30).saturating_add(20),
         repeats: 1,

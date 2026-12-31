@@ -1,6 +1,6 @@
 # Witch's House source coverage
 
-Quest 24 has a dedicated server state machine. Unrelated condensed adventure routes are unchanged. This is one quest toward issue #83, not completion of that issue.
+Quest 24 has a dedicated server state machine. Issue #83 is closed after integration and acceptance verification of all five requested Asgarnia quests. Unrelated regional adventure routes remain under development.
 
 ## Pinned authority
 

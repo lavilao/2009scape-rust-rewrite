@@ -12,8 +12,9 @@ An accepted replacement, clear (65535), mode-one movement interruption or remote
 departure removes future frame triggers. A lower-priority replacement leaves the
 current action intact, including during delay. Same-ID mode zero leaves playback
 unchanged, mode one restarts it and mode two only resets the replay count. Playing
-one-shots finish naturally after cancellation. Explicit spell cast/impact effects
-have their own delayed voices; action replacement/clearing does not cancel them.
+one-shots finish naturally after cancellation. All 41 shipped combat spells
+supply explicit cast/impact effects with their own delayed voices. Action
+replacement/clearing does not cancel them.
 Weapon-specific and missing-cache fallback sounds retain their prior samples and
 initial delay; the pending fallback belongs to its actor and can be cancelled.
 

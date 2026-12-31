@@ -110,5 +110,6 @@ The end-to-end test uses talk_to, dialogue_choice, item_action(Read), pickup_ite
 object_action, real walking ticks and database logout/login. It covers every
 stage, wrong topics/placements, unavailable items, simultaneous food handover,
 path survey before reward, persisted placements, and reward paid exactly once.
-Issue 83 also contains four other quests whose original progression remains
-under development.
+Issue #83 is closed after the five Asgarnia quest state machines were integrated
+and their published acceptance criteria passed. See the dated rewrite status
+report for the combined verification and remaining graphical limitations.

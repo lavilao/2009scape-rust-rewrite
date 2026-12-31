@@ -398,7 +398,7 @@ fn elemental_audio_matches_reference_ids_and_euclidean_impact_delays() {
             assert_eq!(splash.impact_delay, delay);
         }
     }
-    assert!(combat_audio(SPELLS[lookup("Ice Blitz").unwrap()], from, from, true).is_none());
+    assert!(combat_audio(SPELLS[lookup("Varrock").unwrap()], from, from, true).is_none());
 }
 
 #[test]
@@ -673,4 +673,156 @@ fn simultaneous_lethal_impacts_resolve_death_drops_and_kill_experience_once() {
         xp[MAGIC] + (def.xp * 4.0).round() as u32
     );
     assert!(w.spell_hits.is_empty());
+}
+
+#[test]
+fn combat_audio_all_shipped_spells_match_original_pairs_and_blitz_delay() {
+    let from = Position {
+        x: 3200,
+        y: 3200,
+        plane: 0,
+    };
+    let target = Position {
+        x: 3202,
+        y: 3202,
+        plane: 0,
+    };
+    for (name, cast_sound, impact_sound) in [
+        ("Bind", 101, 99),
+        ("Blood Barrage", 106, 102),
+        ("Blood Blitz", 106, 104),
+        ("Blood Burst", 106, 105),
+        ("Blood Rush", 108, 110),
+        ("Confuse", 119, 121),
+        ("Curse", 127, 126),
+        ("Earth Blast", 128, 129),
+        ("Earth Bolt", 130, 131),
+        ("Earth Strike", 132, 133),
+        ("Earth Wave", 134, 135),
+        ("Enfeeble", 148, 150),
+        ("Entangle", 151, 153),
+        ("Fire Blast", 155, 156),
+        ("Fire Bolt", 157, 158),
+        ("Fire Strike", 160, 161),
+        ("Fire Wave", 162, 163),
+        ("Ice Barrage", 171, 168),
+        ("Ice Blitz", 171, 169),
+        ("Ice Burst", 171, 170),
+        ("Ice Rush", 171, 173),
+        ("Shadow Barrage", 178, 175),
+        ("Shadow Blitz", 178, 176),
+        ("Shadow Burst", 178, 177),
+        ("Shadow Rush", 178, 179),
+        ("Smoke Barrage", 183, 180),
+        ("Smoke Blitz", 183, 181),
+        ("Smoke Burst", 183, 182),
+        ("Smoke Rush", 183, 185),
+        ("Snare", 3003, 3002),
+        ("Stun", 3004, 3005),
+        ("Vulnerability", 3009, 3008),
+        ("Water Blast", 207, 208),
+        ("Water Bolt", 209, 210),
+        ("Water Strike", 211, 212),
+        ("Water Wave", 213, 214),
+        ("Weaken", 3011, 3010),
+        ("Wind Blast", 216, 217),
+        ("Wind Bolt", 218, 219),
+        ("Wind Strike", 220, 221),
+        ("Wind Wave", 222, 223),
+    ] {
+        let spell = SPELLS[lookup(name).unwrap()];
+        let action = combat_audio(spell, from, target, true).unwrap();
+        assert_eq!(
+            (action.sequence, action.cast_sound, action.impact_sound),
+            (spell.sequence, cast_sound, impact_sound),
+            "{name}"
+        );
+        let expected_delay = 110 + if name.ends_with("Blitz") { 30 } else { 0 };
+        assert_eq!(
+            (action.cast_delay, action.impact_delay, action.repeats),
+            (20, expected_delay, 1),
+            "{name}"
+        );
+        let splash = combat_audio(spell, from, target, false).unwrap();
+        assert_eq!(
+            (splash.cast_sound, splash.impact_sound, splash.impact_delay),
+            (cast_sound, 227, expected_delay),
+            "{name}"
+        );
+    }
+    for &spell in SPELLS {
+        assert_eq!(
+            combat_audio(spell, from, target, true).is_some(),
+            matches!(spell.effect, Effect::Attack(_, _)),
+            "{}",
+            spell.name
+        );
+    }
+}
+
+#[test]
+fn combat_audio_curses_bind_and_ancients_use_explicit_world_actions() {
+    for (name, book, cast_sound, impact_sound) in [
+        ("Confuse", STANDARD, 119, 121),
+        ("Bind", STANDARD, 101, 99),
+        ("Ice Blitz", ANCIENT, 171, 169),
+        ("Shadow Barrage", ANCIENT, 178, 175),
+    ] {
+        let mut w = world(99);
+        let spell = SPELLS[lookup(name).unwrap()];
+        let npc = w.npcs.iter_mut().find(|npc| npc.npc_id == 1).unwrap();
+        npc.hp = 100;
+        npc.wander_cooldown = 200;
+        let (id, pos) = (npc.index, npc.position);
+        player(&mut w).position = Position {
+            x: pos.x + 2,
+            y: pos.y + 2,
+            ..pos
+        };
+        player(&mut w).spellbook = book;
+        pack(&mut w, spell.runes);
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        w.attach_session(USER, tx);
+        let _ = std::iter::from_fn(|| rx.try_recv().ok()).count();
+        cast(&mut w, name);
+        assert!(w.attack_npc(USER, id), "{name}");
+        w.step_tick();
+        let frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+        let actions: Vec<_> = frames
+            .iter()
+            .filter(|frame| frame[0] == packets::OPCODE_SPELL_SEQUENCE)
+            .map(|frame| packets::SpellSequence::decode(&frame[1..]).unwrap())
+            .collect();
+        assert_eq!(actions.len(), 1, "{name}");
+        let pending = w.spell_hits.last().unwrap();
+        let landed = pending.damage > 0 || matches!(spell.effect, Effect::Attack(0, _));
+        assert_eq!(
+            (
+                actions[0].sequence,
+                actions[0].cast_sound,
+                actions[0].impact_sound
+            ),
+            (
+                spell.sequence,
+                cast_sound,
+                if landed { impact_sound } else { 227 }
+            ),
+            "{name}"
+        );
+        assert_eq!(
+            actions[0].impact_delay,
+            if name.ends_with("Blitz") { 140 } else { 110 }
+        );
+        assert!(
+            !frames
+                .iter()
+                .any(|frame| frame[0] == packets::OPCODE_PLAYER_SEQUENCE),
+            "{name}"
+        );
+        assert_eq!(w.npcs.iter().find(|npc| npc.index == id).unwrap().hp, 100);
+        if matches!(spell.effect, Effect::Attack(0, _)) {
+            assert_eq!(pending.damage, 0);
+            assert!(w.hexes.get_mut(&id).unwrap().active(w.tick_count));
+        }
+    }
 }

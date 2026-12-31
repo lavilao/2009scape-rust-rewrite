@@ -3218,7 +3218,10 @@ impl WorldState {
                     hits[0]
                 };
                 let audio = cast.and_then(|spell| {
-                    magic::combat_audio(spell, player.position, npc_pos, dmg > 0)
+                    // Pure curses and Bind apply effects without HP damage.
+                    let landed = dmg > 0
+                        || matches!(spell.effect, rs2009_protocol::magic::Effect::Attack(0, _));
+                    magic::combat_audio(spell, player.position, npc_pos, landed)
                 });
                 animations.push((
                     name.clone(),

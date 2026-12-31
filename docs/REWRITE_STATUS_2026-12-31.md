@@ -140,14 +140,16 @@ repetición sin red utilizando los sectores de metadatos locales.
 
 ## Seguimiento de las incidencias
 
-La última consulta confirmada de GitHub devuelve nueve incidencias abiertas.
-Las incidencias #62 y #102 están cerradas como completadas.
+La última consulta confirmada de GitHub devuelve ocho incidencias abiertas.
+Las incidencias #62, #83 y #102 están cerradas como completadas. El cierre de
+Asgarnia incluye las cinco máquinas de estado y las adaptaciones documentadas
+anteriormente, con una repetición independiente de las 59 pruebas de aventuras.
 
 | Incidencias | Trabajo pendiente |
 | --- | --- |
 | #64 | Verificar la integración de reproducción, prioridades y cancelaciones. Completar sonidos e información remota aún ausentes |
 | #80 | Verificar los requisitos y recompensas restantes de Kandarin. WGS conserva dependencias ausentes y una fuente original inacabada |
-| #81, #83, #86, #87 | Completar etapas, mapas e interacciones originales. Las rutas condensadas siguen siendo parciales |
+| #81, #86, #87 | Completar etapas, mapas e interacciones originales. Las rutas condensadas siguen siendo parciales |
 | #89 | Completar desbloqueos por región y misión. Los enums contienen 576 archivos con nombre |
 | #105 | Completar codecs y verificar sesiones jugables con los programas Java originales |
 | #71 | Cerrar la matriz global tras completar y verificar las áreas anteriores |
