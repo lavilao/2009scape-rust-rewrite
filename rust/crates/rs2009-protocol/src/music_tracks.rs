@@ -408,9 +408,14 @@ pub const QUEST_TRACKS: &[(u8, u16)] = &[
     (29, 45),
     (31, 397),
     (31, 398),
+    (33, 565),
+    (33, 600),
+    (33, 602), // Anger, confusion and fear in A Soul's Bane
+    (34, 250), // Surok's Theme after What Lies Below
     (37, 470), // Digsite, Tears and Two Cats
     (44, 295),
     (44, 316), // Fremennik Trials
+    (46, 216), // Espionage during Cold War
     (48, 304),
     (48, 308),
     (48, 311), // Monkey Madness

@@ -198,3 +198,71 @@ fn payment_site_material_level_and_pack_checks_are_atomic() {
     let empty = v.centre(0);
     assert!(!w.set_walk_target(USER, empty.x, empty.y, false));
 }
+
+#[test]
+fn house_music_success_sends_once_and_survives_relogin() {
+    use rs2009_protocol::music_tracks;
+
+    let mut w = world(1);
+    w.tick_music();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    w.sessions.insert(USER.into(), tx);
+    select(&mut w, USER, PORTALS[0], 0);
+    assert!(w.players[USER].house.is_some());
+    assert!(!w.players[USER].unlocked_music.contains(&454));
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok()).any(|frame| frame[0] == music_tracks::UNLOCKS)
+    );
+
+    select(&mut w, USER, PORTALS[0], 2);
+    assert!(inside(&w.players[USER]).is_some());
+    assert!(w.players[USER].unlocked_music.contains(&454));
+    let snapshots: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|frame| frame[0] == music_tracks::UNLOCKS)
+        .collect();
+    assert_eq!(snapshots.len(), 1);
+    assert_eq!(
+        music_tracks::decode(&snapshots[0][1..]).unwrap(),
+        w.players[USER].unlocked_music
+    );
+
+    w.leave_house(USER);
+    select(&mut w, USER, PORTALS[0], 0);
+    assert!(inside(&w.players[USER]).is_some());
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok()).any(|frame| frame[0] == music_tracks::UNLOCKS)
+    );
+    let expected = w.players[USER].unlocked_music.clone();
+    assert_eq!(w.players[USER].to_save().unlocked_music, expected);
+    w.logout_player(USER).unwrap();
+    w.login_player(USER, "pw").unwrap();
+    assert_eq!(w.players[USER].unlocked_music, expected);
+    assert!(w.players[USER].house_visit.is_none());
+}
+
+#[test]
+fn house_music_rejects_teleblock_and_stale_distant_entry() {
+    use rs2009_protocol::music_tracks;
+
+    let mut w = world(1);
+    select(&mut w, USER, PORTALS[0], 0);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    w.sessions.insert(USER.into(), tx);
+    let before = w.players[USER].unlocked_music.clone();
+    let outside = w.players[USER].position;
+    w.players.get_mut(USER).unwrap().teleblock_ticks = 10;
+    select(&mut w, USER, PORTALS[0], 0);
+    assert!(w.players[USER].house_visit.is_none());
+    assert_eq!(w.players[USER].position, outside);
+
+    w.players.get_mut(USER).unwrap().teleblock_ticks = 0;
+    assert!(w.house_portal(USER, ENTRANCE, PORTALS[0]));
+    w.players.get_mut(USER).unwrap().position = p(3300, 3300);
+    w.dialogue_choice(USER, 0);
+    assert!(w.players[USER].house_visit.is_none());
+    assert_eq!(w.players[USER].position, p(3300, 3300));
+    assert_eq!(w.players[USER].unlocked_music, before);
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok()).any(|frame| frame[0] == music_tracks::UNLOCKS)
+    );
+}

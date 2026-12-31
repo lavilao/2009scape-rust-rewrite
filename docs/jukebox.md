@@ -2,7 +2,7 @@
 
 Press **J** or select the music tab to see unlocked entries. Click a title to play it across area changes. Choose **Auto** to follow your location again, or **Stop** to silence playback through area changes and level gains. **M** controls volume without changing the selection. **Show all** includes locked entries. Use the wheel or the page buttons to browse.
 
-The server checks the character’s location and completed quest records on login and on world ticks. Unlocks survive logout. The client reports the current track after the audio worker successfully opens it. Playback requires a local cache, a soundfont and a sound device. The catalogue does not need an audio device.
+The server checks the character’s location and completed quest records on login and on world ticks. Entering a Mage Training Arena room or a player-owned house also grants its associated entry after arrival. Unlocks survive logout. Discovery updates preserve manual selection and Stop mode. The client reports the current track after the audio worker successfully opens it. Playback requires a local cache, a soundfont and a sound device. The catalogue does not need an audio device.
 
 ## Data checked against revision 530
 
@@ -26,8 +26,8 @@ archive provides its title and unlock hint. This table is available without a
 cache. Clicking a locked entry shows its reference hint.
 
 The ten automatically available archive IDs in that metadata are granted on
-login and retained in the character save. Area and quest unlocks continue to
-use the existing native rules. The audit reads only the pinned text object
+login and retained in the character save. Area, quest and activity entry
+unlocks use the native rules described below. The audit reads only the pinned text object
 and checks every catalog row and the reference file's SHA-256 hash.
 
     python3 rust/tests/music-catalog-audit.py /path/to/trusted/reference
@@ -35,6 +35,48 @@ and checks every catalog row and the reference file's SHA-256 hash.
 Issue #89 remains open. The source does not supply 668 unique named entries,
 and a catalog hint alone does not implement every missing unlock condition.
 No music files are included or downloaded by this audit.
+
+## Native unlock coverage
+
+The rule inventory covers 499 of the 576 named archive IDs through area
+discovery, automatic grants, completed quests and activity entry. This is a
+count of distinct named IDs with a rule, so overlapping rules count once.
+It does not establish that every reference scene is implemented.
+
+The following associations add nine previously uncovered IDs to the prior
+490. Their titles and unlock descriptions come from the pinned
+`dumps/530/music_location_unlocks.txt`. Quest save keys are native identifiers.
+
+| Native trigger | Archive IDs and titles | Reference condition |
+| --- | --- | --- |
+| Complete A Soul's Bane, quest 33 | 565 Wrath and Ruin, 600 Method of Madness, 602 Fear and Loathing | Tolna's rift anger, confusion and fear rooms |
+| Complete What Lies Below, quest 34 | 250 Surok's Theme | Complete What Lies Below |
+| Complete Cold War, quest 46 | 216 Espionage | During Cold War |
+| Enter the Alchemist room | 535 Golden Touch | Alchemists' Playground |
+| Enter the Graveyard room | 533 Roll the Bones | Creature Graveyard |
+| Enter the Enchantment room | 541 The Enchanter | Enchanting Chamber |
+| Enter a player-owned house | 454 Home Sweet Home | Player-owned house |
+
+The Telekinetic room also explicitly grants 534 Mind Over Matter. That ID
+already has an area rule, so its entry hook does not increase the coverage
+count. The four room associations follow the reference room identities in
+`Server/src/main/content/minigame/mta/MTAType.java` and the text unlock
+descriptions. The house hook follows `HouseManager.enter` in
+`Server/src/main/content/global/skill/construction/HouseManager.kt`, which
+unlocks 454 in its entry callback for ordinary and building modes.
+
+The native quest routes grant the associated room and scene entries at
+completion. This follows the existing native completion convention for
+quests whose reference unlocks occur in intermediate scenes. Arena and
+house entry hooks grant after successful arrival. A rejected level check,
+teleblock or portal proximity check grants nothing. Repeated discoveries
+send no duplicate `UNLOCKS` snapshot.
+
+The remaining 77 named IDs have no native unlock rule. Two are explicitly
+unavailable in the reference metadata, 556 Sarah's Lullaby and 557 Historic
+Memories. The other 75 remain gaps, including quest scenes, activities and
+holiday content. Their catalog hints remain visible when browsing locked
+entries. No additional unlock is inferred from a title or an audio file.
 
 The metadata extractor reads only the index-17 reference table and enum group
 5, verifies their pinned SHA-256 hashes, and supports an offline rerun.

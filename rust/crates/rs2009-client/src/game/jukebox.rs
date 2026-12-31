@@ -297,4 +297,22 @@ mod tests {
         assert!(panel.selected_hint().is_none());
         assert_eq!(panel.press(32, FIRST + ROW), Some(Mode::Manual(1)));
     }
+
+    #[test]
+    fn music_unlock_snapshots_preserve_manual_selection_and_stop_mode() {
+        let mut panel = Panel::new(None);
+        panel.mode = Mode::Manual(62);
+        panel.playing = Some(62);
+        let ids = [0, 62, 216, 250, 454, 533, 534, 535, 541, 565, 600, 602].into();
+        panel.sync(ids);
+        assert_eq!(panel.mode, Mode::Manual(62));
+        assert_eq!(panel.playing, Some(62));
+        assert_eq!(panel.requested(3364, 9627), Some(62));
+        assert_eq!(panel.requested(3280, 3200), Some(62));
+
+        panel.mode = Mode::Stopped;
+        panel.sync(panel.unlocked.clone());
+        assert_eq!(panel.mode, Mode::Stopped);
+        assert_eq!(panel.requested(3364, 9627), None);
+    }
 }

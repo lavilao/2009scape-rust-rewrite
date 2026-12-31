@@ -19,6 +19,17 @@ impl Player {
     }
 }
 impl WorldState {
+    /// Event-based discoveries share the authoritative unlock snapshot.
+    pub(super) fn discover_music_track(&mut self, user: &str, id: u16) {
+        let Some(player) = self.players.get_mut(user) else {
+            return;
+        };
+        if player.unlocked_music.insert(id) {
+            let frame = music_tracks::frame(&player.unlocked_music);
+            self.send_to(user, &frame);
+        }
+    }
+
     pub(super) fn tick_music(&mut self) {
         for (name, p) in &mut self.players {
             if p.discover_music() {
@@ -74,5 +85,52 @@ mod tests {
         }
         assert!(!player.unlocked_music.contains(&556));
         assert!(!player.discover_music());
+    }
+
+    #[test]
+    fn native_quest_music_requires_completion_and_survives_relogin() {
+        let mut world =
+            WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
+        let user = "quest_music";
+        world.login_player(user, "pw").unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        world.sessions.insert(user.into(), tx);
+        let grants: &[(u8, &[u16])] = &[(33, &[565, 600, 602]), (34, &[250]), (46, &[216])];
+        for &(quest, tracks) in grants {
+            world.players.get_mut(user).unwrap().quests.insert(quest, 1);
+            world.tick_music();
+            assert!(rx.try_recv().is_err());
+            assert!(tracks
+                .iter()
+                .all(|id| !world.players[user].unlocked_music.contains(id)));
+
+            world
+                .players
+                .get_mut(user)
+                .unwrap()
+                .quests
+                .insert(quest, crate::quests::STAGE_COMPLETE);
+            world.tick_music();
+            let snapshot = rx.try_recv().unwrap();
+            assert_eq!(snapshot[0], music_tracks::UNLOCKS);
+            assert_eq!(
+                music_tracks::decode(&snapshot[1..]).unwrap(),
+                world.players[user].unlocked_music
+            );
+            assert!(tracks
+                .iter()
+                .all(|id| world.players[user].unlocked_music.contains(id)));
+            world.tick_music();
+            assert!(rx.try_recv().is_err());
+        }
+        let expected = world.players[user].unlocked_music.clone();
+        assert_eq!(world.players[user].to_save().unlocked_music, expected);
+        world.logout_player(user).unwrap();
+        world.login_player(user, "pw").unwrap();
+        assert_eq!(world.players[user].unlocked_music, expected);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        world.sessions.insert(user.into(), tx);
+        world.tick_music();
+        assert!(rx.try_recv().is_err());
     }
 }

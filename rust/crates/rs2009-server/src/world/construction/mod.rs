@@ -261,6 +261,8 @@ impl WorldState {
         user.house_visit = Some(visit);
         user.cancel_route();
         self.move_player_to(name, visit.centre(CENTRE));
+        // HouseManager.enter grants Home Sweet Home after entering the scene.
+        self.discover_music_track(name, 454);
         self.house_scene(name);
         self.message(
             name,

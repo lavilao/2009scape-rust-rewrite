@@ -4,6 +4,9 @@ use crate::world::{pack_count, remove_items};
 // Room order matches the portals, the corresponding stations and the exits.
 const LEVELS: [u8; 4] = [33, 21, 15, 7];
 const ROOMS: [&str; 4] = ["Telekinetic", "Alchemist", "Graveyard", "Enchantment"];
+// Original room associations from revision-530 enum unlock hints. Native
+// rooms share a region, so region discovery cannot distinguish their themes.
+const ROOM_TRACKS: [u16; 4] = [534, 535, 533, 541];
 const SHAPES: [&str; 4] = ["Cube", "Cylinder", "Sphere", "Pyramid"];
 const GOODS: [&str; 4] = ["Ring", "Boots", "Helm", "Shield"];
 // Cost is paid from each balance. Wands are exchanged in the backpack.
@@ -25,6 +28,94 @@ fn pull(tile: u8, direction: u8) -> u8 {
         2 if x != 1 => x,
         3 if y != 1 => 3 * y,
         _ => tile,
+    }
+}
+
+#[cfg(test)]
+mod music_tests {
+    use super::*;
+    use crate::skills::{xp_for_level, SkillSet};
+    use rs2009_protocol::music_tracks;
+
+    const USER: &str = "training_music";
+
+    fn world() -> WorldState {
+        let mut world =
+            WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
+        world.login_player(USER, "pw").unwrap();
+        world
+    }
+
+    fn beside_portal(world: &mut WorldState, room: u16) {
+        let &(_, _, x, y) = site(PORTAL + room).unwrap();
+        world.players.get_mut(USER).unwrap().position = p(x, y + 1);
+    }
+
+    #[test]
+    fn training_music_success_sends_once_and_survives_relogin() {
+        let mut world = world();
+        world.players.get_mut(USER).unwrap().skills =
+            SkillSet::from_xp([xp_for_level(33); crate::SKILL_COUNT]);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        world.sessions.insert(USER.into(), tx);
+        for (room, track) in [534, 535, 533, 541].into_iter().enumerate() {
+            assert!(!world.players[USER].unlocked_music.contains(&track));
+            beside_portal(&mut world, room as u16);
+            assert!(world.arena_object(USER, PORTAL + room as u16));
+            let &(_, _, x, y) = site(STATION + room as u16).unwrap();
+            assert_eq!(world.players[USER].position, p(x, y + 1));
+            let snapshots: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+                .filter(|frame| frame[0] == music_tracks::UNLOCKS)
+                .collect();
+            assert_eq!(snapshots.len(), 1);
+            assert_eq!(
+                music_tracks::decode(&snapshots[0][1..]).unwrap(),
+                world.players[USER].unlocked_music
+            );
+            assert!(world.players[USER].unlocked_music.contains(&track));
+
+            beside_portal(&mut world, room as u16);
+            assert!(world.arena_object(USER, PORTAL + room as u16));
+            assert!(!std::iter::from_fn(|| rx.try_recv().ok())
+                .any(|frame| frame[0] == music_tracks::UNLOCKS));
+        }
+        let expected = world.players[USER].unlocked_music.clone();
+        assert_eq!(world.players[USER].to_save().unlocked_music, expected);
+        world.logout_player(USER).unwrap();
+        world.login_player(USER, "pw").unwrap();
+        assert!([534, 535, 533, 541]
+            .iter()
+            .all(|id| world.players[USER].unlocked_music.contains(id)));
+    }
+
+    #[test]
+    fn training_music_rejects_level_teleblock_and_distant_portal() {
+        let mut world = world();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        world.sessions.insert(USER.into(), tx);
+        let before = world.players[USER].unlocked_music.clone();
+        for room in 0..4 {
+            world.players.get_mut(USER).unwrap().skills = SkillSet::default();
+            beside_portal(&mut world, room);
+            let position = world.players[USER].position;
+            assert!(world.arena_object(USER, PORTAL + room));
+            assert_eq!(world.players[USER].position, position);
+
+            let player = world.players.get_mut(USER).unwrap();
+            player.skills = SkillSet::from_xp([xp_for_level(33); crate::SKILL_COUNT]);
+            player.teleblock_ticks = 10;
+            assert!(world.arena_object(USER, PORTAL + room));
+            assert_eq!(world.players[USER].position, position);
+
+            let player = world.players.get_mut(USER).unwrap();
+            player.teleblock_ticks = 0;
+            player.position = p(3200, 3200);
+            assert!(world.arena_object(USER, PORTAL + room));
+            assert_eq!(world.players[USER].position, p(3200, 3200));
+            assert_eq!(world.players[USER].unlocked_music, before);
+        }
+        assert!(!std::iter::from_fn(|| rx.try_recv().ok())
+            .any(|frame| frame[0] == music_tracks::UNLOCKS));
     }
 }
 
@@ -65,6 +156,10 @@ impl WorldState {
                     y + 1,
                     "Use the training station to the south. The exit is north.",
                 );
+                // Teleblock can reject the teleport. Discover only after arrival.
+                if self.players[name].position == p(x, y + 1) {
+                    self.discover_music_track(name, ROOM_TRACKS[usize::from(room)]);
+                }
             }
             STATION..RETURN => {
                 let room = usize::from(id - STATION);
