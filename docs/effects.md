@@ -1,6 +1,7 @@
 # Sound effects
 
-Use the Effects slider in Settings for gathering, combat and nearby doors. Music and its level-up jingles have separate controls. The effects worker reads the installed cache and mixes up to 50 voices. An unavailable audio device leaves gameplay running silently.
+Use the Effects slider in Settings for gathering, combat and nearby doors. Music and its level-up jingles have separate controls. The effects worker reads the installed cache and queues up to 50 pending sound requests. Started voices finish independently
+of the pending-request limit. An unavailable audio device leaves gameplay running silently.
 
 Local action animations use their frame timings and sound choices from the cache. The client looks up each definition in index 4. If an animation has no playable definition, it tries the mapped action or weapon sound ID, then a short synthesized fallback for supported interactions. Native generic attack animations use the equipment-specific sound from the item configuration, including when the cache contains an unarmed sound for that generic animation. A missing music soundfont does not disable effects.
 

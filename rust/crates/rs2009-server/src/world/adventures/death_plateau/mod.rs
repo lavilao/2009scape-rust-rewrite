@@ -60,6 +60,9 @@ impl WorldState {
     ) {
         let p = self.players.get_mut(user).unwrap();
         p.dialogue = Some((index, d::ID, node));
+        p.pending_fletch = None;
+        p.pending_lamp = None;
+        p.pending_jewellery = None;
         p.pending_book = None;
         p.pending_jossik = false;
         p.shop_open = None;
@@ -135,6 +138,20 @@ impl WorldState {
             return false;
         }
         let stage = p.stage(d::ID);
+        if id == 1071 && !(20..=29).contains(&stage) {
+            self.plateau_menu(
+                user,
+                index,
+                221,
+                "Tenzing",
+                "Would you like to buy a pair of climbing boots for 12 coins?",
+                vec![
+                    "Buy climbing boots (12 coins).".into(),
+                    "No, thank you.".into(),
+                ],
+            );
+            return true;
+        }
         // Denulth and Dunstan retain their unrelated adventure conversations.
         if stage == STAGE_COMPLETE || stage == 0 && id != 1060 {
             return false;
@@ -199,6 +216,12 @@ impl WorldState {
             || p.position.plane != pos.plane
             || chebyshev(&p.position, &pos) > 3
         {
+            return;
+        }
+        if node == 221 {
+            if id == 1071 && !(20..=29).contains(&stage) && choice == 0 {
+                self.plateau_exchange(user, &[(995, 12)], &[(3105, 1)]);
+            }
             return;
         }
         if node == 61 {

@@ -14,7 +14,9 @@ Source coverage:
   DunstanDialogueFile.kt and SecretWayLocation.kt.
 - Server/data/configs/npc_spawns.json and ground_spawns.json: original actor
   IDs, positions/planes and five ball spawns.
-- region/asgarnia/trollheim/handlers/TrollheimPlugin.java: Saba cave travel.
+- region/asgarnia/trollheim/handlers/TrollheimPlugin.java supplies Saba cave travel.
+- region/asgarnia/trollheim/dialogue/TenzingDialogue.kt supplies the 12-coin
+  climbing-boot sale outside quest stages 20 through 29.
 - global/skill/smithing/{Bars,BarType,SmithingType,SmithingPulse}.java: quest
   gate, two-bar recipes, levels and XP for claw smithing.
 
@@ -41,7 +43,11 @@ Original stage progression:
 All exchanges are atomic with capacity checks. Lost IOU, combination,
 certificate, climbing boots and map can be recovered from the original contact;
 banked/equipped items are not duplicated. Bankroll and private plate placements
-survive logout. Existing completed Death Plateau records remain complete;
+survive logout. Tenzing sells additional climbing boots for 12 coins before
+the errand and after completion. Purchases validate funds, capacity and
+proximity, and consume a single confirmed dialogue choice. Opening plate or
+anvil menus clears competing lamp, jewellery and fletching selections.
+Existing completed Death Plateau records remain complete;
 incomplete condensed legacy records reset to not started because their stages
 never certified the original objectives. Other quests retain their records.
 
@@ -104,4 +110,5 @@ The end-to-end test uses talk_to, dialogue_choice, item_action(Read), pickup_ite
 object_action, real walking ticks and database logout/login. It covers every
 stage, wrong topics/placements, unavailable items, simultaneous food handover,
 path survey before reward, persisted placements, and reward paid exactly once.
-This completes Death Plateau's quest progression, not issue 83's other quests.
+Issue 83 also contains four other quests whose original progression remains
+under development.

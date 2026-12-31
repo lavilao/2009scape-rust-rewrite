@@ -319,3 +319,118 @@ fn death_plateau_legacy_stages_reset_without_changing_other_quests_or_completed_
     assert_eq!(p.stage(20), 100);
     assert_eq!(p.quest_points, 1);
 }
+
+#[test]
+fn death_plateau_boot_sale_is_atomic_repeatable_and_survives_relogin() {
+    let mut w = world();
+    let p = w.players.get_mut(USER).unwrap();
+    p.quests.insert(d::ID, STAGE_COMPLETE);
+    p.death_plateau.source_stages = true;
+    give(&mut w, 995, 11);
+    talk(&mut w, 1071, 0);
+    assert_eq!(w.players[USER].count_item(995), 11);
+    assert_eq!(w.players[USER].count_item(3105), 0);
+    give(&mut w, 995, 2);
+    while w.players[USER].inventory.len() < 28 {
+        give(&mut w, 526, 1);
+    }
+    let full = w.players[USER].inventory.clone();
+    talk(&mut w, 1071, 0);
+    assert_eq!(w.players[USER].inventory, full);
+    w.players.get_mut(USER).unwrap().inventory.pop();
+    talk(&mut w, 1071, 1); // decline
+    assert_eq!(w.players[USER].count_item(995), 13);
+    talk(&mut w, 1071, 0);
+    assert_eq!(w.players[USER].count_item(995), 1);
+    assert_eq!(w.players[USER].count_item(3105), 1);
+    let bought = w.players[USER].inventory.clone();
+    w.dialogue_choice(USER, 0); // stale purchase cannot repeat
+    assert_eq!(w.players[USER].inventory, bought);
+    reconnect(&mut w);
+    assert_eq!(stage(&w), STAGE_COMPLETE);
+    assert_eq!(w.players[USER].count_item(3105), 1);
+    w.players.get_mut(USER).unwrap().inventory.pop();
+    give(&mut w, 995, 11);
+    talk(&mut w, 1071, 0);
+    assert_eq!(w.players[USER].count_item(995), 0);
+    assert_eq!(w.players[USER].count_item(3105), 1);
+    assert_eq!(stage(&w), STAGE_COMPLETE);
+}
+
+#[test]
+fn death_plateau_boot_sale_preserves_pre_errand_progress_and_revalidates_location() {
+    let mut w = world();
+    give(&mut w, 995, 36);
+    for progress in [0, 19] {
+        w.players
+            .get_mut(USER)
+            .unwrap()
+            .quests
+            .insert(d::ID, progress);
+        talk(&mut w, 1071, 0);
+        assert_eq!(stage(&w), progress);
+    }
+    assert_eq!(w.players[USER].count_item(3105), 2);
+    talk(&mut w, 1071, 255); // an invalid choice closes the offer
+    let (s, plane) = d::ACTORS.iter().find(|(s, _)| s.id == 1071).unwrap();
+    let npc = w.npcs.iter().find(|n| n.npc_id == 1071).unwrap().index;
+    assert!(w.plateau_talk(USER, 1071, tile_on(s.x, s.y, *plane), npc));
+    w.players.get_mut(USER).unwrap().position = tile(3200, 3200);
+    w.dialogue_choice(USER, 0);
+    assert_eq!(w.players[USER].count_item(995), 12);
+    assert_eq!(w.players[USER].count_item(3105), 2);
+}
+
+#[test]
+fn death_plateau_plate_and_anvil_replace_competing_item_menus() {
+    let mut w = world();
+    for smithing in [false, true] {
+        for menu in 0..3 {
+            let p = w.players.get_mut(USER).unwrap();
+            p.inventory.clear();
+            p.death_plateau.balls = [0; 6];
+            p.quests
+                .insert(d::ID, if smithing { STAGE_COMPLETE } else { 16 });
+            give(&mut w, crate::lamps::GENIE_LAMP, 1);
+            give(&mut w, 3109, 1);
+            give(&mut w, 2349, 2);
+            give(&mut w, 2347, 1);
+            w.players.get_mut(USER).unwrap().skills.add_xp(
+                packets::skill_id::SMITHING,
+                2000.0,
+                1.0,
+            );
+            match menu {
+                0 => {
+                    assert!(w.item_action(USER, 0, packets::item_action::RUB));
+                    w.dialogue_choice(USER, 0); // Combat skill picker
+                    assert!(w.players[USER].pending_lamp.is_some());
+                }
+                1 => w.players.get_mut(USER).unwrap().pending_fletch = Some(1511),
+                2 => w.players.get_mut(USER).unwrap().pending_jewellery = Some((0, 0)),
+                _ => unreachable!(),
+            }
+            if smithing {
+                object(&mut w, 3227, 3199, 0);
+            } else {
+                object(&mut w, 2894, 3564, 0);
+            }
+            let p = &w.players[USER];
+            assert!(p.pending_lamp.is_none());
+            assert!(p.pending_fletch.is_none());
+            assert!(p.pending_jewellery.is_none());
+            let attack = p.skills.xp[packets::skill_id::ATTACK];
+            let position = p.position;
+            w.dialogue_choice(USER, 0);
+            let p = &w.players[USER];
+            assert_eq!(p.count_item(crate::lamps::GENIE_LAMP), 1);
+            assert_eq!(p.skills.xp[packets::skill_id::ATTACK], attack);
+            assert_eq!(p.position, position);
+            if smithing {
+                assert_eq!(p.count_item(3095), 1);
+            } else {
+                assert_eq!(p.death_plateau.balls[0], 3109);
+            }
+        }
+    }
+}
