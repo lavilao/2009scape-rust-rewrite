@@ -98,7 +98,7 @@ fn door_sounds_require_nearby_same_plane_state_change() {
     assert_eq!(cue(&game, &update(door), false), None);
 }
 
-fn synthetic_effect() -> Vec<u8> {
+pub(super) fn synthetic_effect() -> Vec<u8> {
     let mut w = PacketWriter::new();
     for (base, peak) in [(420, 500), (0, 0)] {
         w.write_u8(2); // sine
@@ -699,4 +699,19 @@ fn remote_and_spell_events_reach_actor_runtime_with_independent_explicit_effects
             320
         ),
     ]));
+}
+
+#[test]
+fn intrinsic_start_uses_instrument_and_loop_metadata_instead_of_sample_silence() {
+    let mut data = synthetic_effect();
+    data[47..49].copy_from_slice(&215u16.to_be_bytes());
+    let n = data.len();
+    for (begin, end, expected) in [(0u16, 0u16, 10), (60, 80, 3), (0, 80, 0)] {
+        data[n - 4..n - 2].copy_from_slice(&begin.to_be_bytes());
+        data[n - 2..n].copy_from_slice(&end.to_be_bytes());
+        let raw = synth::decode(&data, 1).unwrap();
+        let (trimmed, start) = synth::decode_with_start(&data, 1).unwrap();
+        assert_eq!(start, expected);
+        assert_eq!(&raw[usize::from(start) * HZ / 50..], &trimmed);
+    }
 }
