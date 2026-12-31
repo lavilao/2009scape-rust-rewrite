@@ -165,6 +165,7 @@ pub use items::{item_label, ITEMS};
 mod asgarnia;
 pub mod death_plateau;
 mod desert;
+pub mod heroes;
 mod islands;
 mod kandarin;
 mod misthalin;
@@ -214,6 +215,7 @@ fn index(objects: bool) -> SiteIndex {
                 .chain(troll_stronghold::OBJECTS)
                 .map(|(s, _)| s),
         )
+        .chain(heroes::ACTORS.iter().chain(heroes::OBJECTS).map(|(s, _)| s))
         .filter(|s| (s.kind == Kind::Inspect) == objects)
         .map(|s| (s.id, s))
         .collect()

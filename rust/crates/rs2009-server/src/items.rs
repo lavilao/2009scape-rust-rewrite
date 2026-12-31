@@ -171,8 +171,11 @@ impl ItemDefs {
                         .or_else(|| rs2009_protocol::activities::item(id))
                         .or_else(|| rs2009_protocol::skilling_games::item(id))
                         .or_else(|| {
-                            matches!(id, 1133 | 1075 | 1379 | 1757 | 1061 | 1059)
-                                .then_some("clue gear")
+                            matches!(
+                                id,
+                                1133 | 1075 | 1379 | 1757 | 1061 | 1059 | 1077 | 1125 | 1165 | 1580
+                            )
+                            .then_some("clue gear")
                         })?;
                     parse_entry(row)
                 })

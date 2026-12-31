@@ -88,6 +88,7 @@ pub struct Player {
     pub ardougne_teleport: bool,
     pub tears_at: u64,
     pub(crate) death_plateau: rs2009_db::saves::DeathPlateau,
+    pub(crate) heroes: rs2009_db::saves::Heroes,
     pub(crate) witch_house: rs2009_db::saves::WitchHouse,
     pub(crate) recruitment_drive: rs2009_db::saves::RecruitmentDrive,
     pub(crate) recruitment: crate::world::adventures::recruitment_drive::Trial,
@@ -210,6 +211,10 @@ impl Player {
                 ..Default::default()
             };
         }
+        if !save.heroes.source_stages {
+            save.quests.retain(|&(id, stage)| id != 21 || stage == 100);
+            save.heroes.source_stages = true;
+        }
         let mut player = Self {
             uid,
             username: username.to_string(),
@@ -273,6 +278,7 @@ impl Player {
             recruitment_drive: save.recruitment_drive.clone(),
             recruitment: Default::default(),
             troll_stronghold: save.troll_stronghold.clone(),
+            heroes: save.heroes.clone(),
             witch_mouse_until: 0,
             witch_experiment: None,
             unlocked_music: save.unlocked_music.clone(),
@@ -369,6 +375,7 @@ impl Player {
             witch_house: self.witch_house.clone(),
             recruitment_drive: self.recruitment_drive.clone(),
             troll_stronghold: self.troll_stronghold.clone(),
+            heroes: self.heroes.clone(),
             unlocked_music: self.unlocked_music.clone(),
             diaries: self.diaries.clone(),
             slayer: self.slayer,

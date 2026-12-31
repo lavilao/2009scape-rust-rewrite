@@ -275,6 +275,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub troll_stronghold: TrollStronghold,
     #[serde(default)]
+    pub heroes: Heroes,
+    #[serde(default)]
     pub unlocked_music: std::collections::BTreeSet<u16>,
     #[serde(default)]
     pub diaries: Diaries,
@@ -339,6 +341,27 @@ pub struct RecruitmentDrive {
     pub original_gender: Option<u8>,
     pub gaze_of_saradomin: bool,
     pub falador_respawn: bool,
+}
+
+/// Original Heroes' Quest side conditions, independent of feather/eel inventory.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Heroes {
+    pub source_stages: bool,
+    pub rock_mined: bool,
+    pub phoenix_brief: bool,
+    pub black_arm_brief: bool,
+    pub grubor: bool,
+    pub alfonse: bool,
+    pub charlie: bool,
+    pub garv: bool,
+    pub mansion: bool,
+    pub grip_papers: bool,
+    pub cupboard: bool,
+    pub kitchen_wall: bool,
+    pub side_door: bool,
+    pub grip_defeated: bool,
+    pub treasure_door: bool,
 }
 
 /// Source quest stage stays 10 while its independent security/combat flags advance.
@@ -469,6 +492,7 @@ impl Default for PlayerSave {
             witch_house: WitchHouse::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
+            heroes: Heroes::default(),
             unlocked_music: Default::default(),
             diaries: Diaries::default(),
             slayer: Slayer::default(),
@@ -892,5 +916,29 @@ mod recruitment_tests {
         old.as_object_mut().unwrap().remove("recruitment_drive");
         let restored: PlayerSave = serde_json::from_value(old).unwrap();
         assert_eq!(restored.recruitment_drive, RecruitmentDrive::default());
+    }
+}
+
+#[cfg(test)]
+mod heroes_tests {
+    use super::*;
+    #[test]
+    fn heroes_independent_task_flags_roundtrip_and_default_for_old_saves() {
+        let mut save = PlayerSave::default();
+        save.heroes.source_stages = true;
+        save.heroes.rock_mined = true;
+        save.heroes.phoenix_brief = true;
+        save.heroes.cupboard = true;
+        save.heroes.side_door = true;
+        save.quests.push((21, 4));
+        let json = serde_json::to_string(&save).unwrap();
+        assert_eq!(serde_json::from_str::<PlayerSave>(&json).unwrap(), save);
+        let mut old = serde_json::to_value(&save).unwrap();
+        old.as_object_mut().unwrap().remove("heroes");
+        let loaded: PlayerSave = serde_json::from_value(old).unwrap();
+        assert_eq!(loaded.heroes, Heroes::default());
+        let partial: Heroes = serde_json::from_str(r#"{"rock_mined":true}"#).unwrap();
+        assert!(partial.rock_mined);
+        assert!(!partial.cupboard);
     }
 }

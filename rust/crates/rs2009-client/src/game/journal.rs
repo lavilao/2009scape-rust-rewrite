@@ -116,6 +116,39 @@ impl GameState {
             }
             return notes;
         }
+        if view.quest == adventures::heroes::ID && view.stage != 100 {
+            let have = |id| {
+                self.inventory
+                    .iter()
+                    .any(|s| s.item_id == id && s.amount > 0)
+            };
+            let mut notes = vec![(CYAN, "Heroes' Quest: three independent tasks".into())];
+            if view.stage == 0 {
+                notes.push((WHITE, "Achietties (2903,3511): 55 QP; Shield of Arrav, Lost City, Merlin's Crystal, Dragon Slayer; 25 Herblore, 50 Mining, 53 Fishing, 53 Cooking.".into()));
+                notes.push((GOLD, "Tasks in any order: firebird feather, cooked lava eel, master thieves' armband. Reward: 1 QP, 29,700 XP, Heroes' Guild.".into()));
+                return notes;
+            }
+            for (id, text) in [
+                (1583, "Feather: ice gloves from the Ice Queen; firebird on Entrana."),
+                (2149, "Eel: Gerrant's slime + harralander potion; oil rod, bait lava, cook."),
+                (1579, "Armband: both gang plans; Gherkin / Four leaved clover; steal Pete's candlesticks."),
+            ] {
+                notes.push((if have(id) { GREEN } else { WHITE }, format!("{} {}", if have(id) { "Obtained:" } else { "Needed:" }, text)));
+            }
+            let hint = match view.stage {
+                1 | 2 => "Heist: visit Straven via (3244,3382), then Katrine (3185,3386). Learn both passwords; meet Grubor and Trobert in Brimhaven.",
+                3 => "Heist: wear black full helm, platebody, platelegs and show Trobert's papers to Garv. Then report to Grip.",
+                4 => "Heist: Grip's key; Alfonse, Charlie, kitchen wall; cupboard lure; side door, ranged Grip fight, key ring, treasure chest.",
+                5 => "Give a stolen candlestick to Straven or Katrine for the armband.",
+                _ => "Bring all three proof items together to Achietties (2903,3511).",
+            };
+            notes.push((CYAN, hint.into()));
+            notes.push((
+                GOLD,
+                "Reward: 1 QP, 29,700 XP over twelve skills; Heroes' Guild.".into(),
+            ));
+            return notes;
+        }
         if view.quest == 24 && view.stage != 100 {
             return vec![
                 (CYAN, "Witch's House: retrieve the boy's ball".into()),
@@ -394,6 +427,30 @@ mod tests {
     use super::*;
     use crate::game::SessionEvent;
     #[test]
+    fn heroes_journal_shows_all_three_independent_tasks_and_source_rewards() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        let notes = game
+            .notes(&QuestView {
+                quest: 21,
+                stage: 1,
+                name: "Heroes' Quest".into(),
+            })
+            .into_iter()
+            .map(|row| row.1)
+            .collect::<Vec<_>>()
+            .join(" ");
+        for text in [
+            "Ice Queen",
+            "harralander",
+            "Gherkin",
+            "Four leaved clover",
+            "29,700",
+        ] {
+            assert!(notes.contains(text), "missing {text}");
+        }
+    }
+
+    #[test]
     fn witch_house_journal_shows_source_security_and_four_forms() {
         assert_eq!(
             crate::game::item_action_for(2408),
@@ -476,6 +533,32 @@ mod tests {
             assert!(rows.last().unwrap().contains("two 10,000 XP lamps"));
         }
     }
+    #[test]
+    fn heroes_journal_keeps_independent_tasks_and_solo_heist_visible() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        let notes = |stage| {
+            game.notes(&QuestView {
+                quest: 21,
+                stage,
+                name: "Heroes' Quest".into(),
+            })
+            .into_iter()
+            .map(|(_, text)| text)
+            .collect::<Vec<_>>()
+            .join(" ")
+        };
+        assert!(notes(0).contains("55 QP"));
+        assert!(notes(0).contains("29,700 XP"));
+        for stage in 1..=6 {
+            let text = notes(stage);
+            assert!(text.contains("Feather:"));
+            assert!(text.contains("Eel:"));
+            assert!(text.contains("Armband:"));
+        }
+        assert!(notes(4).contains("ranged Grip fight"));
+        assert!(notes(5).contains("stolen candlestick"));
+    }
+
     #[test]
     fn journal_shows_each_lesson_and_fractional_completion_xp() {
         let game = GameState::new(None, "World".into(), "player".into());

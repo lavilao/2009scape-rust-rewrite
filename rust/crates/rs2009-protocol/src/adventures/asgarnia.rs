@@ -1,103 +1,12 @@
-//! Asgarnian adventure catalog. Death Plateau and Witch's House have dedicated
-//! source-backed state machines, as does Troll Stronghold. Other routes retain
-//! their objective definitions.
+//! Asgarnian adventures use dedicated source-backed state machines.
 use super::*;
 
 #[cfg(test)]
 const DEATH_PLATEAU: u8 = 20;
-const SHIELD_HALF: Items = &[(765, 1)];
-const HARRALANDER: Items = &[(255, 1)];
 
-const fn achietties(text: &'static str) -> Step {
-    talk(796, "Achietties", 2898, 3510, text)
-}
 pub(super) const QUESTS: &[Adventure] = &[
     super::death_plateau::QUEST,
-    quest(
-        21,
-        "Heroes' Quest",
-        1,
-        &[
-            (ATTACK, 3075),
-            (DEFENCE, 3075),
-            (STRENGTH, 3075),
-            (HITPOINTS, 3075),
-            (RANGED, 2075),
-            (FISHING, 2725),
-            (COOKING, 2825),
-            (WOODCUTTING, 1575),
-            (FIREMAKING, 1575),
-            (SMITHING, 2725),
-            (MINING, 2575),
-            (HERBLORE, 1325),
-        ],
-        &[],
-        &[
-            achietties("Recover a shield fragment from the guild chest. Who earned its crest?"),
-            inspect(
-                61504,
-                "Guild practice chest",
-                2894,
-                3508,
-                "A stain hides the lettering on the back of the broken shield.",
-            )
-            .trade(&[], SHIELD_HALF),
-            inspect(
-                61505,
-                "Druid's drying rack",
-                2919,
-                3487,
-                "Harralander cleans old bronze. You pick a fresh leaf from the rack.",
-            )
-            .trade(&[], HARRALANDER),
-            inspect(
-                61506,
-                "Guild mortar",
-                2903,
-                3506,
-                "You polish the shield with the leaf. A candle, a feather, then an eel!",
-            )
-            .trade(HARRALANDER, &[]),
-            achietties("Leave the shield here. Find the thief's mark on the candlestick.")
-                .trade(SHIELD_HALF, &[]),
-            inspect(
-                61507,
-                "Training strongbox",
-                2891,
-                3512,
-                "A candlestick opens the box. A thief's armband bears the shield's crest.",
-            ),
-            inspect(
-                61508,
-                "Firebird roost",
-                2869,
-                3502,
-                "With ice gloves you lift a fiery feather. It bears the same crest.",
-            ),
-            inspect(
-                61509,
-                "Volcanic pool",
-                2878,
-                3489,
-                "An oily rod snags a lava eel. The handle names the guild's founder.",
-            ),
-            achietties("Our founder earned all three marks. Which order was on the shield?")
-                .puzzle(
-                    &[
-                        "Feather, eel, candle",
-                        "Candle, feather, eel",
-                        "Eel, candle, feather",
-                    ],
-                    1,
-                ),
-            achietties("You've followed our founder's trail. Sign the guild register, hero."),
-        ],
-    )
-    .gates(
-        55,
-        &[14, 28, 52, 18],
-        &[(HERBLORE, 25), (MINING, 50), (FISHING, 53), (COOKING, 53)],
-    ),
+    super::heroes::QUEST,
     super::recruitment_drive::QUEST,
     super::troll_stronghold::QUEST,
     super::witch_house::QUEST,
@@ -126,7 +35,7 @@ mod tests {
             assert_eq!(q.steps.last().unwrap().kind, Kind::Talk);
             assert!(q.steps.len() <= 100);
             points += q.qp;
-            if matches!(q.id, DEATH_PLATEAU | 23 | 24) {
+            if matches!(q.id, DEATH_PLATEAU | 21 | 23 | 24) {
                 continue;
             }
             for s in q.steps {
@@ -161,27 +70,6 @@ mod tests {
         assert_eq!(QUESTS[3].requires, &[DEATH_PLATEAU]);
         assert_eq!(QUESTS[3].items, &[(13227, 2)]);
         assert_eq!(QUESTS[4].xp, &[(HITPOINTS, 6_325)]);
-    }
-
-    #[test]
-    fn asgarnia_hero_supplies_are_available_before_their_hand_ins() {
-        let q = &QUESTS[1];
-        assert_eq!(q.min_qp, 55);
-        assert_eq!(q.requires, &[14, 28, 52, 18]);
-        let mut pack = BTreeMap::<u16, u32>::new();
-        let mut hand_ins = vec![];
-        for s in q.steps {
-            for &(item, amount) in s.take {
-                let stack = pack.get_mut(&item).expect("supply must be obtainable");
-                *stack = stack.checked_sub(amount).expect("insufficient supplies");
-                hand_ins.push(item);
-            }
-            for &(item, amount) in s.give {
-                *pack.entry(item).or_default() += amount;
-            }
-        }
-        assert_eq!(hand_ins, [255, 765]);
-        assert!(pack.values().all(|&n| n == 0));
     }
 
     #[test]
