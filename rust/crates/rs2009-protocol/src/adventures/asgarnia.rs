@@ -1,14 +1,13 @@
 //! Asgarnian adventure catalog. Death Plateau and Witch's House have dedicated
-//! source-backed state machines; other routes retain their objective definitions.
+//! source-backed state machines, as does Troll Stronghold. Other routes retain
+//! their objective definitions.
 use super::*;
 
+#[cfg(test)]
 const DEATH_PLATEAU: u8 = 20;
 const SHIELD_HALF: Items = &[(765, 1)];
 const HARRALANDER: Items = &[(255, 1)];
 
-const fn denulth(text: &'static str) -> Step {
-    talk(1060, "Denulth", 2898, 3528, text)
-}
 const fn achietties(text: &'static str) -> Step {
     talk(796, "Achietties", 2898, 3510, text)
 }
@@ -100,66 +99,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         &[(HERBLORE, 25), (MINING, 50), (FISHING, 53), (COOKING, 53)],
     ),
     super::recruitment_drive::QUEST,
-    quest(
-        23,
-        "Troll Stronghold",
-        1,
-        &[],
-        &[(13227, 2)],
-        &[
-            denulth("Trolls took Godric and Eadgar. Their champion guards the road north."),
-            inspect(
-                61513,
-                "Abandoned pack",
-                2862,
-                3583,
-                "A torn patrol list confirms their names. Footprints lead to the ring.",
-            ),
-            defeat(
-                1125,
-                "Dad",
-                2916,
-                3610,
-                "Defeat the champion in the fighting ring to get past the sentries.",
-            ),
-            inspect(
-                61514,
-                "Stronghold lookout",
-                2893,
-                3624,
-                "The general holds two prisoners on the west ledge. He carries both keys.",
-            ),
-            defeat(
-                1115,
-                "Troll general",
-                2869,
-                3629,
-                "Defeat the general on the ledge and recover the two cell keys.",
-            ),
-            inspect(
-                61515,
-                "Godric's cell",
-                2861,
-                3634,
-                "Godric limps away. He says Eadgar is still in the next cell.",
-            ),
-            inspect(
-                61516,
-                "Eadgar's cell",
-                2857,
-                3634,
-                "You free Eadgar. He shows you the safe route to Trollheim.",
-            ),
-            talk(
-                1082,
-                "Dunstan",
-                2919,
-                3576,
-                "Godric is safe and sound! Please accept these two family heirlooms as my thanks.",
-            ),
-        ],
-    )
-    .gates(0, &[DEATH_PLATEAU], &[(AGILITY, 15)]),
+    super::troll_stronghold::QUEST,
     super::witch_house::QUEST,
     super::recruitment_drive::DRUIDIC,
 ];
@@ -186,7 +126,7 @@ mod tests {
             assert_eq!(q.steps.last().unwrap().kind, Kind::Talk);
             assert!(q.steps.len() <= 100);
             points += q.qp;
-            if matches!(q.id, DEATH_PLATEAU | 24) {
+            if matches!(q.id, DEATH_PLATEAU | 23 | 24) {
                 continue;
             }
             for s in q.steps {
@@ -255,7 +195,8 @@ mod tests {
                 .map(|s| s.id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(fights(&QUESTS[3]), [1125, 1115]);
+        assert_eq!(super::super::troll_stronghold::DAD.id, 1125);
+        assert_eq!(super::super::troll_stronghold::GENERAL.id, 1115);
         assert_eq!(fights(&QUESTS[4]), [897, 898, 899, 900]);
     }
 }

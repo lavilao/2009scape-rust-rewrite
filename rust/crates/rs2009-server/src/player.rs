@@ -91,6 +91,7 @@ pub struct Player {
     pub(crate) witch_house: rs2009_db::saves::WitchHouse,
     pub(crate) recruitment_drive: rs2009_db::saves::RecruitmentDrive,
     pub(crate) recruitment: crate::world::adventures::recruitment_drive::Trial,
+    pub(crate) troll_stronghold: rs2009_db::saves::TrollStronghold,
     pub(crate) witch_mouse_until: u64,
     pub(crate) witch_experiment: Option<u16>,
     pub unlocked_music: std::collections::BTreeSet<u16>,
@@ -202,6 +203,13 @@ impl Player {
             save.inventory.clear();
             save.equipment.clear();
         }
+        if !save.troll_stronghold.source_stages {
+            save.quests.retain(|&(id, stage)| id != 23 || stage == 100);
+            save.troll_stronghold = rs2009_db::saves::TrollStronghold {
+                source_stages: true,
+                ..Default::default()
+            };
+        }
         let mut player = Self {
             uid,
             username: username.to_string(),
@@ -264,6 +272,7 @@ impl Player {
             witch_house: save.witch_house.clone(),
             recruitment_drive: save.recruitment_drive.clone(),
             recruitment: Default::default(),
+            troll_stronghold: save.troll_stronghold.clone(),
             witch_mouse_until: 0,
             witch_experiment: None,
             unlocked_music: save.unlocked_music.clone(),
@@ -359,6 +368,7 @@ impl Player {
             death_plateau: self.death_plateau.clone(),
             witch_house: self.witch_house.clone(),
             recruitment_drive: self.recruitment_drive.clone(),
+            troll_stronghold: self.troll_stronghold.clone(),
             unlocked_music: self.unlocked_music.clone(),
             diaries: self.diaries.clone(),
             slayer: self.slayer,

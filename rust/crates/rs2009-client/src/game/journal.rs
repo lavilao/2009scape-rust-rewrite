@@ -153,6 +153,31 @@ impl GameState {
             ));
             return notes;
         }
+        if view.quest == adventures::troll_stronghold::ID && view.stage != 100 {
+            let step = &adventures::troll_stronghold::STAGES[usize::from(view.stage).min(11)];
+            let mut notes = vec![
+                (CYAN, format!("{} ({}, {})", step.label, step.x, step.y)),
+                (WHITE, step.text.into()),
+            ];
+            for (done, text) in [
+                (view.stage >= 5, "Dad defeated; arena route open."),
+                (
+                    view.stage >= 8,
+                    "Prison door unlocked; secret entrance available.",
+                ),
+                (view.stage == 9 || view.stage >= 11, "Eadgar rescued."),
+                (view.stage == 10 || view.stage >= 11, "Godric rescued."),
+            ] {
+                if done {
+                    notes.push((GREEN, text.into()));
+                }
+            }
+            notes.push((
+                GOLD,
+                "Reward: 1 QP and two 10,000 XP lamps (level 30 minimum).".into(),
+            ));
+            return notes;
+        }
         let i = view.stage as usize;
         let mut notes = Vec::new();
         if let Some(s) = q.steps.get(i) {
@@ -423,6 +448,33 @@ mod tests {
         assert!(!notes(25).contains("Secret path checked"));
         assert!(notes(26).contains("Secret path checked"));
         assert!(notes(100).contains("Quest complete"));
+    }
+    #[test]
+    fn troll_stronghold_journal_tracks_independent_rescues_and_real_rewards() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        let notes = |stage| {
+            game.notes(&QuestView {
+                quest: 23,
+                stage,
+                name: "Troll Stronghold".into(),
+            })
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect::<Vec<_>>()
+        };
+        assert!(notes(0).iter().any(|l| l.contains("Death Plateau")));
+        for stage in [8, 9, 10, 11] {
+            let rows = notes(stage);
+            assert_eq!(
+                rows.iter().any(|l| l == "Eadgar rescued."),
+                stage == 9 || stage == 11
+            );
+            assert_eq!(
+                rows.iter().any(|l| l == "Godric rescued."),
+                stage == 10 || stage == 11
+            );
+            assert!(rows.last().unwrap().contains("two 10,000 XP lamps"));
+        }
     }
     #[test]
     fn journal_shows_each_lesson_and_fractional_completion_xp() {

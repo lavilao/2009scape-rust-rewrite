@@ -528,6 +528,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
             },
         )])
         .chain(crate::conditions::condition_npc_spawns())
+        .chain(adventures::troll_stronghold::sites(false))
         .collect();
     // curated actors (quest/shop/farm) are authoritative: drop every
     // upstream spawn that shares one of their ids, so tests and players
@@ -1930,6 +1931,9 @@ impl WorldState {
 
     /// Pickpockets an NPC (#70, upstream `ThievingListeners`).
     pub fn pickpocket(&mut self, username: &str, index: u16) -> bool {
+        if self.troll_pickpocket(username, index) {
+            return true;
+        }
         let Some(npc) = self.npcs.iter().find(|n| n.index == index && n.alive()) else {
             return false;
         };
@@ -2229,6 +2233,9 @@ impl WorldState {
         }
         if let Some((obj_id, _)) = obj_here {
             if self.recruitment_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
+            if self.troll_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
             if self.witch_object(username, obj_id, Position { x, y, plane }) {
@@ -2944,6 +2951,16 @@ impl WorldState {
             .collect::<Vec<_>>();
         let mut first_attacker: HashMap<u16, String> = HashMap::new();
         for (name, pending_hit) in actions {
+            let troll_target = pending_hit
+                .as_ref()
+                .map(|h| h.target)
+                .or_else(|| self.players.get(&name).and_then(|p| p.combat_target));
+            if troll_target.is_some_and(|index| !self.troll_combat_allowed(&name, index)) {
+                if pending_hit.is_none() {
+                    self.players.get_mut(&name).unwrap().combat_target = None;
+                }
+                continue;
+            }
             let Some(player) = self.players.get_mut(&name) else {
                 continue;
             };
@@ -3248,6 +3265,17 @@ impl WorldState {
                             npc.poison_ticks = crate::conditions::POISON_INTERVAL;
                         }
                     }
+                }
+                if npc_id == 1125
+                    && (1..30).contains(&npc.hp)
+                    && player.quests.get(&23) == Some(&4)
+                    && !player.troll_stronghold.ruthless
+                {
+                    player.troll_stronghold.dad_surrender = true;
+                    player.combat_target = None;
+                    npc.target = None;
+                    npc.poison_severity = 0;
+                    chat.push((name.clone(),"Stop! You win. Not hurt Dad. Talk to Dad to accept his surrender or fight on.".into()));
                 }
                 (npc.hp <= 0, npc.hp)
             };
@@ -3602,6 +3630,9 @@ impl WorldState {
     /// Starts a melee fight with an NPC (click-attack).
     pub fn attack_npc(&mut self, username: &str, index: u16) -> bool {
         if !self.recruitment_can_attack(username, index) {
+            return false;
+        }
+        if !self.troll_attack(username, index) {
             return false;
         }
         if !self.witch_can_attack(username, index) {
@@ -5978,6 +6009,10 @@ impl WorldState {
         };
         if quest == 22 {
             self.recruitment_reply(username, index, node_id, option);
+            return;
+        }
+        if quest == 23 {
+            self.troll_reply(username, index, node_id, option);
             return;
         }
         if quest == 24 {

@@ -39,6 +39,23 @@ pub fn spawns() -> &'static [SpawnPoint] {
 
 /// Stats for one NPC id, when the upstream config has it.
 pub fn stats(npc_id: u16) -> Option<NpcStats> {
+    // Troll Stronghold quest actors: pinned 88f3482 npc_configs.json.
+    // The bundled spawn-based extract contains stale Dad/Twig/Berry values.
+    let troll = match npc_id {
+        1125 => Some(("Dad", 120, 120u32, 50)),
+        1126 | 1128 => Some(("Twig", 90, 90u32, 25)),
+        1127 | 1129 => Some(("Berry", 90, 90u32, 40)),
+        _ => None,
+    };
+    if let Some((name, hp, strength, defence)) = troll {
+        return Some(NpcStats {
+            name,
+            max_hp: hp,
+            max_hit: ((strength + 9) / 10).clamp(1, 10),
+            defence,
+            xp: f64::from(hp) * 1.5,
+        });
+    }
     // These quest-only forms were omitted by the original spawn-based extract.
     // Pinned 88f3482 Server/data/configs/npc_configs.json: lifepoints,
     // defence_level and strength_level. Use the same native max-hit/XP rules
