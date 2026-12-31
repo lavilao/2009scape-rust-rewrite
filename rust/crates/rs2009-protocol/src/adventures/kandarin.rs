@@ -279,8 +279,9 @@ pub(super) const QUESTS: &[Adventure] = &[
         talk(61925, "Rantz", 2631, 2982, "Good dinner! You take the bow and bellows. Next time bring two birds."),
     ]).gates(0, &[], &[(FLETCHING, 5), (COOKING, 30), (RANGED, 30)]),
     quest(ZOGRE, "Zogre Flesh Eaters", 1, &[(FLETCHING, 2000), (RANGED, 2000), (HERBLORE, 2000)],
-        &[(4844, 1), (4844, 1), (4844, 1)], &[
-        talk(61928, "Grish", 2445, 3051, "Our dead walk again. Find out who disturbed their resting place."),
+        &[], &[
+        talk(61928, "Grish", 2445, 3051, "Our dead walk again. Take this food and two potions, then find out who disturbed their resting place.")
+            .trade(&[], &[(2878, 3), (3026, 2)]),
         defeat(2051, "Zogre", 2441, 3047, "The zogre falls beside a newly opened coffin."),
         inspect(61875, "Broken coffin", 2440, 3046, "A torn page shows black ink and a sketch of a skull. A signature reads Sithik."),
         talk(61929, "Sithik Ints", 2552, 3105, "I've never drawn a skull! Look at my books if you doubt me."),
@@ -289,7 +290,7 @@ pub(super) const QUESTS: &[Adventure] = &[
             .puzzle(&["Astrology", "Necromancy", "Divination"], 1),
         inspect(61877, "Ogre medicine chest", 2448, 3050, "You prepare a balm against disease and coat the arrow tips with a sour paste."),
         defeat(61930, "Slash Bash", 2438, 3045, "The tomb guardian collapses. You retrieve the ogres' ceremonial artefact."),
-        talk(61928, "Grish", 2445, 3051, "We can mark a new burial ground with this. Take some medicine for the journey."),
+        talk(61928, "Grish", 2445, 3051, "We can mark a new burial ground with this. You have helped our people."),
     ]).gates(0, &[CHOMPY, 38], &[(SMITHING, 4), (HERBLORE, 8), (RANGED, 30)]),
     quest(BARBARIAN, "Barbarian Training", 0, &[], &[(11323, 1), (11340, 1)], &[
         talk(2725, "Otto Godblessed", 2500, 3488, "Bring two logs and a bronze bar. We begin with fire and finish with the river."),
@@ -399,5 +400,18 @@ mod tests {
         assert_eq!(find(VILLAGE).unwrap().items, &[(589, 1)]);
         assert_eq!(find(57).unwrap().items, &[(555, 25), (1623, 1)]);
         assert_eq!(find(63).unwrap().items, &[(413, 1)]);
+    }
+
+    #[test]
+    fn zogre_supplies_are_granted_only_at_admission() {
+        let q = find(ZOGRE).unwrap();
+        assert_eq!(q.qp, 1);
+        assert_eq!(q.requires, &[CHOMPY, 38]);
+        assert_eq!(q.skills, &[(SMITHING, 4), (HERBLORE, 8), (RANGED, 30)]);
+        assert_eq!(q.xp, &[(FLETCHING, 2000), (RANGED, 2000), (HERBLORE, 2000)]);
+        assert!(q.items.is_empty());
+        assert_eq!(q.steps[0].give, &[(2878, 3), (3026, 2)]);
+        assert!(q.steps[1..].iter().all(|s| s.give.is_empty()));
+        assert!(q.steps.iter().all(|s| s.take.is_empty()));
     }
 }
