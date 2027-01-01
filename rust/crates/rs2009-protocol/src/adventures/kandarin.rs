@@ -57,7 +57,7 @@ pub(super) const QUESTS: &[Adventure] = &[
             .puzzle(&["No contamination", "Only water was infected", "Both were infected"], 0),
         talk(364, "King Lathas", 2577, 3298, "You found our secret. The quarantine is a cover for closing the western road."),
     ]).gates(0, &[PLAGUE], &[]),
-    quest(WATERFALL, "Waterfall Quest", 2, &[(ATTACK, 13750), (STRENGTH, 13750)],
+    quest(WATERFALL, "Waterfall Quest", 1, &[(ATTACK, 13750), (STRENGTH, 13750)],
         &[(1601, 1), (1601, 1), (2357, 1), (2357, 1), (299, 40)], &[
         talk(61902, "Almera", 2521, 3495, "My son rode a raft into the rapids. Find him before the next surge."),
         inspect(61806, "Torn raft", 2516, 3482, "A wet rope stretches across the shallows to a ledge."),
@@ -387,7 +387,7 @@ mod tests {
     fn first_batch_rewards() {
         assert_eq!(find(PLAGUE).unwrap().items, &[(1506, 1), (1505, 1)]);
         let waterfall = find(WATERFALL).unwrap();
-        assert_eq!(waterfall.qp, 2);
+        assert_eq!(waterfall.qp, 1);
         assert_eq!(waterfall.xp, &[(ATTACK, 13750), (STRENGTH, 13750)]);
         assert_eq!(
             waterfall.items,

@@ -421,7 +421,7 @@ fn quest_prerequisites_resolve_from_an_empty_journal() {
         .map(|v| v.quest)
         .collect();
     assert_eq!(blocked, [71]);
-    assert_eq!(p.quest_points, 147);
+    assert_eq!(p.quest_points, 146);
     let gated = adventures::find(71).unwrap();
     assert_eq!(gated.min_qp, 270);
     p.quest_points = 269;

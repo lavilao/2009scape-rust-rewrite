@@ -8,7 +8,7 @@ The 25 Kandarin packages and Watchtower award 53 quest points in total. Barbaria
 | --- | --- | --- | ---: | --- |
 | Plague City | Edmond 2569,3335 | — | 1 | 2,425 Mining XP, gas mask and magic scroll (1505). Read the scroll to learn Ardougne Teleport. |
 | Biohazard | Elena 2591,3336 | Plague City | 3 | 1,250 Thieving XP, prerequisite for Regicide |
-| Waterfall Quest | Almera 2521,3495 | — | 2 | 13,750 Attack and Strength XP each, two cut diamonds, two gold bars and 40 mithril seeds |
+| Waterfall Quest | Almera 2521,3495 | — | 1 | 13,750 Attack and Strength XP each, two cut diamonds, two gold bars and 40 mithril seeds |
 | Tree Gnome Village | King Bolren 2542,3169 | — | 2 | 11,450 Attack XP, gnome amulet and spirit trees. Bring six logs. |
 | The Grand Tree | King Narnode 2465,3496 | 25 Agility | 5 | 18,400 Attack, 7,900 Agility and 2,150 Magic XP, glider access |
 | Merlin's Crystal | King Arthur 2761,3512 | — | 6 | Excalibur |
@@ -58,7 +58,7 @@ The reference for this batch is the upstream quest snapshot at commit `88f3482b0
 - `ardougne/quest/plaguecity/PlagueCity.kt:109–111` grants magic scroll 1505. `PlagueCityListeners.kt:90–112` consumes it to set the saved teleport flag (or grants ashes if already learned); `dialogue/EdmondDialogue.kt:246–261` replaces lost unread scrolls. `Server/src/main/content/global/skill/magic/modern/ModernListeners.kt:75–86` checks the learned flag, then level 51 and runes when casting. The gas mask remains the native route's existing equipment grant.
 
 - `quest/observatoryquest/ObservatoryProfessorDialogue.kt:365–376` grants 25 water runes and one uncut sapphire for Aquarius. Only that selected branch is implemented here.
-- `quest/waterfall/WaterfallQuest.kt:89–107` grants two cut diamonds (1601), two gold bars and 40 mithril seeds. The source displays one QP, but issue #80 explicitly requires two; the native quest retains two QP and 13,750 Attack/Strength XP each.
+- `quest/waterfall/WaterfallQuest.kt:89–107` grants two cut diamonds (1601), two gold bars and 40 mithril seeds. The pinned quest constructor and reward panel both award one QP. The native reward now follows that source value and retains 13,750 Attack/Strength XP each. The issue summary listed two QP. Previously awarded legacy points are preserved.
 - `quest/tree/TreeGnomeVillage.kt:19–29` grants the gnome amulet and 11,450 Attack XP, with no gold bars.
 - `witchhaven/quest/seaslug/SeaSlug.kt:155–166` grants one oyster pearls item (413) and 7,175 Fishing XP.
 - `feldip/quest/zogreflesheaters/GrishDialogue.kt:89–94` grants three cooked chompies (2878) and two super restore(3) potions (3026) on acceptance only while the quest stage is zero, then advances to stage one. `ZogreFleshEaters.kt`'s finish method grants 1 QP and 2,000 Fletching, Ranged and Herblore XP each, without any completion items.

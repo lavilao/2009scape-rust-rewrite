@@ -78,7 +78,7 @@ The parent owns shared existing files; the service agent creates only new files.
 
 The25 issue packages use the shared Adventure framework in protocol/adventures/
 kandarin.rs. Watchtower is an additional26th package outside the issue list.
-The25 award49QP; with Watchtower the file awards53QP. All minQP values are0
+The25 award48QP; with Watchtower the file awards52QP. All minQP values are0
 except WGS270. XP here is base XP before configured world rates.
 
 | Package | QP; quest and level gates | Reward/unlock comparison | Pinned source, relative toK/ unless qualified |
@@ -105,7 +105,7 @@ except WGS270. XP here is base XP before configured world rates.
 | Temple of Ikov |1;Ranged40,Thieving42|10,500Ranged,8,000Fletching;Armadyl pendant87;Lucien pendant86/boots88 during route. Guardians ending.|quest/templeofikov/TempleOfIkov.kt:182–197;R:92 |
 | The Hand in the Sand |1;Thieving17,Crafting49|1,000Thieving,9,000Crafting. Daily84sand supplied here.|yanille/quest/thehandinthesand/quest/TheHandintheSand.kt:225–243;R:159 |
 | Tree Gnome Village |2;none|11,450Attack;amulet589. Existing spirit-tree gate matches.|quest/tree/TreeGnomeVillage.kt:14,19–29;Server/src/main/content/global/travel/trees/GnomeSpiritTreeListener.kt:49–55 |
-| Waterfall Quest |2;none|13,750Attack/Strength;2cut diamonds1601,2gold bars2357,40mithril seeds299. Source1QP;issue80 explicitly2QP,so2 retained.|quest/waterfall/WaterfallQuest.kt:19,88–107 |
+| Waterfall Quest |1;none|13,750Attack/Strength;2cut diamonds1601,2gold bars2357,40mithril seeds299. Source1QP from constructor and reward panel, correcting the issue summary.|quest/waterfall/WaterfallQuest.kt:19,88–107 |
 | While Guthix Sleeps |5;270QP;five native prerequisite packages;seven source levels|4×100,000XP lamps requiring65;5,000coins;outfits/broav representations;one random14472/14474/14476. Source limits below.|quest/whileguthixsleeps/WhileGuthixSleeps.kt:12–20,35–100;R:199 |
 | Zogre Flesh Eaters |1;Chompy,Jungle Potion;Smithing4,Herblore8,Ranged30|2,000Fletching/Ranged/Herblore;3cooked chompy2878,2super restore(3)3026 only at admission. Brutal/comp-bow/Relicym production pending.|feldip/quest/zogreflesheaters/ZogreFleshEaters.kt:315–329;GrishDialogue.kt:89–94;R:152 |
 
@@ -124,8 +124,8 @@ all native rewards, lamp threshold65, chosen item representations or equal
 fragment probabilities. Outfits/broav grouped at completion and one-third
 fragment probabilities remain documented native choices.
 
-WGS270QP is retained. The current native dependency fixture reaches147QP before WGS,
-leaving123 missing. New global packages may change that total; lowering270 is
+WGS270QP is retained. The current native dependency fixture reaches146QP before WGS after the Waterfall correction,
+leaving124 missing. New global packages may change that total; lowering270 is
 not a parity fix. Missing global packages in the audit snapshot were RFD,
 Mourning's EndsII,Swan Song,Path of Glouphrie,Summer's End,Legends' Quest,Dream
 Mentor,King's Ransom,Defender of Varrock. Warriors' Guild eligibility and Bork
@@ -161,6 +161,15 @@ displayed and charged cannon pricing, source-shop quest and proximity gates,
 backpack-only staff consumption, bank delivery, replay and persistence. The
 client journal regression passed. The full validation history and remaining
 scope are recorded in docs/validation-family-tears-kandarin.md. WGS remains
-unreachable through the available147QP dependency fixture at its retained270QP
+unreachable through the available146QP dependency fixture at its retained270QP
 gate, and the source implementation itself is inactive and incomplete. This
 batch therefore leaves issue80 open.
+
+## Waterfall reward correction
+
+The issue summary listed two quest points, while its acceptance asks for original
+rewards. The pinned WaterfallQuest.kt constructor at line 19 and completion
+panel at lines 88–107 both specify one. New completions now award one quest
+point. Existing saved quest-point balances are preserved because those saves
+do not record which reward version produced their balance. This correction
+does not certify the rest of the WGS gate or prerequisite implementation.
