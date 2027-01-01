@@ -6,7 +6,9 @@ revision publicly. The parent confirmed that it belongs to
 2009scape/2009scape; only individual Kotlin/Java source blobs were fetched
 through that project's GitLab API. Ordinary NPC, ground and shop JSON text
 came from the already authorized ~/.cache/rs2009-reference/golem directory.
-No archive, media, cache, audio or music files were fetched or used.
+The initial implementation used source text only. The later selected-map
+checkpoint reads terrain, scenery placements and scenery definitions from the
+pinned cache. No music, sound or model archives were fetched.
 
 This replaces the old ten-objective generic native route. Source stage and
 inventory progression are implemented; the limitations below distinguish the
@@ -107,15 +109,21 @@ The source winch return endpoints fix northeast surface 3370,3427 and west
 3354,3417. The pre-blast underground destinations are source 3369,9827 and
 3352,9818; after the blast they are source 3369,9763 and 3352,9753. The blast
 lands at source 3366,9766. The source level-3 west zone contains native soil
-3354,3408; level-1 zone contains 3362,3406; level-2 zone contains 3357,3427.
-Specific soil object placement within those zones is curated.
+3353,3408; level-1 zone contains 3361,3406; level-2 zone contains 3356,3426.
+These three selected soil anchors are verified original scenery placements.
 
-**All other scenery coordinates are curated native placements**, using
-source identities. That includes the teddy bush, pan tile, cupboards,
-specimen tray, blocked bricks, chemical chest, barrel, shelf and tablet.
-No cache geometry was downloaded or inferred. Sealed cavern boundaries
-are native rectangles that prevent walking/pursuit from bypassing the shafts
-or blast. They are not claims about original collision tiles.
+The teddy bush, selected pan/soil/tray tiles, cupboards, blocked bricks,
+chemical chest, barrel, bookcase and tablet now share thirteen verified
+original-map anchors. Closed/open cupboard aliases and the barrel/tablet
+varbit relationships are checked independently. See
+[the selected-map checkpoint](../validation-digsite-map-anchors.md).
+
+The native winch/rope sites retain their existing adaptation. Original cache
+placements conflict with the pinned listeners' per-ID transport destinations.
+The checkpoint records both sides without claiming a complete original-map
+walking route. Sealed cavern boundaries remain native rectangles that prevent
+walking/pursuit from bypassing the shafts or blast. They are not claims about
+original collision tiles.
 
 ## Persistence, journal and interaction guards
 
@@ -145,7 +153,7 @@ full panning tray exposes Search using the existing native item action packet.
 
 * Dialogue and book wording is summarized. There are no original dialogue
   trees, certificate interfaces 440/441/444, cutscenes, animation timings,
-  source varbit/model transforms or original map geometry. The original
+  source varbit/model transforms or a full original-map walking route. The original
   sealed/open chest and barrel IDs are represented by saved state on their
   base scenery; alternate shaft regions are separately placed native sites.
 * The native client has no general item-on-NPC/scenery packet. Validated

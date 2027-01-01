@@ -1,6 +1,35 @@
 use super::*;
 use rs2009_db::saves::{ItemStack, PlayerSave};
 const U: &str = "digsitequest";
+#[test]
+fn digsite_reference_anchors_dispatch_menus_and_reject_old_curated_tiles() {
+    let mut w = world();
+    w.players.get_mut(U).unwrap().quests.insert(q::ID, 9);
+    for (id, old, new) in [
+        (2358, tile(3348, 3404), tile(3357, 3372)),
+        (17303, tile(3359, 3338), tile(3354, 3332)),
+        (2361, tile(3362, 9825), tile(3374, 3378)),
+        (17296, tile(3359, 3383), tile(3364, 3378)),
+        (2362, tile(3366, 9828), tile(3378, 9824)),
+        (17367, tile(3367, 9747), tile(3373, 9746)),
+    ] {
+        assert!(!w.digsite_object(U, id, old));
+        w.players.get_mut(U).unwrap().position = Position {
+            x: new.x - 1,
+            ..new
+        };
+        assert!(w.object_action(U, new.x, new.y));
+        assert_eq!(
+            w.players[U]
+                .digsite_trial
+                .menu
+                .as_ref()
+                .and_then(|m| m.object),
+            Some((id, new))
+        );
+    }
+}
+
 fn world() -> WorldState {
     let mut w = WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
     w.props.xp_rates_enabled = false;

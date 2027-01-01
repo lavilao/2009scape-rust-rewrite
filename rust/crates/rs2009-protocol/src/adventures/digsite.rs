@@ -17,27 +17,28 @@ pub const ACTORS: &[(Step,u8)] = &[
     (talk(614,"Doug Deeping",3351,9820,"Ask how to move the blocked passage; obtain his chest key."),0),
     (talk(614,"Doug Deeping",3351,9756,"Doug remains in the excavated cavern."),0),
 ];
-// Actor positions are source spawns. Scenery placements are curated except where a
-// script's zone/transport endpoint supplies the coordinate. All identities are source IDs.
+// Non-transport anchors are verified against selected original map placements.
+// Winches/ropes retain the script-endpoint adaptation pending a source/cache conflict.
+// See docs/validation-digsite-map-anchors.md for aliases and remaining geometry limits.
 #[rustfmt::skip]
 pub const OBJECTS: &[(Step,u8)] = &[
-    (inspect(2358,"Urn-side bush",3348,3404,"Search for the purple student's teddy."),0),
-    (inspect(2363,"Panning point",3378,3378,"Use an empty panning tray after giving the guide tea."),0),
-    (inspect(17303,"Exam Centre cupboard",3359,3338,"Search for a specimen jar."),0),
+    (inspect(2358,"Urn-side bush",3357,3372,"Search for the purple student's teddy."),0),
+    (inspect(2363,"Panning point",3379,3377,"Use an empty panning tray after giving the guide tea."),0),
+    (inspect(17303,"Exam Centre cupboard",3354,3332,"Search for a specimen jar."),0),
     (inspect(35223,"Tool cupboard",3355,3337,"Search for a rock pick."),0),
-    (inspect(2376,"Level 3 soil",3354,3408,"Excavate with a trowel and specimen brush after the final exam."),0),
-    (inspect(2377,"Level 1 soil",3362,3406,"Level 1 training excavation."),0),
-    (inspect(2378,"Level 2 soil",3357,3427,"Level 2 excavation."),0),
-    (inspect(2375,"Specimen tray",3361,3336,"A specimen jar is required to sift for charcoal."),0),
+    (inspect(2376,"Level 3 soil",3353,3408,"Excavate with a trowel and specimen brush after the final exam."),0),
+    (inspect(2377,"Level 1 soil",3361,3406,"Level 1 training excavation."),0),
+    (inspect(2378,"Level 2 soil",3356,3426,"Level 2 excavation."),0),
+    (inspect(2375,"Specimen tray",3353,3386,"A specimen jar is required to sift for charcoal."),0),
     (inspect(2350,"Northeast winch",3370,3427,"Tie a rope, then descend with the workman's permission."),0),
     (inspect(2351,"West winch",3354,3417,"Tie a second rope, then descend with permission."),0),
     (inspect(2352,"Northeast shaft rope",3369,9827,"Climb to the surface."),0),
     (inspect(2353,"West shaft rope",3352,9818,"Climb to the surface."),0),
-    (inspect(2362,"Blocked brickwork",3366,9828,"Investigate, apply chemical compound, then ignite with a tinderbox."),0),
-    (inspect(2361,"Locked chemical chest",3362,9825,"Unlock with Doug's chest key and search for chemical powder."),0),
-    (inspect(17296,"Sealed barrel",3359,3383,"Lever the lid with a trowel, then fill an empty vial."),0),
-    (inspect(35224,"Chemistry bookcase",3351,3336,"Read how nitrate, nitroglycerin, charcoal and arcenia root form an explosive."),0),
-    (inspect(17367,"Stone tablet",3367,9747,"Recover the tablet from the exposed Zaros altar."),0),
+    (inspect(2362,"Blocked brickwork",3378,9824,"Investigate, apply chemical compound, then ignite with a tinderbox."),0),
+    (inspect(2361,"Locked chemical chest",3374,3378,"Unlock with Doug's chest key and search for chemical powder."),0),
+    (inspect(17296,"Sealed barrel",3364,3378,"Lever the lid with a trowel, then fill an empty vial."),0),
+    (inspect(35224,"Chemistry bookcase",3366,3334,"Read how nitrate, nitroglycerin, charcoal and arcenia root form an explosive."),0),
+    (inspect(17367,"Stone tablet",3373,9746,"Recover the tablet from the exposed Zaros altar."),0),
     (inspect(2352,"Northeast shaft rope",3369,9763,"Climb to the surface."),0),
     (inspect(2353,"West shaft rope",3352,9753,"Climb to the surface."),0),
 ];
@@ -55,12 +56,12 @@ const STEPS: &[Step] = &[
     talk(615,"Students / first exam",3363,3397,"Recover the skull, teddy and cup. Learn all three notes and answer the first exam."),
     talk(618,"Second Earth Sciences exam",3364,3342,"Ask all three students for new notes, then answer the second exam."),
     talk(617,"Final Earth Sciences exam",3348,3424,"Learn the green and orange notes; give the purple student an opal. Take the final exam."),
-    inspect(2376,"Level 3 soil",3354,3408,"Excavate an ancient talisman with a trowel and brush, then show it to the archaeological expert."),
+    inspect(2376,"Level 3 soil",3353,3408,"Excavate an ancient talisman with a trowel and brush, then show it to the archaeological expert."),
     talk(613,"Digsite workman",3370,3387,"Give the workman the expert's invitation letter."),
     OBJECTS[8].0,
     talk(614,"Doug Deeping",3351,9820,"Ask Doug for the chest key. Identify the powder and liquid; make and apply the explosive."),
-    inspect(2362,"Coated brickwork",3366,9828,"Ignite the coated bricks with a tinderbox."),
-    inspect(17367,"Zaros altar",3367,9747,"Recover the stone tablet and show it to the archaeological expert."),
+    inspect(2362,"Coated brickwork",3378,9824,"Ignite the coated bricks with a tinderbox."),
+    inspect(17367,"Zaros altar",3373,9746,"Recover the stone tablet and show it to the archaeological expert."),
 ];
 pub const QUEST: Adventure = quest(
     ID,

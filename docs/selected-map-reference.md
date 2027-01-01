@@ -5,6 +5,11 @@ adds square 52,54, its used scenery definitions and a local approach check.
 The shared decoder retains opcode 77/92 transformation metadata. Runtime
 collision and rendering still do not resolve personal quest state.
 
+The [Digsite anchor checkpoint](validation-digsite-map-anchors.md) adds four
+explicit surface/underground squares, thirteen verified non-transport anchors
+and six local approach checks. It records the pinned source/cache winch
+discrepancy and leaves that transport adaptation unchanged.
+
 The maps-only tool supports regional reference work without a complete cache.
 It preserves the existing HUD/effects fetcher's CLI and never selects music,
 MIDI, audio, sound effects, models, object definitions, or any other archive

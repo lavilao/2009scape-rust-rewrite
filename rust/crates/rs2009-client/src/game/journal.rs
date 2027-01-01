@@ -1386,6 +1386,15 @@ mod tests {
         for (stage, item, object) in [(6, 681, 2376), (11, 699, 17367)] {
             game.quests[0].stage = stage;
             assert_eq!(game.objective().unwrap().id, object);
+            let expected = if stage == 6 {
+                (3353, 3408)
+            } else {
+                (3373, 9746)
+            };
+            assert_eq!(
+                (game.objective().unwrap().x, game.objective().unwrap().y),
+                expected
+            );
             game.inventory.push(rs2009_protocol::packets::InvItemView {
                 slot: 0,
                 item_id: item,
