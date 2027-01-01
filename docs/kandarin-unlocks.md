@@ -84,7 +84,7 @@ except WGS270. XP here is base XP before configured world rates.
 | Package | QP; quest and level gates | Reward/unlock comparison | Pinned source, relative toK/ unless qualified |
 | --- | --- | --- | --- |
 | Fight Arena |2;none|12,175Attack,2,175Thieving;1,000coins. Uniform during route. Matches.|ardougne/quest/arena/FightArena.kt:13,87–101 |
-| Barbarian Training |0;nativeFM35,Fishing55,Strength35,Agility15,Smithing5,Crafting11,Herblore4|Rod11323/book11340;no fixedXP. Techniques pending. Source has seven independent training flags; spear training checks Tai Bwo Wannai Trio.|quest/barbariantraining/OttoGodblessedDialogue.kt:39–49,125–135,318–345 |
+| Barbarian Training |0;independent lessons and per-action skills; spear uses Tai Bwo Wannai Trio requirement evaluator|Seven saved0–3 flags, native fishing/fire/mix/smith/pyre hooks, source XP/recipes/Prayer blessing, rod/book recovery. Absent Trio uses source fallback: base15Agility/30Cooking/65Fishing, Jungle Potion complete and6QP. All seven tracks reachable. See docs/quests/barbarian-training.md.|OttoGodblessedDialogue.kt; global skill listeners and PyreSiteListener.kt at the pin |
 | Biohazard |3;Plague City|1,250Thieving. No active pinned finish class independently verifies payout. This batch supplies west gate.|R:104;ardougne/westardougne/handlers/MainGatesListener.kt:15–28 |
 | Big Chompy Bird Hunting |2;Fletching5,Cooking30,Ranged30|1,470Cooking,735Ranged,262Fletching;bow2883,bellows2871. Ogre-arrow production pending.|feldip/quest/chompybird/ChompyBird.kt:112–125;R:118 |
 | Clock Tower |1;none|500coins. Matches.|ardougne/quest/clocktower/ClockTower.kt:15,59–68 |

@@ -51,6 +51,18 @@ pub fn stats(npc_id: u16) -> Option<NpcStats> {
         });
     }
 
+    // Pyre-spawned spirit is absent from the spawn-based extract.
+    // Pinned 88f3482 npc_configs.json: 190 HP and 76 Strength/Defence.
+    if npc_id == 752 {
+        return Some(NpcStats {
+            name: "Ferocious barbarian spirit",
+            max_hp: 190,
+            max_hit: 8,
+            defence: 76,
+            xp: 285.0,
+        });
+    }
+
     // Priest in Peril: pinned 88f3482 npc_configs.json. Retain the native
     // Strength-to-max-hit conversion for these real combatants.
     if matches!(npc_id, 7711 | 1046) {

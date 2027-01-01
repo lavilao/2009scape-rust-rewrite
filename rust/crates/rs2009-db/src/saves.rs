@@ -18,6 +18,18 @@ pub struct ItemStack {
     pub amount: u32,
 }
 
+/// Independent pinned Barbarian Training attributes (0 unstarted, 1 learning,
+/// 2 demonstrated, 3 reported to Otto). The old bundled quest cannot prove them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BarbarianTraining {
+    pub source_stages: bool,
+    pub stages: [u8; 7],
+    pub spear_rejected: bool,
+    pub prayer_bonus: u32,
+    pub whirlpool_warned: bool,
+}
+
 /// Original Tribal Totem progression. Absence identifies the condensed legacy route.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -299,6 +311,8 @@ pub struct PlayerSave {
     pub digsite: Digsite,
     #[serde(default)]
     pub tribal_totem: TribalTotem,
+    #[serde(default)]
+    pub barbarian_training: BarbarianTraining,
     #[serde(default)]
     pub nature_spirit: NatureSpiritState,
     #[serde(default)]
@@ -605,6 +619,7 @@ impl Default for PlayerSave {
             golem: Golem::default(),
             digsite: Digsite::default(),
             tribal_totem: TribalTotem::default(),
+            barbarian_training: BarbarianTraining::default(),
             nature_spirit: NatureSpiritState::default(),
 
             jungle_potion: JunglePotion::default(),
@@ -1335,5 +1350,27 @@ mod digsite_tests {
         v.as_object_mut().unwrap().remove("digsite");
         let legacy: PlayerSave = serde_json::from_value(v).unwrap();
         assert_eq!(legacy.digsite, Digsite::default());
+    }
+}
+
+#[cfg(test)]
+mod barbarian_training_tests {
+    use super::*;
+    #[test]
+    fn barbarian_training_roundtrip_and_legacy_defaults() {
+        let mut save = PlayerSave::default();
+        save.barbarian_training = BarbarianTraining {
+            source_stages: true,
+            stages: [0, 1, 2, 3, 1, 2, 3],
+            spear_rejected: true,
+            prayer_bonus: 17,
+            whirlpool_warned: true,
+        };
+        let mut value = serde_json::to_value(&save).unwrap();
+        let loaded: PlayerSave = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.barbarian_training, save.barbarian_training);
+        value.as_object_mut().unwrap().remove("barbarian_training");
+        let legacy: PlayerSave = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.barbarian_training, BarbarianTraining::default());
     }
 }

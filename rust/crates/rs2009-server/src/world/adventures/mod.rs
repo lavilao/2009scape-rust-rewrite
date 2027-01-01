@@ -1,4 +1,5 @@
 //! Regional objectives use the existing journal, NPC, object and dialogue packets.
+pub(crate) mod barbarian_training;
 pub(crate) mod curse_of_zaros;
 pub(super) mod death_plateau;
 pub(crate) mod digsite;
@@ -48,6 +49,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
                     | 38
                     | 39
                     | 40
+                    | 68
                     | 204
                     | 207
             )
@@ -69,6 +71,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
         .chain(golem::sites(objects))
         .chain(digsite::sites(objects))
         .chain(tribal_totem::sites(objects))
+        .chain(barbarian_training::sites(objects))
         .chain(curse_of_zaros::sites(objects))
         .chain(nature_spirit::sites(objects))
         .chain(tears_of_guthix::sites(objects))
@@ -86,6 +89,7 @@ pub(super) fn on_site(id: u16, pos: Position) -> bool {
         || golem::sites(false).any(|s| s == (id, pos))
         || digsite::sites(false).any(|s| s == (id, pos))
         || tribal_totem::sites(false).any(|s| s == (id, pos))
+        || barbarian_training::sites(false).any(|s| s == (id, pos))
         || curse_of_zaros::sites(false).any(|s| s == (id, pos))
         || nature_spirit::sites(false).any(|s| s == (id, pos))
         || tears_of_guthix::sites(false).any(|s| s == (id, pos))
@@ -309,6 +313,7 @@ impl WorldState {
                         | 38
                         | 39
                         | 40
+                        | 68
                         | 204
                         | 207
                 )
@@ -348,6 +353,7 @@ impl WorldState {
                             | 38
                             | 39
                             | 40
+                            | 68
                             | 204
                             | 207
                     )
@@ -424,7 +430,10 @@ impl WorldState {
         choice: usize,
         select: impl FnOnce(usize) -> usize,
     ) {
-        if matches!(q.id, 19 | 22 | 26 | 29 | 31 | 32 | 38 | 39 | 40 | 204 | 207) {
+        if matches!(
+            q.id,
+            19 | 22 | 26 | 29 | 31 | 32 | 38 | 39 | 40 | 68 | 204 | 207
+        ) {
             return;
         }
         let p = self.players.get_mut(user).unwrap();

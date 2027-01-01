@@ -108,6 +108,8 @@ pub struct Player {
     pub(crate) digsite: rs2009_db::saves::Digsite,
     pub(crate) digsite_trial: crate::world::adventures::digsite::Interaction,
     pub(crate) tribal_totem: rs2009_db::saves::TribalTotem,
+    pub(crate) barbarian_training: rs2009_db::saves::BarbarianTraining,
+    pub(crate) barbarian_trial: crate::world::adventures::barbarian_training::Interaction,
     pub(crate) tribal_trial: crate::world::adventures::tribal_totem::Interaction,
     pub(crate) golem_trial: crate::world::adventures::golem::Encounter,
     pub(crate) crest_trial: crate::world::adventures::family_crest::Encounter,
@@ -202,6 +204,7 @@ impl Player {
         Self::migrate_nature_spirit(&mut save);
         Self::migrate_digsite(&mut save);
         Self::migrate_tribal_totem(&mut save);
+        Self::migrate_barbarian_training(&mut save);
         Self::migrate_curse_of_zaros(&mut save);
         if !save.death_plateau.source_stages {
             save.quests.retain(|&(id, stage)| id != 20 || stage == 100);
@@ -402,6 +405,8 @@ impl Player {
             digsite: save.digsite.clone(),
             digsite_trial: Default::default(),
             tribal_totem: save.tribal_totem.clone(),
+            barbarian_training: save.barbarian_training.clone(),
+            barbarian_trial: Default::default(),
             tribal_trial: Default::default(),
             golem_trial: Default::default(),
             nature_spirit: save.nature_spirit.clone(),
@@ -519,6 +524,7 @@ impl Player {
             golem: self.golem.clone(),
             digsite: self.digsite.clone(),
             tribal_totem: self.tribal_totem.clone(),
+            barbarian_training: self.barbarian_training.clone(),
             nature_spirit: self.nature_spirit.clone(),
             recruitment_drive: self.recruitment_drive.clone(),
             troll_stronghold: self.troll_stronghold.clone(),

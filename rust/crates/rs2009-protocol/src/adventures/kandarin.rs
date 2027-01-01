@@ -15,6 +15,7 @@ const IKOV: u8 = 61;
 const WORKSHOP: u8 = 65;
 const WORKSHOP_II: u8 = 66;
 const ZOGRE: u8 = 67;
+#[cfg(test)]
 const BARBARIAN: u8 = 68;
 const CHOMPY: u8 = 69;
 const FIGHT_ARENA: u8 = 70;
@@ -292,20 +293,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         defeat(61930, "Slash Bash", 2438, 3045, "The tomb guardian collapses. You retrieve the ogres' ceremonial artefact."),
         talk(61928, "Grish", 2445, 3051, "We can mark a new burial ground with this. You have helped our people."),
     ]).gates(0, &[CHOMPY, 38], &[(SMITHING, 4), (HERBLORE, 8), (RANGED, 30)]),
-    quest(BARBARIAN, "Barbarian Training", 0, &[], &[(11323, 1), (11340, 1)], &[
-        talk(2725, "Otto Godblessed", 2500, 3488, "Bring two logs and a bronze bar. We begin with fire and finish with the river."),
-        inspect(61878, "Bow drill", 2498, 3486, "You draw a bowstring back and forth until the log smoulders.")
-            .trade(&[(1511, 1)], &[]),
-        inspect(61879, "Pyre site", 2501, 3492, "You light a pyre ship in honour of a fallen warrior."),
-        inspect(61880, "Barbarian anvil", 2503, 3486, "You forge a spearhead, fit a shaft and shorten the grip for a one-handed hasta.")
-            .trade(&[(2349, 1), (1511, 1)], &[]),
-        inspect(61881, "Leaping fish", 2504, 3494, "You land a leaping trout with the heavy rod and save its roe."),
-        talk(2725, "Otto Godblessed", 2500, 3488, "Which part of the trout will thicken a potion?")
-            .puzzle(&["Scales", "Tail", "Roe"], 2),
-        inspect(61882, "Mixing bowl", 2502, 3487, "You stir the roe into two doses of potion, then practise a bare-handed catch."),
-        talk(2725, "Otto Godblessed", 2500, 3488, "Take the rod and my notes. The river will teach you the rest."),
-    ]).gates(0, &[], &[(FIREMAKING, 35), (FISHING, 55), (STRENGTH, 35), (AGILITY, 15),
-                       (SMITHING, 5), (CRAFTING, 11), (HERBLORE, 4)]),
+    super::barbarian_training::QUEST,
     quest(FIGHT_ARENA, "Fight Arena", 2, &[(ATTACK, 12175), (THIEVING, 2175)], &[(995, 1000)], &[
         talk(61931, "Lady Servil", 2565, 3197, "General Khazard has my husband and son. Get past the guards and find their cell."),
         inspect(61883, "Guard equipment", 2615, 3190, "You take a spare Khazard uniform from the rack.")

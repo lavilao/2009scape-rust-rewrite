@@ -163,6 +163,7 @@ mod items;
 pub mod routes;
 pub use items::{item_label, ITEMS};
 mod asgarnia;
+pub mod barbarian_training;
 pub mod curse_of_zaros;
 pub mod death_plateau;
 mod desert;
@@ -244,6 +245,12 @@ fn index(objects: bool) -> SiteIndex {
             jungle_potion::ACTORS
                 .iter()
                 .chain(jungle_potion::OBJECTS)
+                .map(|(s, _)| s),
+        )
+        .chain(
+            barbarian_training::ACTORS
+                .iter()
+                .chain(barbarian_training::OBJECTS)
                 .map(|(s, _)| s),
         )
         .chain([&family_crest::DEMON])

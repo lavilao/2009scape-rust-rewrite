@@ -556,6 +556,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::golem::sites(false))
         .chain(adventures::digsite::sites(false))
         .chain(adventures::tribal_totem::sites(false))
+        .chain(adventures::barbarian_training::sites(false))
         .chain(adventures::curse_of_zaros::sites(false))
         .chain(adventures::nature_spirit::sites(false))
         .chain(adventures::tears_of_guthix::sites(false))
@@ -658,6 +659,12 @@ pub const ITEM_COINS: u16 = 995;
 /// Rolls the drop table for a dying NPC (classic Lumbridge area loot).
 /// Every seeded NPC always drops bones; humans carry some coins.
 pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
+    if npc_id == 5363 {
+        return adventures::barbarian_training::tables::dragon_drops(&mut rand::thread_rng());
+    }
+    if npc_id == 752 {
+        return Vec::new();
+    }
     if npc_id == 2285 || trails::actor_def(npc_id).is_some() {
         return Vec::new();
     }
@@ -1377,6 +1384,7 @@ impl WorldState {
 
         self.tears_tar_tick();
         self.nature_spirit_tick();
+        self.barbarian_spirits_tick();
         self.tick_npcs();
         self.tick_houses();
         self.tick_followers();
@@ -1395,6 +1403,7 @@ impl WorldState {
         self.digsite_tick();
         self.jungle_tick();
         self.tribal_tick();
+        self.barbarian_tick();
         self.witch_tick();
         self.lost_tick();
         self.recruitment_tick();
@@ -1718,6 +1727,7 @@ impl WorldState {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
 
         let (Some(map), Some(player)) = (&mut self.terrain, self.players.get_mut(username)) else {
             return false;
@@ -1839,6 +1849,7 @@ impl WorldState {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         self.spell_hits.retain(|hit| hit.caster != username);
         self.leave_competition(username);
         self.dismiss_follower(username);
@@ -2315,6 +2326,7 @@ impl WorldState {
             p.jungle_search = None;
         }
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         if let Some(p) = self
             .players
             .get(username)
@@ -2403,6 +2415,9 @@ impl WorldState {
             if self.kandarin_unlock_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
+            if self.barbarian_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if self.tribal_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -2418,6 +2433,7 @@ impl WorldState {
             self.golem_cleanup(username);
             self.digsite_cleanup(username);
             self.tribal_cleanup(username);
+            self.barbarian_cleanup(username);
             if self.nature_spirit_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -3227,7 +3243,8 @@ impl WorldState {
                 .map(|h| h.target)
                 .or_else(|| self.players.get(&name).and_then(|p| p.combat_target));
             if troll_target.is_some_and(|index| {
-                !self.nature_spirit_can_attack(&name, index)
+                (!self.nature_spirit_can_attack(&name, index)
+                    || !self.barbarian_can_attack(&name, index))
                     || !self.family_can_attack(&name, index)
                     || !self.troll_combat_allowed(&name, index)
             }) {
@@ -3944,6 +3961,7 @@ impl WorldState {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
 
         let from = {
             let Some(player) = self.players.get_mut(username) else {
@@ -4030,6 +4048,7 @@ impl WorldState {
             p.jungle_search = None;
         }
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         if self
             .players
             .get(username)
@@ -4038,7 +4057,9 @@ impl WorldState {
             return false;
         }
 
-        if !self.nature_spirit_can_attack(username, index) {
+        if !self.nature_spirit_can_attack(username, index)
+            || !self.barbarian_can_attack(username, index)
+        {
             return false;
         }
         if !self.family_can_attack(username, index) {
@@ -4152,6 +4173,7 @@ impl WorldState {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         if self
             .players
             .get(username)
@@ -4559,10 +4581,18 @@ impl WorldState {
             p.jungle_search = None;
         }
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         if matches!(
             action,
             packets::item_action::READ | packets::item_action::CHECK
         ) && self.tribal_read(username, slot)
+        {
+            return true;
+        }
+        if matches!(
+            action,
+            packets::item_action::READ | packets::item_action::CHECK
+        ) && self.barbarian_read(username, slot)
         {
             return true;
         }
@@ -4581,6 +4611,7 @@ impl WorldState {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         if self
             .players
             .get(username)
@@ -4824,7 +4855,22 @@ impl WorldState {
         self.diary_event(username, diary::Event::Bury);
         self.message(username, "You dig a hole in the ground and bury the bones.");
         self.send_item_panels(username);
-        self.add_player_xp(username, skill_id::PRAYER, xp);
+        let bonus = self.players.get_mut(username).is_some_and(|p| {
+            if p.barbarian_training.prayer_bonus > 0 {
+                p.barbarian_training.prayer_bonus -= 1;
+                true
+            } else {
+                false
+            }
+        });
+        self.add_player_xp(
+            username,
+            skill_id::PRAYER,
+            if bonus { xp * 4.0 } else { xp },
+        );
+        if bonus {
+            self.send_quest_list(username);
+        }
         true
     }
 
@@ -4929,6 +4975,7 @@ impl WorldState {
             p.jungle_search = None;
         }
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         if self
             .players
             .get(username)
@@ -4963,6 +5010,13 @@ impl WorldState {
         if self.digsite_items(username, a, b) {
             self.golem_cleanup(username);
             self.tribal_cleanup(username);
+            self.barbarian_cleanup(username);
+            return true;
+        }
+        if self.barbarian_items(username, a, b) {
+            self.digsite_cleanup(username);
+            self.golem_cleanup(username);
+            self.tribal_cleanup(username);
             return true;
         }
         if self.golem_items(username, a, b) {
@@ -4971,6 +5025,7 @@ impl WorldState {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         if self.tears_items(username, a, b) {
             return true;
         }
@@ -5823,6 +5878,17 @@ impl WorldState {
         if is_source {
             return self.ignite_source(username, slot);
         }
+        if let Some((bow, log)) = self.players.get(username).and_then(|p| {
+            let log = p.inventory.get(slot as usize)?.id;
+            let bow = [841, 839, 843, 845, 849, 847, 853, 851, 857, 855, 861, 859]
+                .into_iter()
+                .find(|&id| p.inventory_count(id) > 0)?;
+            (p.inventory_count(590) == 0).then_some((bow, log))
+        }) {
+            if self.barbarian_items(username, bow, log) {
+                return true;
+            }
+        }
         {
             let Some(player) = self.players.get(username) else {
                 return false;
@@ -5990,6 +6056,17 @@ impl WorldState {
                 self.message(
                     username,
                     "Complete Monkey Madness to wield a dragon scimitar.",
+                );
+                return false;
+            }
+            if def.name.to_ascii_lowercase().contains("hasta")
+                && player.barbarian_training.stages
+                    [rs2009_protocol::adventures::barbarian_training::HASTA]
+                    < 2
+            {
+                self.message(
+                    username,
+                    "Make a hasta during Otto's training before equipping one.",
                 );
                 return false;
             }
@@ -6190,6 +6267,7 @@ impl WorldState {
             p.jungle_search = None;
         }
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         if self
             .players
             .get(username)
@@ -6260,6 +6338,9 @@ impl WorldState {
         if self.activity_talk(username, index, npc_id) {
             return true;
         }
+        if self.barbarian_talk(username, npc_id, npc_pos, index) {
+            return true;
+        }
         if self.tribal_talk(username, npc_id, npc_pos, index) {
             return true;
         }
@@ -6275,6 +6356,7 @@ impl WorldState {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         if self.family_talk(username, npc_id, npc_pos, index) {
             return true;
         }
@@ -6632,6 +6714,10 @@ impl WorldState {
         };
         if quest == adventures::kandarin_unlocks::DIALOGUE {
             self.kandarin_unlock_reply(username, index, node_id, option);
+            return;
+        }
+        if quest == 68 {
+            self.barbarian_reply(username, index, node_id, option);
             return;
         }
         if quest == 39 {
@@ -7037,6 +7123,15 @@ impl WorldState {
             }
             .encode(),
         );
+        self.send_to(
+            username,
+            &rs2009_protocol::adventures::barbarian_training::View {
+                stages: player.barbarian_training.stages,
+                prayer_bonus: player.barbarian_training.prayer_bonus,
+                spear_rejected: player.barbarian_training.spear_rejected,
+            }
+            .encode(),
+        );
         let g = &player.golem;
         let flags = u8::from(g.letter_read)
             | u8::from(g.notes_read) << 1
@@ -7223,9 +7318,11 @@ impl WorldState {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         self.golem_cleanup(&requester);
         self.digsite_cleanup(&requester);
         self.tribal_cleanup(&requester);
+        self.barbarian_cleanup(&requester);
         self.trades.push(TradeSession {
             a: requester.clone(),
             b: username.to_string(),
@@ -7947,6 +8044,7 @@ impl WorldState {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         self.nature_spirit_cleanup(username);
         if !adventures::family_crest::in_cave(pos)
             && self
@@ -7958,6 +8056,7 @@ impl WorldState {
             self.golem_cleanup(username);
             self.digsite_cleanup(username);
             self.tribal_cleanup(username);
+            self.barbarian_cleanup(username);
         }
         if let Some(player) = self.players.get_mut(username) {
             player.walk_target = None;
@@ -8424,6 +8523,7 @@ impl WorldState {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
         self.tribal_cleanup(username);
+        self.barbarian_cleanup(username);
         self.leave_competition(username);
         // Return escrow items before the save is taken.
         self.cancel_trade_for(username, "The other player left the trade.");

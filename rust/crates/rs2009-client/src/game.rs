@@ -135,6 +135,7 @@ pub enum SessionEvent {
     TearsView(rs2009_protocol::packets::TearsView),
     GolemView(rs2009_protocol::packets::GolemView),
     DigsiteView(rs2009_protocol::packets::DigsiteView),
+    BarbarianTrainingView(rs2009_protocol::adventures::barbarian_training::View),
     TribalTotemView(rs2009_protocol::adventures::tribal_totem::View),
     CurseOfZarosView(rs2009_protocol::packets::CurseOfZarosView),
     Music(std::collections::BTreeSet<u16>),
@@ -1027,9 +1028,19 @@ pub fn item_action_for(item_id: u16) -> u8 {
     match item_id {
         2957 | 2958 | 2963 | 2967 | 2968 => item_action::CHECK,
         2408 | 3102..=3104 | 3114 | 5588 => item_action::CHECK,
-        1505 | 1856 | 4615 | 4616 | 679 | 682 | 683 | 691..=693 | 696 | 699 | 711 => {
-            item_action::READ
-        }
+        1505
+        | 1856
+        | 4615
+        | 4616
+        | 679
+        | 682
+        | 683
+        | 691..=693
+        | 696
+        | 699
+        | 711
+        | 11339
+        | 11340 => item_action::READ,
         _ if rs2009_protocol::trails::action(item_id).is_some() => item_action::TRAIL,
         6961 | 6962 | 6965 | 1971 => item_action::EAT,
         391 | 397 | 2084 | 2191 | 2209 | 2259 => item_action::EAT,
@@ -1680,6 +1691,7 @@ pub struct GameState {
     tears_view: Option<rs2009_protocol::packets::TearsView>,
     golem_view: rs2009_protocol::packets::GolemView,
     digsite_view: rs2009_protocol::packets::DigsiteView,
+    barbarian_training_view: rs2009_protocol::adventures::barbarian_training::View,
     tribal_totem_view: rs2009_protocol::adventures::tribal_totem::View,
     curse_of_zaros_view: rs2009_protocol::packets::CurseOfZarosView,
     pub options: rs2009_protocol::options::Options,
@@ -1801,6 +1813,7 @@ impl GameState {
             tears_view: None,
             golem_view: Default::default(),
             digsite_view: Default::default(),
+            barbarian_training_view: Default::default(),
             tribal_totem_view: Default::default(),
             curse_of_zaros_view: Default::default(),
             tutorial_step: None,
@@ -1971,6 +1984,7 @@ impl GameState {
             SessionEvent::CombatSettings(settings) => self.combat_settings = settings,
             SessionEvent::GolemView(view) => self.golem_view = view,
             SessionEvent::DigsiteView(view) => self.digsite_view = view,
+            SessionEvent::BarbarianTrainingView(view) => self.barbarian_training_view = view,
             SessionEvent::TribalTotemView(view) => self.tribal_totem_view = view,
             SessionEvent::CurseOfZarosView(view) => self.curse_of_zaros_view = view,
             SessionEvent::TearsView(view) => self.tears_view = view.active.then_some(view),
@@ -2190,6 +2204,7 @@ impl GameState {
         self.tears_view = None;
         self.golem_view = Default::default();
         self.digsite_view = Default::default();
+        self.barbarian_training_view = Default::default();
         self.tribal_totem_view = Default::default();
         self.curse_of_zaros_view = Default::default();
         self.npc_hits.clear();
