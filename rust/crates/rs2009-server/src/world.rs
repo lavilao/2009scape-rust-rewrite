@@ -4475,6 +4475,9 @@ impl WorldState {
     /// Applies an inventory/equipment action (equip / unequip / drop).
     /// Returns true when something changed.
     pub fn item_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
+        if let Some(p) = self.players.get_mut(username) {
+            p.jungle_search = None;
+        }
         if !self
             .players
             .get(username)
@@ -4495,9 +4498,6 @@ impl WorldState {
             && self.nature_spirit_item(username, slot, action)
         {
             return true;
-        }
-        if let Some(p) = self.players.get_mut(username) {
-            p.jungle_search = None;
         }
         if self
             .players
@@ -4834,6 +4834,9 @@ impl WorldState {
     /// unfinished potion step and the unfinished potion + secondary step.
     /// Any other pair is a no-op with the classic message.
     pub fn use_item_on_item(&mut self, username: &str, used: u8, target: u8) -> bool {
+        if let Some(p) = self.players.get_mut(username) {
+            p.jungle_search = None;
+        }
         if self
             .players
             .get(username)
@@ -7075,10 +7078,12 @@ impl WorldState {
         });
         let index = self.trades.len() - 1;
         if let Some(player) = self.players.get_mut(username) {
+            player.jungle_search = None;
             player.shop_open = None;
             player.dialogue = None;
         }
         if let Some(player) = self.players.get_mut(&requester) {
+            player.jungle_search = None;
             player.shop_open = None;
             player.dialogue = None;
         }

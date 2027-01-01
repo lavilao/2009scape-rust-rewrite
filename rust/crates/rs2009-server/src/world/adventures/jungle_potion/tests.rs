@@ -381,3 +381,69 @@ fn jungle_potion_cave_confirmation_rejects_remote_plane_and_changed_objects() {
         assert_ne!(w.players[U].position, tile(2830, 9523));
     }
 }
+
+#[test]
+fn jungle_potion_item_interactions_cancel_search_before_quest_dispatch() {
+    let mut w = world();
+    for interaction in 0..3 {
+        let p = w.players.get_mut(U).unwrap();
+        p.inventory.clear();
+        p.quests.insert(38, 1);
+        object(&mut w, 2575);
+        assert!(w.players[U].jungle_search.is_some());
+        match interaction {
+            0 => {
+                give(&mut w, 4616);
+                assert!(w.item_action(U, 0, packets::item_action::READ));
+                assert_eq!(w.players[U].dialogue, Some((u16::MAX, 207, 200)));
+            }
+            1 => {
+                give(&mut w, 2967);
+                assert!(w.item_action(U, 0, packets::item_action::CHECK));
+            }
+            2 => {
+                give(&mut w, 227);
+                give(&mut w, 249);
+                assert!(w.use_item_on_item(U, 0, 1));
+                assert_eq!(pack(&w.players[U], 91), 1);
+            }
+            _ => unreachable!(),
+        }
+        assert!(w.players[U].jungle_search.is_none());
+        w.tick_count += q::SEARCH_TICKS;
+        w.jungle_tick_with(|| true);
+        assert_eq!(pack(&w.players[U], 1525), 0, "interaction {interaction}");
+        assert_eq!(w.players[U].stage(38), 1);
+        assert!(w.objects.iter().any(|o| o.obj_id == 2575 && o.ready()));
+    }
+}
+#[test]
+fn jungle_potion_accepted_trade_cancels_search_for_both_participants() {
+    let mut w = world();
+    const OTHER: &str = "jungletrader";
+    w.login_player(OTHER, "pw").unwrap();
+    w.players.get_mut(U).unwrap().quests.insert(38, 1);
+    object(&mut w, 2575);
+    let position = w.players[U].position;
+    let p = w.players.get_mut(OTHER).unwrap();
+    p.tutorial_step = None;
+    p.quests.insert(38, 1);
+    p.position = position;
+    p.inventory.clear();
+    assert!(w.object_action(OTHER, 2762, 3074));
+    assert!(w.players[U].jungle_search.is_some());
+    assert!(w.players[OTHER].jungle_search.is_some());
+    assert!(w.request_trade(U, OTHER));
+    assert!(w.accept_trade_request(OTHER));
+    assert!(w.trade_index(U).is_some());
+    for user in [U, OTHER] {
+        assert!(w.players[user].jungle_search.is_none());
+    }
+    w.tick_count += q::SEARCH_TICKS;
+    w.jungle_tick_with(|| true);
+    for user in [U, OTHER] {
+        assert_eq!(pack(&w.players[user], 1525), 0);
+        assert_eq!(w.players[user].stage(38), 1);
+    }
+    assert!(w.objects.iter().any(|o| o.obj_id == 2575 && o.ready()));
+}

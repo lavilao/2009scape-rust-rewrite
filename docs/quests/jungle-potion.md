@@ -54,3 +54,13 @@ Final focused run: **16 tests passed, 0 failed**: server Jungle Potion 9, DB sav
 Commands used --locked with CARGO_TARGET_DIR=/tmp/rs-troll-target, CARGO_BUILD_JOBS=2, CARGO_INCREMENTAL=0, CARGO_PROFILE_DEV_DEBUG=0, CARGO_PROFILE_TEST_DEBUG=0, and bcrypt/blowfish opt-level 3 in both dev/test profiles. /tmp/rs2009-cargo-worktrees.lock serialized all Cargo calls, with changed crate roots/DB touched after acquiring the lock. No full suite was run for this port.
 
 Route tests place the player adjacent to each objective and exercise normal talk/object/clean actions, including cave entry/exit, relogs and reward delivery. The random-search scheduler has a deterministic result seam for success/failure assertions. These tests do not verify continuous terrain pathfinding between the curated locations or original cache collision geometry.
+
+## Integration review
+
+An independent review identified queued searches surviving Golem book reading,
+Nature Spirit item actions, item-on-item crafting and an accepted trade. Search
+cancellation now occurs before inventory quest dispatch, before item-on-item
+processing, and for both participants when a valid trade opens. Deterministic
+public-action regressions force the queued success roll and verify that these
+interruptions leave the herb, quest stage and plant unchanged. The trade finding
+was an interaction overlap. Existing escrow did not establish a duplication path.
