@@ -2,6 +2,7 @@
 //! smelting, cooking and transactions use the normal world handlers.
 use super::{Position, WorldState, OBJECT_ANVIL, OBJECT_FURNACE, OBJECT_RANGE};
 use crate::skilling;
+mod guild;
 const ALTAR: u16 = 409;
 #[derive(Clone, Copy)]
 enum Service {
@@ -74,11 +75,13 @@ fn towns() -> impl Iterator<Item = &'static Town> {
     SITES.iter().flat_map(|group| group.iter())
 }
 pub(super) fn scenery() -> impl Iterator<Item = (u16, Position)> {
-    towns().flat_map(|town| {
-        town.services
-            .iter()
-            .map(|&(kind, x, y)| (kind.details().0, Position { x, y, plane: 0 }))
-    })
+    towns()
+        .flat_map(|town| {
+            town.services
+                .iter()
+                .map(|&(kind, x, y)| (kind.details().0, Position { x, y, plane: 0 }))
+        })
+        .chain(guild::scenery())
 }
 pub(super) fn level(p: Position) -> u16 {
     if !(2944..=3391).contains(&p.x) {
@@ -126,6 +129,9 @@ impl WorldState {
         }
     }
     pub(super) fn town_service(&mut self, user: &str, id: u16, pos: Position) -> bool {
+        if self.warriors_guild_door(user, id, pos) {
+            return true;
+        }
         if !scenery().any(|site| site == (id, pos)) {
             return false;
         }

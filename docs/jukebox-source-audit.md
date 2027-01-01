@@ -162,3 +162,24 @@ Git objects. Paths in the callback table are resolved by these full paths.
 | `Server/src/main/core/game/worldevents/holiday/HolidayRandoms.kt` | `dc2ee2eef3014d223714321d682f2636f83ee8626d8c8644742eb0c54174394f` |
 | `Server/src/main/content/global/handlers/iface/tabs/MusicTabInterface.kt` | `cb4993b32e2a1be64e8095a9e5543b684e04eaafe7fefac3dd4982d2518c4bd0` |
 | `Server/src/main/core/game/system/command/sets/AudioCommandSet.kt` | `46724717c4bca9c2ec8ccb8901796f38f4a58fe23cdc25d5e24c12b01bd2bf1f` |
+
+## Warriors’ Guild callback integration
+
+The native door at the source location (2837, 3549, 0), object 1530, now checks
+base Attack and Strength levels against the pinned source rule. An accepted
+action opens or closes the existing native door and grants metadata entry 634
+once. Either base level 99 qualifies independently of the combined-level gate.
+Temporary boosts and drains do not change the base-level test. Rejected,
+distant, wrong-plane and missing-object interactions grant nothing. The unlock
+uses the ordinary persisted per-character metadata snapshot.
+
+This implements one of the seven callbacks identified by the audit. The native
+rule inventory now covers 502 distinct named entries. Six audited callbacks
+remain unwired, and 74 named entries have no native unlock rule, including the
+two entries explicitly marked unavailable. The original audit above records the
+501-entry baseline. No music archives, MIDI or audio are fetched or generated.
+
+The location comes directly from WarriorsGuild.java. Native door rendering and
+collision still use the existing toggle_door implementation and its geometry
+fallback when no local terrain reference is loaded. This callback does not
+establish a graphical or cache-geometry acceptance run for the guild.

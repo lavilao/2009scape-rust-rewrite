@@ -1,0 +1,447 @@
+use super::*;
+
+fn fixture() -> (WorldState, Sync, packets::NpcSequence, Instant) {
+    let mut w = WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
+    w.terrain = None;
+    w.login_player("listener", "pw").unwrap();
+    let index = w.npcs.iter().find(|n| n.npc_id == 1).unwrap().index;
+    w.npcs.retain(|n| n.index == index);
+    let n = &mut w.npcs[0];
+    n.wander_radius = 0;
+    n.wander_cooldown = 200;
+    n.hp = 100;
+    let pos = n.position;
+    w.players.get_mut("listener").unwrap().position = pos;
+    let action = packets::NpcSequence {
+        index,
+        npc_id: 1,
+        generation: 0,
+        sequence: 422,
+        delay: 2,
+        x: pos.x,
+        y: pos.y,
+        plane: pos.plane,
+        death: false,
+    };
+    let mut sync = Sync::default();
+    let now = Instant::now();
+    sync.snapshot_at(&w, tile(action), now, &mut Vec::new())
+        .unwrap();
+    (w, sync, action, now)
+}
+fn tile(action: packets::NpcSequence) -> Tile {
+    Tile {
+        x: action.x,
+        y: action.y,
+        plane: action.plane,
+    }
+}
+fn seq(priority: u8, replay_mode: u8) -> SeqDef {
+    SeqDef {
+        frame_ids: vec![0x10001, 0x10002],
+        frame_lengths: vec![2, 2],
+        priority,
+        replay_mode,
+        replay_offset: None,
+        ..Default::default()
+    }
+}
+fn decoded(out: &[u8]) -> Vec<Vec<u8>> {
+    let mut offset = 0;
+    let mut frames = Vec::new();
+    while offset < out.len() {
+        assert_eq!(out[offset], 32);
+        let len = u16::from_be_bytes([out[offset + 1], out[offset + 2]]) as usize;
+        frames.push(out[offset + 3..offset + 3 + len].to_vec());
+        offset += 3 + len;
+    }
+    frames
+}
+fn poison_kill(w: &mut WorldState) {
+    w.npcs[0].hp = 1;
+    w.npcs[0].poison_severity = 20;
+    w.npcs[0].poison_ticks = 1;
+    w.step_tick();
+    assert!(!w.npcs[0].alive());
+}
+#[test]
+fn actions_retain_actor_and_client_delay_across_snapshots_without_hp_inference() {
+    let (mut w, mut sync, action, now) = fixture();
+    let mut out = Vec::new();
+    sync.event_with_definition(&w, tile(action), action, Some(seq(5, 1)), now, &mut out)
+        .unwrap();
+    let bytes = decoded(&out);
+    assert_eq!(bytes.len(), 1);
+    assert_eq!(&bytes[0][4..], &[0x10, 1, 166, 2]);
+    out.clear();
+    w.npcs[0].hp = 50;
+    sync.snapshot_at(&w, tile(action), now + Duration::from_millis(20), &mut out)
+        .unwrap();
+    assert_eq!(decoded(&out), [vec![1, 0]]);
+    assert_eq!(sync.playing[&action.index].delay, 1);
+    assert_eq!(sync.wire.get(action.index).unwrap().generation, 0);
+    assert_eq!(sync.playing[&action.index].id, 422);
+    out.clear();
+    sync.event(&w, tile(action), None, action, &mut out)
+        .unwrap();
+    assert!(out.is_empty(), "no cache-valid definition: no request");
+    let clear = packets::NpcSequence {
+        sequence: 65535,
+        ..action
+    };
+    sync.event(&w, tile(action), None, clear, &mut out).unwrap();
+    assert_eq!(&decoded(&out)[0][4..], &[0x10, 255, 255, 2]);
+    assert!(sync.playing.is_empty());
+}
+#[test]
+fn replay_and_priority_match_original_action_selection() {
+    let (_, mut sync, action, now) = fixture();
+    let actor = sync.wire.get(action.index).unwrap();
+    assert!(sync.request(actor, action, Some(seq(9, 1)), now));
+    sync.advance(now + Duration::from_millis(60));
+    assert_eq!(sync.playing[&action.index].cycle, 1);
+    let lower = packets::NpcSequence {
+        sequence: 404,
+        ..action
+    };
+    assert!(!sync.request(actor, lower, Some(seq(8, 1)), now));
+    assert_eq!(sync.playing[&action.index].id, 422);
+    assert!(sync.request(actor, action, Some(seq(9, 1)), now));
+    assert_eq!(
+        (
+            sync.playing[&action.index].frame,
+            sync.playing[&action.index].cycle,
+            sync.playing[&action.index].delay
+        ),
+        (0, 0, 2)
+    );
+    sync.playing.get_mut(&action.index).unwrap().loops = 7;
+    sync.playing.get_mut(&action.index).unwrap().cycle = 2;
+    assert!(sync.request(actor, action, Some(seq(9, 2)), now));
+    assert_eq!(
+        (
+            sync.playing[&action.index].cycle,
+            sync.playing[&action.index].loops
+        ),
+        (2, 0)
+    );
+    sync.playing.get_mut(&action.index).unwrap().loops = 7;
+    assert!(sync.request(actor, action, Some(seq(9, 0)), now));
+    assert_eq!(sync.playing[&action.index].loops, 7);
+    assert!(sync.request(
+        actor,
+        packets::NpcSequence {
+            sequence: 65535,
+            ..action
+        },
+        None,
+        now
+    ));
+    assert!(sync.playing.is_empty());
+}
+#[test]
+fn death_is_bounded_and_old_events_cannot_animate_respawn_or_reused_index() {
+    let (mut w, mut sync, action, now) = fixture();
+    poison_kill(&mut w);
+    assert_eq!(w.npc_generation(action.index), 1);
+    let death = packets::NpcSequence {
+        sequence: 9055,
+        death: true,
+        ..action
+    };
+    let mut out = Vec::new();
+    sync.event_with_definition(&w, tile(action), action, Some(seq(5, 1)), now, &mut out)
+        .unwrap();
+    assert!(
+        out.is_empty(),
+        "ordinary queued action on dead life is stale"
+    );
+    sync.event_with_definition(&w, tile(action), death, Some(seq(10, 1)), now, &mut out)
+        .unwrap();
+    assert_eq!(&decoded(&out)[0][4..], &[0x10, 35, 95, 2]);
+    out.clear();
+    sync.snapshot_at(&w, tile(action), now + Duration::from_millis(80), &mut out)
+        .unwrap();
+    assert_eq!(decoded(&out), [vec![1, 0]]); // delayed death still playing
+    out.clear();
+    sync.event_with_definition(
+        &w,
+        tile(action),
+        death,
+        Some(seq(10, 1)),
+        now + Duration::from_millis(80),
+        &mut out,
+    )
+    .unwrap();
+    assert!(out.is_empty(), "duplicate death cannot restart corpse");
+    sync.snapshot_at(&w, tile(action), now + Duration::from_millis(140), &mut out)
+        .unwrap();
+    assert_eq!(
+        decoded(&out),
+        [vec![1, 159, 255, 192, 16, 255, 255, 0], vec![1, 0xe0]]
+    );
+    out.clear();
+    sync.event_with_definition(
+        &w,
+        tile(action),
+        death,
+        Some(seq(10, 1)),
+        now + Duration::from_millis(140),
+        &mut out,
+    )
+    .unwrap();
+    assert!(out.is_empty(), "retired life remains retired");
+    w.npcs[0].respawn_at = Some(0);
+    w.step_tick();
+    assert_eq!(w.npc_generation(action.index), 2);
+    sync.snapshot_at(&w, tile(action), now + Duration::from_millis(160), &mut out)
+        .unwrap();
+    assert_eq!(sync.wire.get(action.index).unwrap().generation, 2);
+    out.clear();
+    sync.event_with_definition(
+        &w,
+        tile(action),
+        death,
+        Some(seq(10, 1)),
+        now + Duration::from_millis(160),
+        &mut out,
+    )
+    .unwrap();
+    assert!(out.is_empty());
+    let fresh = packets::NpcSequence {
+        generation: 2,
+        ..action
+    };
+    sync.event_with_definition(
+        &w,
+        tile(action),
+        fresh,
+        Some(seq(5, 1)),
+        now + Duration::from_millis(160),
+        &mut out,
+    )
+    .unwrap();
+    assert!(!out.is_empty());
+    out.clear();
+    w.npcs[0].npc_id = 2;
+    sync.event_with_definition(
+        &w,
+        tile(action),
+        fresh,
+        Some(seq(5, 1)),
+        now + Duration::from_millis(180),
+        &mut out,
+    )
+    .unwrap();
+    assert!(out.is_empty(), "reused index/type mismatch");
+}
+#[test]
+fn respawn_retires_corpse_before_same_index_addition_and_departure_rejects_actions() {
+    let (mut w, mut sync, action, now) = fixture();
+    poison_kill(&mut w);
+    let death = packets::NpcSequence {
+        sequence: 9055,
+        death: true,
+        ..action
+    };
+    sync.event_with_definition(
+        &w,
+        tile(action),
+        death,
+        Some(seq(10, 1)),
+        now,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    w.npcs[0].respawn_at = Some(0);
+    w.step_tick();
+    let mut out = Vec::new();
+    sync.snapshot_at(&w, tile(action), now + Duration::from_millis(20), &mut out)
+        .unwrap();
+    let frames = decoded(&out);
+    assert_eq!(frames.len(), 3);
+    assert_eq!(&frames[0][4..], &[0x10, 255, 255, 0]);
+    assert_eq!(frames[1], [1, 0xe0]);
+    assert!(sync.playing.is_empty());
+    out.clear();
+    let far = Tile {
+        x: action.x + 100,
+        ..tile(action)
+    };
+    sync.snapshot_at(&w, far, now + Duration::from_millis(40), &mut out)
+        .unwrap();
+    assert!(sync.wire.get(action.index).is_none());
+    out.clear();
+    let fresh = packets::NpcSequence {
+        generation: 2,
+        ..action
+    };
+    sync.event_with_definition(
+        &w,
+        far,
+        fresh,
+        Some(seq(5, 1)),
+        now + Duration::from_millis(40),
+        &mut out,
+    )
+    .unwrap();
+    assert!(out.is_empty());
+}
+#[test]
+fn looping_death_is_limited_to_thirty_ticks() {
+    let (mut w, mut sync, action, now) = fixture();
+    poison_kill(&mut w);
+    let mut looping = seq(10, 1);
+    looping.replay_offset = Some(2);
+    looping.max_loops = 255;
+    looping.frame_lengths = vec![5000, 5000];
+    sync.event_with_definition(
+        &w,
+        tile(action),
+        packets::NpcSequence {
+            death: true,
+            ..action
+        },
+        Some(looping),
+        now,
+        &mut Vec::new(),
+    )
+    .unwrap();
+    let mut out = Vec::new();
+    sync.snapshot_at(&w, tile(action), now + DEATH_MAX, &mut out)
+        .unwrap();
+    assert_eq!(
+        decoded(&out),
+        [vec![1, 159, 255, 192, 16, 255, 255, 0], vec![1, 0xe0]]
+    );
+}
+
+#[test]
+fn actual_rt4_channel_death_event_survives_native_removal_and_snapshot() {
+    let (mut w, mut sync, action, now) = fixture();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    w.attach_rt4("listener", tx);
+    while rx.try_recv().is_ok() {}
+    poison_kill(&mut w);
+    let events: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let action_slot = events
+        .iter()
+        .position(|f| f[0] == packets::OPCODE_NPC_SEQUENCE)
+        .unwrap();
+    let removal_slot = events
+        .iter()
+        .position(|f| f == &packets::encode_npc_remove(action.index))
+        .unwrap();
+    assert!(action_slot < removal_slot);
+    let death = packets::NpcSequence::decode(&events[action_slot][1..]).unwrap();
+    assert!(death.death);
+    assert_eq!(death.generation, 0);
+    let mut out = Vec::new();
+    sync.event_with_definition(&w, tile(action), death, Some(seq(10, 1)), now, &mut out)
+        .unwrap();
+    assert_eq!(&decoded(&out)[0][4..], &[0x10, 35, 95, 0]);
+    out.clear();
+    sync.snapshot_at(&w, tile(action), now + Duration::from_millis(20), &mut out)
+        .unwrap();
+    assert_eq!(decoded(&out), [vec![1, 0]]);
+}
+
+#[test]
+fn delayed_polls_keep_long_action_priority_and_movement_precedes_new_masks() {
+    let (mut w, mut sync, action, now) = fixture();
+    let mut long = seq(10, 1);
+    long.frame_lengths = vec![5000, 5000];
+    long.new_movement_mode = 1;
+    sync.event_with_definition(&w, tile(action), action, Some(long), now, &mut Vec::new())
+        .unwrap();
+    sync.advance(now + Duration::from_secs(19));
+    assert_eq!(sync.playing[&action.index].id, action.sequence);
+    w.npcs[0].position.x += 1;
+    let next = packets::NpcSequence {
+        sequence: 404,
+        x: action.x + 1,
+        ..action
+    };
+    let mut out = Vec::new();
+    let mut movement_sensitive = seq(5, 1);
+    movement_sensitive.new_movement_mode = 1;
+    sync.event_with_definition(
+        &w,
+        tile(action),
+        next,
+        Some(movement_sensitive),
+        now + Duration::from_secs(19),
+        &mut out,
+    )
+    .unwrap();
+    assert_eq!(
+        sync.playing[&action.index].id, 404,
+        "move cancels old priority before mask"
+    );
+    assert_eq!(
+        sync.playing[&action.index].delay, 2,
+        "new action not cancelled by its own move"
+    );
+    assert!(!out.is_empty());
+}
+
+#[test]
+fn queued_simultaneous_deaths_survive_snapshots_and_each_others_notifications() {
+    let (mut w, mut sync, action, now) = fixture();
+    let mut second = w.npcs[0].clone();
+    second.index += 1;
+    second.position.x += 1;
+    let second_index = second.index;
+    w.npcs.push(second);
+    sync.snapshot_at(&w, tile(action), now, &mut Vec::new())
+        .unwrap();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    w.attach_rt4("listener", tx);
+    while rx.try_recv().is_ok() {}
+    for npc in &mut w.npcs {
+        npc.hp = 1;
+        npc.poison_severity = 20;
+        npc.poison_ticks = 1;
+    }
+    w.step_tick();
+    let deaths: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|f| f[0] == packets::OPCODE_NPC_SEQUENCE)
+        .filter_map(|f| packets::NpcSequence::decode(&f[1..]))
+        .filter(|event| event.death)
+        .collect();
+    assert_eq!(deaths.len(), 2);
+    // The fair select may choose a snapshot before either queued death.
+    sync.pending_events(true);
+    sync.snapshot_at(&w, tile(action), now, &mut Vec::new())
+        .unwrap();
+    assert!(sync.wire.get(action.index).is_some());
+    assert!(sync.wire.get(second_index).is_some());
+    for death in deaths {
+        let mut out = Vec::new();
+        sync.event_with_definition(&w, tile(action), death, Some(seq(10, 1)), now, &mut out)
+            .unwrap();
+        assert!(!out.is_empty());
+        assert!(sync.playing[&death.index].death);
+    }
+    assert_eq!(sync.playing.len(), 2);
+    sync.pending_events(false);
+    sync.snapshot_at(
+        &w,
+        tile(action),
+        now + Duration::from_millis(20),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(sync.playing.len(), 2);
+    // A drained queue without usable definitions cannot retain a dead actor.
+    sync.playing.clear();
+    sync.snapshot_at(
+        &w,
+        tile(action),
+        now + Duration::from_millis(40),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert!(sync.wire.get(action.index).is_none());
+    assert!(sync.wire.get(second_index).is_none());
+}

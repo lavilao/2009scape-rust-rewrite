@@ -376,12 +376,12 @@ mod tests {
         ids.extend(automatic_tracks());
         ids.extend(QUEST_TRACKS.iter().map(|&(_, id)| id));
         // Successful POH, MTA room and invited Champion's Challenge entry.
-        ids.extend([454, 525, 533, 534, 535, 541]);
+        ids.extend([454, 525, 533, 534, 535, 541, WARRIORS_GUILD_TRACK]);
         let named: std::collections::BTreeSet<_> = ids
             .into_iter()
             .filter(|&id| track_metadata(id).is_some())
             .collect();
-        assert_eq!(named.len(), 501);
+        assert_eq!(named.len(), 502);
         assert!(!named.contains(&556));
         assert!(!named.contains(&557));
         assert!(named.contains(&420));
@@ -423,6 +423,8 @@ mod tests {
 
 /// Server-to-client snapshot of unlocked archive IDs. No client unlock requests.
 pub const UNLOCKS: u8 = 129;
+/// WarriorsGuild.java grants this metadata entry after an eligible door action.
+pub const WARRIORS_GUILD_TRACK: u16 = 634;
 /// Completed quest save keys and archive IDs. Factual associations from
 /// dumps/530/music_location_unlocks.txt at the revision pinned in zones.rs.
 /// Our surface quests grant these at completion, including dungeon themes.
