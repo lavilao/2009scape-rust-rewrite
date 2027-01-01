@@ -5,7 +5,9 @@ fn fixture() -> (WorldState, u16, mpsc::UnboundedReceiver<Vec<u8>>) {
     let mut w = WorldState::new(Default::default(), Db::open_in_memory().unwrap());
     w.terrain = None;
     w.login_player("listener", "pw").unwrap();
-    let n = w.npcs.iter_mut().find(|n| n.npc_id == 1).unwrap();
+    let index = w.npcs.iter().find(|n| n.npc_id == 1).unwrap().index;
+    w.npcs.retain(|n| n.index == index);
+    let n = &mut w.npcs[0];
     n.hp = 100;
     n.wander_cooldown = 200;
     let (id, pos) = (n.index, n.position);
@@ -29,7 +31,7 @@ fn sounds(rows: &[Vec<u8>]) -> Vec<u16> {
 
 #[test]
 fn accepted_attack_zero_hit_defence_and_lethal_hurt_then_death() {
-    let (w, id, mut rx) = fixture();
+    let (mut w, id, mut rx) = fixture();
     let npc = w.npcs.iter().find(|n| n.index == id).unwrap();
     let mut events = Vec::new();
     attack(&mut events, npc, 7);
@@ -37,6 +39,10 @@ fn accepted_attack_zero_hit_defence_and_lethal_hurt_then_death() {
     impact(&mut events, npc, 7, ImpactOutcome::Damage(1), true);
     death(&mut events, npc, 7);
     w.emit_npc_events(&mut events);
+    w.npcs[0].hp = 0;
+    w.npcs[0].respawn_at = Some(16);
+    w.npc_generations.insert(id, 8);
+    w.prepare_npc_impacts();
     let f = frames(&mut rx);
     assert_eq!(sounds(&f), [511, 513, 512]);
     let seq: Vec<_> = f
@@ -78,6 +84,7 @@ fn poison_death_without_owner_emits_once_before_remove_without_hurt() {
     n.poison_owner = None;
     w.npc_generations.insert(id, 9);
     w.tick_npcs();
+    w.prepare_npc_impacts();
     let all: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
     assert_eq!(sounds(&all), [512]);
     let death = all.iter().position(|f| f[0] == 133).unwrap();
@@ -115,6 +122,7 @@ fn due_simultaneous_projectiles_emit_one_lethal_pair_with_old_generation() {
     };
     w.spell_hits = vec![hit.clone(), hit];
     w.tick_combat();
+    w.prepare_npc_impacts();
     let all: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
     assert_eq!(sounds(&all), [513, 512]);
     let actions: Vec<_> = all
@@ -146,7 +154,11 @@ fn original_silence_reset_and_sequence_only_bork() {
     n.npc_id = 7133;
     attack(&mut e, n, 0);
     death(&mut e, n, 0);
+    n.hp = 0;
+    n.respawn_at = Some(16);
+    w.npc_generations.insert(id, 1);
     w.emit_npc_events(&mut e);
+    w.prepare_npc_impacts();
     let f = frames(&mut rx);
     assert!(sounds(&f).is_empty());
     assert_eq!(
@@ -292,7 +304,9 @@ fn actual_melee_and_ranged_strikes_emit_authoritative_misses_and_health() {
             w.players.get_mut("listener").unwrap().combat_cooldown = 0;
             w.players.get_mut("listener").unwrap().combat_target = Some(id);
             w.npcs.iter_mut().find(|n| n.index == id).unwrap().hp = 100;
+            w.tick_count += 1;
             w.tick_combat();
+            w.prepare_npc_impacts();
             let hits = hit_frames(&mut rx);
             assert_eq!(hits.len(), 1, "one accepted strike, ranged={ranged}");
             let hit = hits[0];
@@ -340,6 +354,7 @@ fn actual_delayed_magic_and_poison_have_distinct_hit_rules() {
             at: 0,
         });
         w.tick_combat();
+        w.prepare_npc_impacts();
         let hits = hit_frames(&mut rx);
         assert_eq!(hits.len(), usize::from(expected), "{name}");
         if expected {
@@ -348,9 +363,200 @@ fn actual_delayed_magic_and_poison_have_distinct_hit_rules() {
         let n = w.npcs.iter_mut().find(|n| n.index == id).unwrap();
         n.poison_severity = 20;
         n.poison_ticks = 1;
+        w.tick_count += 1;
         w.tick_npcs();
+        w.prepare_npc_impacts();
         let hits = hit_frames(&mut rx);
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].primary, (4, 2));
+    }
+}
+
+fn projectile(w: &mut WorldState, id: u16, damage: u32) {
+    w.spell_hits.push(magic::PendingHit {
+        caster: "listener".into(),
+        caster_uid: w.players["listener"].uid,
+        target: id,
+        generation: w.npc_generation(id),
+        spell: rs2009_protocol::magic::SPELLS
+            .iter()
+            .copied()
+            .find(|s| s.name == "Wind Strike")
+            .unwrap(),
+        damage,
+        at: w.tick_count + 1,
+    });
+}
+
+fn decode_hits(rows: &[Vec<u8>]) -> Vec<packets::NpcHit> {
+    rows.iter()
+        .filter(|f| f[0] == packets::OPCODE_NPC_HIT)
+        .map(|f| packets::NpcHit::decode(&f[1..]).unwrap())
+        .collect()
+}
+
+#[test]
+fn world_tick_combines_poison_and_combat_then_flushes_fifo_on_idle_ticks() {
+    let (mut w, id, mut rx) = fixture();
+    w.npcs[0].hp = 10;
+    w.npcs[0].poison_severity = 20;
+    w.npcs[0].poison_ticks = 1;
+    w.players.get_mut("listener").unwrap().position.x += 3;
+    for damage in [1, 1, 1, 1] {
+        projectile(&mut w, id, damage);
+    }
+    w.step_tick();
+    let rows: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let first = decode_hits(&rows);
+    assert_eq!(first.len(), 1, "all producers share one render boundary");
+    assert_eq!(
+        (first[0].primary, first[0].secondary),
+        ((4, 2), Some((1, 1)))
+    );
+    assert_eq!(w.npcs[0].hp, 2);
+    assert_eq!(
+        first[0].health,
+        (2 * 255 / w.npcs[0].max_hp()) as u8,
+        "health includes impacts still queued for later ticks"
+    );
+    assert_eq!(
+        sounds(&rows).iter().filter(|&&s| s == 513).count(),
+        4,
+        "only spell outcomes produce hurt audio; poison does not"
+    );
+    assert!(
+        rows.iter().all(|f| f[0] != 133),
+        "no poison defence animation"
+    );
+    w.prepare_npc_impacts();
+    assert!(
+        hit_frames(&mut rx).is_empty(),
+        "cannot drain twice in one tick"
+    );
+    // Healing is sampled at preparation, without generating a new impact.
+    w.npcs[0].hp = 3;
+    w.npcs[0].target = None;
+    w.step_tick();
+    let second = hit_frames(&mut rx);
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        (second[0].primary, second[0].secondary),
+        ((1, 1), Some((1, 1)))
+    );
+    assert_eq!(second[0].health, (3 * 255 / w.npcs[0].max_hp()) as u8);
+    w.step_tick();
+    let third = hit_frames(&mut rx);
+    assert_eq!(third.len(), 1);
+    assert_eq!((third[0].primary, third[0].secondary), ((1, 1), None));
+    assert!(first[0].serial < second[0].serial && second[0].serial < third[0].serial);
+    w.npcs[0].hp = 5;
+    w.stream_npcs();
+    w.step_tick();
+    assert!(
+        hit_frames(&mut rx).is_empty(),
+        "HP snapshots never produce impacts"
+    );
+    assert!(w.npc_impacts.pending.is_empty());
+}
+
+#[test]
+fn lethal_backlog_retains_life_until_final_hit_then_death_remove_and_respawn() {
+    let (mut w, id, mut rx) = fixture();
+    w.npc_seen.entry("listener".into()).or_default().insert(id);
+    w.npcs[0].hp = 7;
+    w.npcs[0].poison_severity = 20;
+    w.npcs[0].poison_ticks = 1;
+    for _ in 0..3 {
+        projectile(&mut w, id, 1);
+    }
+    w.step_tick();
+    assert!(!w.npcs[0].alive());
+    assert_eq!(
+        w.npc_generation(id),
+        1,
+        "projectiles invalidate at death immediately"
+    );
+    let rows: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let first = decode_hits(&rows);
+    assert_eq!(first.len(), 1);
+    assert_eq!(
+        (first[0].primary, first[0].secondary, first[0].health),
+        ((4, 2), Some((1, 1)), 0)
+    );
+    assert!(!rows.iter().any(|f| f == &packets::encode_npc_remove(id)));
+    assert!(!rows
+        .iter()
+        .filter(|f| f[0] == 133)
+        .any(|f| packets::NpcSequence::decode(&f[1..]).unwrap().death));
+    assert!(w.npc_impacts_pending(id, 1, 0));
+    w.stream_npcs();
+    assert!(
+        !std::iter::from_fn(|| rx.try_recv().ok()).any(|f| f == packets::encode_npc_remove(id)),
+        "stream retains the observed corpse"
+    );
+    // Even an overdue respawn must not replace a life with real impacts queued.
+    w.npcs[0].respawn_at = Some(w.tick_count + 1);
+    projectile(&mut w, id, 9); // dead life cannot accept another impact
+    w.step_tick();
+    assert!(!w.npcs[0].alive());
+    let rows: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let second = decode_hits(&rows);
+    assert_eq!(second.len(), 1);
+    assert_eq!(
+        (second[0].primary, second[0].secondary, second[0].generation),
+        ((1, 1), Some((1, 1)), 0)
+    );
+    let hit = rows.iter().position(|f| f[0] == 138).unwrap();
+    let death = rows
+        .iter()
+        .position(|f| f[0] == 133 && packets::NpcSequence::decode(&f[1..]).unwrap().death)
+        .unwrap();
+    let remove = rows
+        .iter()
+        .position(|f| f == &packets::encode_npc_remove(id))
+        .unwrap();
+    assert!(hit < death && death < remove);
+    assert!(
+        sounds(&rows).is_empty(),
+        "idle flush never repeats combat audio"
+    );
+    assert!(w.npc_impacts.pending.is_empty());
+    w.step_tick();
+    assert!(w.npcs[0].alive());
+    assert_eq!(w.npc_generation(id), 2);
+    assert!(hit_frames(&mut rx).is_empty());
+}
+
+#[test]
+fn queued_impacts_cancel_on_departure_morph_generation_change_or_reuse() {
+    for change in ["departure", "morph", "generation", "respawn", "dead-reuse"] {
+        let (mut w, id, mut rx) = fixture();
+        w.npcs[0].hp = 100;
+        for _ in 0..5 {
+            projectile(&mut w, id, 1);
+        }
+        w.step_tick();
+        assert_eq!(hit_frames(&mut rx).len(), 1);
+        match change {
+            "departure" => w.npcs.clear(),
+            "morph" => w.npcs[0].npc_id = 2,
+            "generation" => {
+                w.npc_generations.insert(id, 1);
+            }
+            "respawn" => {
+                w.npcs[0].respawn_at = Some(w.tick_count + 1);
+                w.npc_generations.insert(id, 1);
+            }
+            "dead-reuse" => {
+                let mut e = Vec::new();
+                death(&mut e, &w.npcs[0], 0);
+                w.emit_npc_events(&mut e);
+                w.npc_generations.insert(id, 2);
+            }
+            _ => unreachable!(),
+        }
+        w.step_tick();
+        assert!(hit_frames(&mut rx).is_empty(), "{change}");
+        assert!(w.npc_impacts.pending.is_empty(), "{change}");
     }
 }

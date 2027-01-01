@@ -611,3 +611,119 @@ fn actual_public_attack_delivers_hit_frame_to_exact530_without_definitions() {
         "hits never need action definitions"
     );
 }
+
+#[test]
+fn world_backlog_retains_dead_actor_across_snapshots_until_final_hit_and_death() {
+    let (mut w, _, action, now) = fixture();
+    let pos = rs2009_db::saves::Position {
+        x: 3222,
+        y: 3648,
+        plane: 0,
+    };
+    assert!(crate::conditions::in_multi_combat(pos));
+    w.npcs[0].position = pos;
+    w.players.get_mut("listener").unwrap().position = pos;
+    let action = packets::NpcSequence {
+        x: pos.x,
+        y: pos.y,
+        ..action
+    };
+    let mut sync = Sync::default();
+    sync.snapshot_at(&w, tile(action), now, &mut Vec::new())
+        .unwrap();
+    for i in 0..5 {
+        let name = format!("attacker{i}");
+        w.login_player(&name, "pw").unwrap();
+        w.players.get_mut(&name).unwrap().position = pos;
+        assert!(w.attack_npc(&name, action.index));
+    }
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    w.attach_rt4("listener", tx);
+    while rx.try_recv().is_ok() {}
+    w.step_tick();
+    let first: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+        .filter(|f| f[0] == 138)
+        .map(|f| packets::NpcHit::decode(&f[1..]).unwrap())
+        .collect();
+    assert_eq!(first.len(), 1);
+    assert!(first[0].secondary.is_some());
+    sync.hit(&w, tile(action), first[0], &mut Vec::new())
+        .unwrap();
+    for player in w.players.values_mut() {
+        player.combat_target = None;
+    }
+    w.npcs[0].hp = 1;
+    w.npcs[0].poison_severity = 20;
+    w.npcs[0].poison_ticks = 1;
+    w.step_tick();
+    assert!(!w.npcs[0].alive());
+    let rows: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert!(!rows
+        .iter()
+        .filter(|f| f[0] == 133)
+        .any(|f| packets::NpcSequence::decode(&f[1..]).unwrap().death));
+    // The network channel has drained. Only the world FIFO now retains this
+    // observed life, including snapshots long after the previous event.
+    sync.pending_events(false);
+    sync.snapshot_at(
+        &w,
+        tile(action),
+        now + Duration::from_millis(600),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert_eq!(sync.wire.get(action.index).unwrap().generation, 0);
+    let second = rows.iter().find(|f| f[0] == 138).unwrap();
+    let second = packets::NpcHit::decode(&second[1..]).unwrap();
+    let mut out = Vec::new();
+    sync.hit(&w, tile(action), second, &mut out).unwrap();
+    assert!(!out.is_empty());
+    sync.snapshot_at(
+        &w,
+        tile(action),
+        now + Duration::from_millis(900),
+        &mut Vec::new(),
+    )
+    .unwrap();
+    assert!(sync.wire.get(action.index).is_some());
+    // A spectator which never observed this life cannot be introduced by its
+    // delayed impacts or by world-FIFO retention.
+    let mut newcomer = Sync::default();
+    newcomer
+        .snapshot(&w, tile(action), &mut Vec::new())
+        .unwrap();
+    let mut out = Vec::new();
+    newcomer.hit(&w, tile(action), second, &mut out).unwrap();
+    assert!(out.is_empty());
+    w.step_tick();
+    let rows: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let mut hit_seen = false;
+    let mut death_seen = false;
+    sync.pending_events(true);
+    sync.snapshot(&w, tile(action), &mut Vec::new()).unwrap();
+    for frame in rows {
+        let mut out = Vec::new();
+        if frame[0] == 138 {
+            let hit = packets::NpcHit::decode(&frame[1..]).unwrap();
+            assert_eq!(
+                hit.secondary,
+                Some((1, 2)),
+                "lethal poison follows all real strikes"
+            );
+            sync.hit(&w, tile(action), hit, &mut out).unwrap();
+            assert!(!out.is_empty());
+            hit_seen = true;
+            out.clear();
+            sync.hit(&w, tile(action), hit, &mut out).unwrap();
+            assert!(out.is_empty(), "serial dedup survives tick carryover");
+        } else if frame[0] == 133 {
+            let death = packets::NpcSequence::decode(&frame[1..]).unwrap();
+            assert!(hit_seen && death.death);
+            sync.event_with_definition(&w, tile(action), death, Some(seq(10, 1)), now, &mut out)
+                .unwrap();
+            assert!(!out.is_empty());
+            death_seen = true;
+        }
+    }
+    assert!(hit_seen && death_seen);
+}

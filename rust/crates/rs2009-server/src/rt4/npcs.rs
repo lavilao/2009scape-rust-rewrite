@@ -117,9 +117,11 @@ impl Sync {
         // A world tick can kill several observed actors before this session
         // consumes their notifications. Preserve those lives while its queue
         // is pending so the first death cannot remove the later ones.
-        if pending_events {
+        {
             for actor in self.wire.iter() {
-                if self.deaths.get(&actor.view.index) != Some(&actor.generation)
+                if (pending_events
+                    || w.npc_impacts_pending(actor.view.index, actor.view.npc_id, actor.generation))
+                    && self.deaths.get(&actor.view.index) != Some(&actor.generation)
                     && actor.generation.checked_add(1) == Some(w.npc_generation(actor.view.index))
                     && w.npcs.iter().any(|n| {
                         n.index == actor.view.index && n.npc_id == actor.view.npc_id && !n.alive()
