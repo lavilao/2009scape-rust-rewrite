@@ -43,6 +43,11 @@ whose original 270-point gate remains unchanged.
 | Complete protocol library | 186 passed, 7 ignored |
 | Combined adventure, NPC and RT4 server filter | 237 passed, 4 stale expectations failed |
 | All four corrected server expectations | 4 passed |
+| Complementary server selection | 373 passed, 2 ignored, 1 Draynor merchant failure |
+| Corrected Draynor region and full Rag selection | 13 passed |
+| TCP integration | 26 passed |
+| Workspace documentation targets | Passed |
+| Local map-location inspection example | 1 passed |
 | Original Java NPC byte-reference harness | All 11 fixtures matched |
 | Offline selected collision/map/HUD fetcher and NPC metadata tests | 42 passed |
 | Formatting and whitespace | Passed |
@@ -57,11 +62,24 @@ actual-departure cleanup and expects 147 points. All four rerun tests pass.
 These changes affect tests and documentation. The 237 other selected tests
 already passed against the same production implementation.
 
+The complementary server run found one real integration defect. Regional town
+metadata still placed Fortunato at 3084,3250 while the original Rag actor uses
+3085,3251. Commit d8524a4 aligns the town lookup with the source spawn and adds
+an explicit contract regression. All 13 region/Rag tests pass after that fix,
+including trade in every town and the complete public collection route.
+The complementary run otherwise passed 373 tests with two ignored. All 26 TCP
+tests and all documentation targets passed. Together the server selections and
+reruns cover 616 passing server library cases and two ignored cases. This is
+aggregate coverage across batches, with the failures and corrections above
+retained explicitly.
+
 Logs in the validation directory retain every failed attempt and rerun.
 They are integrated-npc-barbarian-rag.log,
 integrated-npc-barbarian-rag-rerun.log,
 integrated-batch-four-recheck.log,
-npc530-reference-integrated-batch.log and offline-integrated-batch.log.
+npc530-reference-integrated-batch.log, offline-integrated-batch.log,
+integrated-batch-remaining.log and
+integrated-fortunato-region-rag-recheck.log.
 
 The preceding full workspace run began at d25c9f3 and passed 598 server tests,
 286 client tests, 26 TCP integrations and the save/configuration/documentation
