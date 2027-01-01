@@ -263,6 +263,14 @@ impl ChunkCollisions {
 }
 
 impl TerrainMap {
+    /// Whether movement has loaded and decoded this base scenery footprint.
+    /// Call after `ensure_chunk`; false means that placement would use fallback.
+    pub fn has_decoded_loc_definition(&self, id: u16) -> bool {
+        self.definitions
+            .get(&(id >> 8))
+            .is_some_and(|group| group.contains_key(&(id & 255)))
+    }
+
     #[cfg(test)]
     pub(crate) fn open_test_region(dir: &std::path::Path, center: Position) -> Self {
         let mut map = Self::open(dir).unwrap();
