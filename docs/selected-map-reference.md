@@ -181,3 +181,178 @@ It also requires the selected route to start on a passable tile. The reviewed
 test passed for all three selected squares on January 1, 2027. The parent reran
 all 27 Python offline tests successfully. Object definition footprints and a
 complete graphical quest playthrough remain unverified.
+
+## Selected base-scenery collision extension
+
+The separate tool rust/tests/cache-map-collision-fetch.py adds only the
+index-16 definition groups required by scenery actually decoded from a completed
+maps-only selection. The original maps-only CLI, directory, manifest and test
+target remain usable. The combined output has a separate authoritative
+selected-map-collision-manifest.json; its copied selected-maps-manifest.json is
+an unchanged source-provenance record (its old idx255 hash describes the source,
+not the combined output). The collision manifest records the combined sparse
+index hashes, the source-manifest and ID-export hashes, exact selected IDs,
+reference-table metadata, every added group/container/sector, and byte totals.
+
+Export IDs through the existing Rust DiskCache loader and configured local keys.
+The exporter reads no definition/model/audio archives and creates a new JSON
+file exclusively; it refuses to overwrite an existing export. It embeds the
+source manifest alongside sorted, unique IDs. The fetcher rejects an export
+from another manifest and the final real-cache test compares its ID selection
+against freshly decoded placements, so omitted or extra selected IDs fail.
+No decryption or key handling was added to the Python tools.
+
+Use the same cargo lock, shared target and settings as the earlier batch. Every
+cargo invocation, including this export, must run inside the lock. Touches occur
+after acquiring it, including the client library:
+
+    flock /tmp/rs2009-cargo-worktrees.lock bash -c '
+      set -eu
+      export CARGO_TARGET_DIR=/tmp/rs-troll-target CARGO_BUILD_JOBS=2
+      export CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0
+      export RS2009_SELECTED_MAPS="$HOME/.cache/rs2009-reference/maps-selected"
+      export RS2009_SELECTED_LOCS="$HOME/.cache/rs2009-reference/maps-selected-loc-ids.json"
+      touch rust/crates/rs2009-db/src/saves.rs rust/crates/rs2009-db/src/lib.rs \
+        rust/crates/rs2009-protocol/src/lib.rs rust/crates/rs2009-server/src/lib.rs \
+        rust/crates/rs2009-client/src/lib.rs
+      cargo test --manifest-path rust/Cargo.toml --locked \
+        --config profile.dev.package.bcrypt.opt-level=3 \
+        --config profile.dev.package.blowfish.opt-level=3 \
+        --config profile.test.package.bcrypt.opt-level=3 \
+        --config profile.test.package.blowfish.opt-level=3 \
+        -p rs2009-server --test selected_map_collision selected_maps_export_loc_ids \
+        -- --ignored --nocapture
+    '
+
+Then, outside cargo:
+
+    PYTHONDONTWRITEBYTECODE=1 python3 rust/tests/cache-map-collision-fetch.py \
+      "$HOME/.cache/rs2009-reference/maps-selected" \
+      "$HOME/.cache/rs2009-reference/maps-selected-loc-ids.json" \
+      "$HOME/.cache/rs2009-reference/maps-selected-collision"
+
+The output must be a new or empty directory, separate from and outside the
+source. Existing contents and symlinks are rejected before network access.
+All downloads and validation complete before output writing starts; a write
+failure leaves no completed collision manifest. Use a fresh directory after
+such a failure. The tool never updates or truncates the maps-only source.
+It validates the original selected map sector chains and container hashes, then
+copies exactly those 520-byte sectors by seek/read/write, retaining their
+original sector numbers. It never reads, hashes or densely copies sparse dat2
+as a whole. Source idx5 remains byte-identical. Combined idx255 exposes only
+5 and 16; idx16 exposes only groups containing decoded scenery IDs. Other
+subfiles in those indivisible compressed definition groups are present, but
+no model or sound archives referenced by their metadata are requested.
+
+Only dat2, idx16 and idx255 pointers enter the extension's LFS batch request,
+using the same pinned GitLab revision and pointer API (or --checkout). Both
+complete small indexes are transferred with exact ranges and verified against
+their pinned SHA-256 values. The dat2/idx255 pointer identities must agree with
+the original maps manifest. Only reference 255:16 and the exact required
+index-16 group chains may be downloaded; there is no index, group-ID or byte
+range option. HTTP 206, exact Content-Range/expected total, required LFS action
+headers, sector headers, chain bounds/termination, CRC32 and definition revision
+trailers are checked. Unnamed reference flags 0/2 are supported explicitly for
+definitions; maps still require names by default. Existing named-parser output
+and maps-only tests are preserved.
+
+Offline tests (synthetic sectors and metadata only):
+
+    PYTHONDONTWRITEBYTECODE=1 python3 rust/tests/test-cache-map-collision-fetch.py
+    PYTHONDONTWRITEBYTECODE=1 python3 rust/tests/test-cache-maps-fetch.py
+    PYTHONDONTWRITEBYTECODE=1 python3 rust/tests/test-cache-hud-effects-fetch.py
+
+For the focused Rust batch, acquire the same lock, export the same build
+settings, touch the same files, and use the four bcrypt/blowfish profile
+settings above on each cargo command. Run:
+
+    cargo test ... -p rs2009-server --lib movement::tests -- --nocapture
+    RS2009_SELECTED_MAPS="$HOME/.cache/rs2009-reference/maps-selected" \
+      cargo test ... -p rs2009-server --test selected_maps -- --ignored --nocapture
+    RS2009_SELECTED_MAPS="$HOME/.cache/rs2009-reference/maps-selected-collision" \
+      cargo test ... -p rs2009-server --test selected_map_collision \
+        selected_maps_real_definitions_have_no_movement_fallbacks -- --ignored --nocapture
+
+The strict test independently decodes every selected base definition, then
+asserts that TerrainMap's own decoded footprint cache contains every placement's
+ID after loading each square. A missing archive, subfile or unsupported opcode
+cannot pass through the normal one-tile fallback unnoticed. It also checks
+rotated multi-tile footprint extension tiles on walkable terrain, reciprocal
+wall crossings between passable tiles, a local legal route, and blocked
+unselected neighbouring squares. These validate the existing movement rules;
+they do not establish upstream collision or quest-route parity.
+
+The remaining limits include dynamic/quest-state scenery transforms (child
+IDs are not followed), additional neighbouring squares, precise upstream
+shape/bridge/cross-square wall semantics, interaction approach rules, stairs,
+portals, alcoves, curated quest action routes, graphics/models, and a native
+client playthrough. Loading the selected base footprints removes the fallback
+limitation for these placements only. It does not establish complete geometry
+acceptance or gameplay parity.
+
+### Recorded collision fetch, January 1, 2027
+
+Durable combined cache: ~/.cache/rs2009-reference/maps-selected-collision.
+The established loader exported 638 distinct base scenery IDs from the original
+754 / 761 / 6,937 placements. They require exactly these 55 index-16 groups:
+
+    0, 1, 2, 3, 4, 5, 7, 8, 10, 13, 15, 16, 18, 20, 21, 24, 26, 28,
+    35, 37, 39, 40, 41, 44, 47, 60, 64, 66, 68, 70, 71, 72, 90, 91,
+    92, 93, 94, 95, 96, 100, 110, 111, 112, 114, 120, 130, 133, 136,
+    137, 138, 139, 140, 145, 149, 150
+
+Reference 255:16 is unnamed format 6, table revision 331, flags 0. Its container
+uses sectors 177199–177201, is 1,162 bytes, and has SHA-256
+82cb699ff52cc1e0f63689b6285fd2a707ac5cbd6d7419386b3f958c83cfb9fc.
+Definition groups plus their reference contain 158,972 container bytes in
+336 sectors = 174,720 newly transferred dat2 bytes. The complete pinned idx16
+is 990 bytes and idx255 is 174 bytes, so new LFS index transfers total 1,164
+bytes. New selected LFS-object transfer total: 175,884 bytes; small pointer and
+LFS batch metadata exchanges are additional. The extension preserves the
+original 97 map sectors / 50,440 bytes without downloading them again. Combined
+selected dat2 sectors total 433 / 225,160 bytes. Sparse dat2 has logical length
+92,313,000 bytes and allocated storage 356,352 bytes on this filesystem.
+
+Pinned idx16 SHA-256:
+fb4d4782cb7b829b5801f0c3326cc289ce0377348891aae5bc6beb57b3e12d9b.
+The dat2 and idx255 source pointer identities remain those recorded above.
+As before, the dat2 pointer is provenance rather than a verified hash of a full
+local source object. Per-container CRCs/revisions and sparse-index hashes are
+verified; full dat2 SHA-256 cannot be verified from a partial fetch.
+
+Unchanged source-manifest SHA-256:
+014eb47e505a0e418f3d4b3c3ce09078de0df007e6959fdd076afd8cb86ce87f.
+Decoded-ID export SHA-256:
+08c7ed6ff99f842eafce4a2f9785d2c56814e135c4c15c09e866134cb2418028.
+The export is ~/.cache/rs2009-reference/maps-selected-loc-ids.json.
+The collision manifest contains the exact sector IDs, per-group hashes,
+selected subfile IDs, and combined sparse-index hashes.
+
+Durable logs under ~/.cache/rs2009-validation/:
+
+- maps-selected-collision-export.log
+- maps-selected-collision-fetch.log
+- maps-selected-collision-offline.log
+- maps-selected-collision-movement.log
+
+The final offline batch passed all 38 tests: 11 collision-extension checks,
+17 unchanged maps-only checks, and 10 existing selected-fetch checks. The
+flock-protected Rust batch passed 15 movement unit tests (one unrelated
+Lumbridge cache test remained ignored), the original maps-only integration
+test against its original directory, and the strict collision integration test
+against the combined directory. All 638 selected definitions decoded and were
+present in TerrainMap's own loaded definition cache for every placement.
+
+| Selected square | Ground wall tiles with definitions | Ground blocked east crossings | Checked footprint extension tiles | Legal local path steps |
+| --- | ---: | ---: | ---: | ---: |
+| Uzer 54,48 | 319 | 1,637 | 59 | 4 |
+| Temple 42,76 | 457 | 3,254 | 47 | 4 |
+| Varrock 50,53 | 1,492 | 970 | 279 | 4 |
+
+Extension-tile checks count placements on all applicable planes and can overlap;
+they are not a count of unique geometry or verified quest routes. Each square
+also passed reciprocal wall-crossing checks between passable endpoints and the
+missing-neighbour check. A separate bounded-read comparison verified all 97
+original map sectors byte-for-byte in the combined output, along with unchanged
+source manifest and idx5. rustfmt --check and git diff --check passed. Existing
+compiler warnings remain. No full workspace suite or client playthrough ran.

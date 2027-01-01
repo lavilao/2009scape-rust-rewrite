@@ -39,9 +39,9 @@ def parse_pointer(text):
     return {'oid': match[1], 'size': int(match[2])}
 
 
-def pointer(filename, checkout=None):
-    if filename not in FILES:
-        raise ValueError('Only dat2, idx5 and idx255 pointers are allowed')
+def pointer(filename, checkout=None, *, allowed_files=FILES):
+    if filename not in allowed_files or filename not in (*FILES, 'main_file_cache.idx16'):
+        raise ValueError('Pointer filename is outside the explicit selection')
     source = f'Server/data/cache/{filename}'
     if checkout is not None:
         # Missing blobs must not trigger a lazy Git fetch or LFS smudge.
@@ -104,15 +104,15 @@ class Reader:
         return first
 
 
-def reference_table(data):
-    """Decode named JS5 v5/6/7 metadata; never parse a map as metadata."""
+def reference_table(data, *, require_names=True, include_sub_ids=False):
+    """Decode JS5 v5/6/7 metadata; maps still require names by default."""
     reader = Reader(data)
     version = reader.uint(1)
     if version not in (5, 6, 7):
         raise ValueError('Unsupported map reference table version')
     revision = reader.uint(4) if version >= 6 else None
     flags = reader.uint(1)
-    if flags not in (1, 3):
+    if flags not in (0, 1, 2, 3) or (require_names and not flags & 1):
         raise ValueError('A named map reference table with supported flags is required')
     count = reader.main(version)
     if not 0 < count <= 65536:
@@ -124,27 +124,36 @@ def reference_table(data):
         if group > 65535 or (i and delta == 0):
             raise ValueError('Invalid or duplicate map group ID')
         ids.append(group)
-    names = [reader.uint(4) for _ in ids]
+    names = [reader.uint(4) for _ in ids] if flags & 1 else [None] * count
     crcs = [reader.uint(4) for _ in ids]
     if flags & 2:
         reader.take(count * 64)
     revisions = [reader.uint(4) for _ in ids]
     counts = [reader.main(version) for _ in ids]
+    sub_ids = []
     for size in counts:
         if size > 65536:
             raise ValueError('Invalid map file count')
         sub_id = 0
+        subs = []
         for i in range(size):
             delta = reader.main(version)
             sub_id += delta
             if sub_id > 65535 or (i and delta == 0):
                 raise ValueError('Invalid map sub-file ID')
-    reader.take(sum(counts) * 4)
+            subs.append(sub_id)
+        sub_ids.append(subs)
+    if flags & 1:
+        reader.take(sum(counts) * 4)
     if reader.pos != len(data):
         raise ValueError('Trailing map reference table data')
-    return {'version': version, 'revision': revision, 'flags': flags,
+    result = {'version': version, 'revision': revision, 'flags': flags,
             'groups': [dict(group=g, name_hash=n, crc32=c, revision=r, files=s)
                        for g, n, c, r, s in zip(ids, names, crcs, revisions, counts)]}
+    if include_sub_ids:
+        for entry, subs in zip(result['groups'], sub_ids):
+            entry['sub_ids'] = subs
+    return result
 
 
 def region(value):
@@ -185,9 +194,14 @@ def index_entry(data, group):
     return size, sector
 
 
-def read_group(dat2, index, group, entry, fetch):
+def read_group(dat2, index, group, entry, fetch, *, allowed=None):
     """Check each selected header before following its next-sector pointer."""
-    if (index != 5 and (index, group) != (255, 5)) or not 0 <= group <= 65535:
+    permitted = index == 5 or (index, group) == (255, 5)
+    if allowed is not None:
+        permitted = ((index == 5 or (index == 16 and 0 <= group <= 255)
+                      or (index, group) in ((255, 5), (255, 16)))
+                     and (index, group) in allowed)
+    if not permitted or not 0 <= group <= 65535:
         raise ValueError('Only map archives and reference table 255:5 are allowed')
     size, sector = entry
     if not 0 < size <= MAX_GROUP_BYTES:
