@@ -322,6 +322,9 @@ pub const ITEMS: &[(u16, &str, Option<u8>)] = &[
     (62250, "Guthix experience lamp", None),
 ];
 pub fn item_label(id: u16) -> Option<&'static str> {
+    if let Some((_, name)) = super::digsite::ITEMS.iter().find(|(i, _)| *i == id) {
+        return Some(name);
+    }
     ITEMS
         .binary_search_by_key(&id, |i| i.0)
         .ok()

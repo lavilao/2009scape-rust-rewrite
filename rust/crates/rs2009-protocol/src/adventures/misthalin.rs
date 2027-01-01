@@ -14,21 +14,7 @@ pub(super) const QUESTS: &[Adventure] = &[
 
     super::priest_in_peril::QUEST,
 
-    quest(29, "The Digsite", 2, &[(MINING, 15300), (HERBLORE, 2000)], &[(2357, 2)], &[
-        talk(618, "Examiner", 3362, 3344, "Ask the examiner how to qualify for a dig permit."),
-        talk(646, "Curator Haig Halen", 3257, 3447, "Obtain a reference from the museum curator."),
-        inspect(61607, "Practice trench", 3354, 3411, "Read the field notes. The upper layers are youngest."),
-        talk(618, "Examiner", 3362, 3344, "First exam. Which undisturbed layer is oldest?")
-            .puzzle(&["The top", "The bottom", "The middle"], 1),
-        talk(618, "Examiner", 3362, 3344, "Second exam. What can lift dirt from a brittle cup?")
-            .puzzle(&["A soft brush", "A pickaxe", "A chisel"], 0),
-        talk(618, "Examiner", 3362, 3344, "Final exam. How can I preserve a find's context?")
-            .puzzle(&["Polish it", "Discard its label", "Record its exact layer"], 2),
-        inspect(61608, "Ancient trench", 3364, 3423, "Excavate the talisman among the temple foundations."),
-        talk(619, "Archaeological expert", 3353, 3333, "Have the expert decipher the talisman's markings."),
-        inspect(61609, "Buried altar", 3350, 3425, "Lift the loose paving stone and copy the tablet below."),
-        talk(619, "Archaeological expert", 3353, 3333, "Bring the inscription to the expert for translation."),
-    ]).gates(0, &[], &[(AGILITY, 10), (HERBLORE, 10), (THIEVING, 25)]),
+    super::digsite::QUEST,
 
     quest(30, "The Lost Tribe", 1, &[(MINING, 3000)], &[(2570, 1)], &[
         talk(2082, "Sigmund", 3210, 3220, "Investigate Sigmund's accusation against the goblins."),

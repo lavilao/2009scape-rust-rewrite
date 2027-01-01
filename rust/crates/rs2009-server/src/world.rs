@@ -554,6 +554,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::jungle_potion::sites(false))
         .chain(adventures::family_crest::sites(false))
         .chain(adventures::golem::sites(false))
+        .chain(adventures::digsite::sites(false))
         .chain(adventures::tribal_totem::sites(false))
         .chain(adventures::curse_of_zaros::sites(false))
         .chain(adventures::nature_spirit::sites(false))
@@ -1062,6 +1063,7 @@ impl WorldState {
                 items.extend(adventures::death_plateau::ground_items());
                 items.extend(adventures::tears_of_guthix::ground_items());
                 items.extend(adventures::golem::ground_items());
+                items.extend(adventures::digsite::ground_items());
                 items.extend(adventures::tribal_totem::ground_items());
                 items.extend(adventures::witch_house::ground());
                 // condition slice (#75): antipoison + weapon poison on the
@@ -1390,6 +1392,7 @@ impl WorldState {
         self.tick_trails();
         self.family_tick();
         self.golem_tick();
+        self.digsite_tick();
         self.jungle_tick();
         self.tribal_tick();
         self.witch_tick();
@@ -1627,6 +1630,7 @@ impl WorldState {
             if let Some(player) = self.players.get_mut(&name) {
                 if !adventures::tears_of_guthix::step_allowed(player, pos)
                     || !adventures::golem::step_allowed(player, pos)
+                    || !adventures::digsite::step_allowed(player, pos)
                     || !adventures::tribal_totem::step_allowed(player, pos)
                 {
                     continue;
@@ -1712,6 +1716,7 @@ impl WorldState {
         }
         self.tears_moved(username);
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         self.tribal_cleanup(username);
 
         let (Some(map), Some(player)) = (&mut self.terrain, self.players.get_mut(username)) else {
@@ -1832,6 +1837,7 @@ impl WorldState {
         self.nature_spirit_cleanup(username);
         self.family_cleanup(username);
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         self.tribal_cleanup(username);
         self.spell_hits.retain(|hit| hit.caster != username);
         self.leave_competition(username);
@@ -2304,6 +2310,7 @@ impl WorldState {
     /// Starts a skilling action on the object at a tile (click).
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
@@ -2402,10 +2409,14 @@ impl WorldState {
             if self.curse_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
+            if self.digsite_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if self.golem_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
             self.golem_cleanup(username);
+            self.digsite_cleanup(username);
             self.tribal_cleanup(username);
             if self.nature_spirit_object(username, obj_id, Position { x, y, plane }) {
                 return true;
@@ -2952,6 +2963,7 @@ impl WorldState {
                 if !ok
                     || (!adventures::tears_of_guthix::step_allowed(player, next)
                         || !adventures::golem::step_allowed(player, next)
+                        || !adventures::digsite::step_allowed(player, next)
                         || !adventures::tribal_totem::step_allowed(player, next))
                 {
                     player.cancel_route();
@@ -3854,6 +3866,7 @@ impl WorldState {
         for (name, pos) in player_moves {
             if let Some(player) = self.players.get_mut(&name) {
                 if !adventures::golem::step_allowed(player, pos)
+                    || !adventures::digsite::step_allowed(player, pos)
                     || !adventures::tribal_totem::step_allowed(player, pos)
                 {
                     player.combat_target = None;
@@ -3929,6 +3942,7 @@ impl WorldState {
         }
         self.tears_moved(username);
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         self.tribal_cleanup(username);
 
         let from = {
@@ -4011,6 +4025,7 @@ impl WorldState {
     /// Starts a melee fight with an NPC (click-attack).
     pub fn attack_npc(&mut self, username: &str, index: u16) -> bool {
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
@@ -4135,6 +4150,7 @@ impl WorldState {
     /// or next to the item. Returns true when the item moved to the pack.
     pub fn pickup_item(&mut self, username: &str, x: u16, y: u16, item_id: u16) -> bool {
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         self.tribal_cleanup(username);
         if self
             .players
@@ -4533,6 +4549,12 @@ impl WorldState {
     /// Applies an inventory/equipment action (equip / unequip / drop).
     /// Returns true when something changed.
     pub fn item_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
+        self.digsite_cleanup(username);
+        if self.digsite_item(username, slot, action) {
+            self.golem_cleanup(username);
+            self.tribal_cleanup(username);
+            return true;
+        }
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
@@ -4557,6 +4579,7 @@ impl WorldState {
             return true;
         }
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         self.tribal_cleanup(username);
         if self
             .players
@@ -4901,6 +4924,7 @@ impl WorldState {
     /// unfinished potion step and the unfinished potion + secondary step.
     /// Any other pair is a no-op with the classic message.
     pub fn use_item_on_item(&mut self, username: &str, used: u8, target: u8) -> bool {
+        self.digsite_cleanup(username);
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
@@ -4936,10 +4960,16 @@ impl WorldState {
                 player.skills.levels()[skill_id::HERBLORE],
             )
         };
+        if self.digsite_items(username, a, b) {
+            self.golem_cleanup(username);
+            self.tribal_cleanup(username);
+            return true;
+        }
         if self.golem_items(username, a, b) {
             return true;
         }
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         self.tribal_cleanup(username);
         if self.tears_items(username, a, b) {
             return true;
@@ -6155,6 +6185,7 @@ impl WorldState {
     /// player's pack. Returns true when the click was handled.
     pub fn talk_to(&mut self, username: &str, index: u16) -> bool {
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
@@ -6235,10 +6266,14 @@ impl WorldState {
         if self.curse_talk(username, npc_id, npc_pos, index) {
             return true;
         }
+        if self.digsite_talk(username, npc_id, npc_pos, index) {
+            return true;
+        }
         if self.golem_talk(username, npc_id, npc_pos, index) {
             return true;
         }
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         self.tribal_cleanup(username);
         if self.family_talk(username, npc_id, npc_pos, index) {
             return true;
@@ -6605,6 +6640,10 @@ impl WorldState {
         }
         if quest == 26 {
             self.curse_reply(username, index, node_id, option);
+            return;
+        }
+        if quest == 29 {
+            self.digsite_reply(username, index, node_id, option);
             return;
         }
         if quest == 207 {
@@ -6983,6 +7022,21 @@ impl WorldState {
             }
             .encode(),
         );
+        let d = &player.digsite;
+        self.send_to(
+            username,
+            &packets::DigsiteView {
+                requested: d.students_requested,
+                answers: d.answers,
+                flags: u8::from(d.tea_given)
+                    | u8::from(d.ropes[0]) << 1
+                    | u8::from(d.ropes[1]) << 2
+                    | u8::from(d.chest_open) << 3
+                    | u8::from(d.barrel_open) << 4
+                    | u8::from(d.opal_requested) << 5,
+            }
+            .encode(),
+        );
         let g = &player.golem;
         let flags = u8::from(g.letter_read)
             | u8::from(g.notes_read) << 1
@@ -7167,8 +7221,10 @@ impl WorldState {
             return false;
         }
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         self.tribal_cleanup(username);
         self.golem_cleanup(&requester);
+        self.digsite_cleanup(&requester);
         self.tribal_cleanup(&requester);
         self.trades.push(TradeSession {
             a: requester.clone(),
@@ -7889,6 +7945,7 @@ impl WorldState {
     /// Relocates a player through physical scenery after the caller validates access.
     fn move_player_between_floors(&mut self, username: &str, pos: Position, flavor: &str) {
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         self.tribal_cleanup(username);
         self.nature_spirit_cleanup(username);
         if !adventures::family_crest::in_cave(pos)
@@ -7899,6 +7956,7 @@ impl WorldState {
         {
             self.family_cleanup(username);
             self.golem_cleanup(username);
+            self.digsite_cleanup(username);
             self.tribal_cleanup(username);
         }
         if let Some(player) = self.players.get_mut(username) {
@@ -8364,6 +8422,7 @@ impl WorldState {
         self.nature_spirit_cleanup(username);
         self.family_cleanup(username);
         self.golem_cleanup(username);
+        self.digsite_cleanup(username);
         self.tribal_cleanup(username);
         self.leave_competition(username);
         // Return escrow items before the save is taken.

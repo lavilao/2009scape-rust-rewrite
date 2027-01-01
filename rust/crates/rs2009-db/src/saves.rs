@@ -296,6 +296,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub golem: Golem,
     #[serde(default)]
+    pub digsite: Digsite,
+    #[serde(default)]
     pub tribal_totem: TribalTotem,
     #[serde(default)]
     pub nature_spirit: NatureSpiritState,
@@ -601,6 +603,7 @@ impl Default for PlayerSave {
             priest_in_peril: PriestInPeril::default(),
             family_crest: FamilyCrest::default(),
             golem: Golem::default(),
+            digsite: Digsite::default(),
             tribal_totem: TribalTotem::default(),
             nature_spirit: NatureSpiritState::default(),
 
@@ -1291,5 +1294,46 @@ mod curse_of_zaros_tests {
                 .curse_of_zaros,
             CurseOfZaros::default()
         );
+    }
+}
+
+/// Original Dig Site progression; missing legacy data is migrated by Player.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Digsite {
+    pub source_stages: bool,
+    pub students_requested: u8,
+    pub answers: [u8; 3],
+    pub tea_given: bool,
+    pub opal_requested: bool,
+    pub ropes: [bool; 2],
+    pub chest_open: bool,
+    pub barrel_open: bool,
+    /// Deterministic native quest-find sequence, preserved across relog.
+    pub pans: u32,
+}
+#[cfg(test)]
+mod digsite_tests {
+    use super::*;
+    #[test]
+    fn digsite_save_roundtrip_and_legacy_default() {
+        let mut s = PlayerSave::default();
+        s.digsite = Digsite {
+            source_stages: true,
+            students_requested: 7,
+            answers: [7, 5, 3],
+            tea_given: true,
+            opal_requested: true,
+            ropes: [true, false],
+            chest_open: true,
+            barrel_open: true,
+            pans: 17,
+        };
+        let mut v = serde_json::to_value(&s).unwrap();
+        let saved: PlayerSave = serde_json::from_value(v.clone()).unwrap();
+        assert_eq!(s.digsite, saved.digsite);
+        v.as_object_mut().unwrap().remove("digsite");
+        let legacy: PlayerSave = serde_json::from_value(v).unwrap();
+        assert_eq!(legacy.digsite, Digsite::default());
     }
 }

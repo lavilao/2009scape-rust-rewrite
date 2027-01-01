@@ -166,6 +166,7 @@ mod asgarnia;
 pub mod curse_of_zaros;
 pub mod death_plateau;
 mod desert;
+pub mod digsite;
 pub mod family_crest;
 pub mod gertrude;
 pub mod golem;
@@ -247,6 +248,12 @@ fn index(objects: bool) -> SiteIndex {
         )
         .chain([&family_crest::DEMON])
         .chain(golem::ACTORS.iter().chain(golem::OBJECTS).map(|(s, _)| s))
+        .chain(
+            digsite::ACTORS
+                .iter()
+                .chain(digsite::OBJECTS)
+                .map(|(s, _)| s),
+        )
         .chain(
             tribal_totem::ACTORS
                 .iter()

@@ -134,6 +134,7 @@ pub enum Command {
 pub enum SessionEvent {
     TearsView(rs2009_protocol::packets::TearsView),
     GolemView(rs2009_protocol::packets::GolemView),
+    DigsiteView(rs2009_protocol::packets::DigsiteView),
     TribalTotemView(rs2009_protocol::adventures::tribal_totem::View),
     CurseOfZarosView(rs2009_protocol::packets::CurseOfZarosView),
     Music(std::collections::BTreeSet<u16>),
@@ -1026,7 +1027,9 @@ pub fn item_action_for(item_id: u16) -> u8 {
     match item_id {
         2957 | 2958 | 2963 | 2967 | 2968 => item_action::CHECK,
         2408 | 3102..=3104 | 3114 | 5588 => item_action::CHECK,
-        1505 | 1856 | 4615 | 4616 => item_action::READ,
+        1505 | 1856 | 4615 | 4616 | 679 | 682 | 683 | 691..=693 | 696 | 699 | 711 => {
+            item_action::READ
+        }
         _ if rs2009_protocol::trails::action(item_id).is_some() => item_action::TRAIL,
         6961 | 6962 | 6965 | 1971 => item_action::EAT,
         391 | 397 | 2084 | 2191 | 2209 | 2259 => item_action::EAT,
@@ -1083,6 +1086,7 @@ pub fn item_action_label(item_id: u16) -> &'static str {
     match item_id {
         2957 | 2958 => return "Fill",
         2963 | 2968 => return "Cast bloom",
+        679 => return "Search",
         2967 => return "Read",
         _ => {}
     }
@@ -1675,6 +1679,7 @@ struct OtherPlayer {
 pub struct GameState {
     tears_view: Option<rs2009_protocol::packets::TearsView>,
     golem_view: rs2009_protocol::packets::GolemView,
+    digsite_view: rs2009_protocol::packets::DigsiteView,
     tribal_totem_view: rs2009_protocol::adventures::tribal_totem::View,
     curse_of_zaros_view: rs2009_protocol::packets::CurseOfZarosView,
     pub options: rs2009_protocol::options::Options,
@@ -1795,6 +1800,7 @@ impl GameState {
         Self {
             tears_view: None,
             golem_view: Default::default(),
+            digsite_view: Default::default(),
             tribal_totem_view: Default::default(),
             curse_of_zaros_view: Default::default(),
             tutorial_step: None,
@@ -1964,6 +1970,7 @@ impl GameState {
             SessionEvent::Spellbook(book) => self.magic = magic::Panel::new(book),
             SessionEvent::CombatSettings(settings) => self.combat_settings = settings,
             SessionEvent::GolemView(view) => self.golem_view = view,
+            SessionEvent::DigsiteView(view) => self.digsite_view = view,
             SessionEvent::TribalTotemView(view) => self.tribal_totem_view = view,
             SessionEvent::CurseOfZarosView(view) => self.curse_of_zaros_view = view,
             SessionEvent::TearsView(view) => self.tears_view = view.active.then_some(view),
@@ -2182,6 +2189,7 @@ impl GameState {
     fn reset_npcs(&mut self) {
         self.tears_view = None;
         self.golem_view = Default::default();
+        self.digsite_view = Default::default();
         self.tribal_totem_view = Default::default();
         self.curse_of_zaros_view = Default::default();
         self.npc_hits.clear();
@@ -5269,6 +5277,26 @@ mod tests {
         assert!(game.npc_hit_serials.is_empty());
     }
 
+    #[test]
+    fn digsite_snapshot_reset_and_inventory_actions() {
+        let mut game = state();
+        let view = rs2009_protocol::packets::DigsiteView {
+            requested: 7,
+            answers: [7, 7, 5],
+            flags: 63,
+        };
+        game.handle_event(SessionEvent::DigsiteView(view));
+        assert_eq!(game.digsite_view, view);
+        assert_eq!(item_action_label(679), "Search");
+        for id in [679, 682, 683, 691, 692, 693, 696, 699, 711] {
+            assert_eq!(
+                item_action_for(id),
+                rs2009_protocol::packets::item_action::READ
+            );
+        }
+        game.handle_event(SessionEvent::Disconnected("closed".into()));
+        assert_eq!(game.digsite_view, Default::default());
+    }
     #[test]
     fn golem_journal_snapshot_resets_on_session_and_books_offer_read() {
         let mut game = state();
