@@ -71,8 +71,11 @@ That conflict remains part of the open regional acceptance work.
 
 ## Validation
 
-Results are recorded after the combined batch finishes. The independent
-contracts check all thirteen native anchors against decoded original bases,
+The combined batch exited successfully with 211 passing tests and no failures.
+The protocol library passed 192 tests with seven optional cases ignored. Both
+original-map contracts passed with their reference cache supplied. The server
+selection passed 14 Digsite tests and the original-map collision test. Both
+client Digsite regressions passed. The independent contracts check all thirteen native anchors against decoded original bases,
 both cupboard variants and both varbit relationships. Native journal steps
 must use the corrected anchors. Server tests reject the former curated tiles
 and dispatch real object menus at the new locations. Existing public quest
