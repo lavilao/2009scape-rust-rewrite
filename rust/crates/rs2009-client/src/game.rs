@@ -1020,6 +1020,7 @@ pub fn depleted_object_id(obj_id: u16) -> Option<u16> {
 /// bones buried, logs lit, raw food cooked, everything else equips.
 pub fn item_action_for(item_id: u16) -> u8 {
     match item_id {
+        2957 | 2958 | 2963 | 2967 | 2968 => item_action::CHECK,
         2408 | 3102..=3104 | 3114 | 5588 => item_action::CHECK,
         1505 => item_action::READ,
         _ if rs2009_protocol::trails::action(item_id).is_some() => item_action::TRAIL,
@@ -1075,6 +1076,12 @@ pub fn item_action_for(item_id: u16) -> u8 {
 /// The menu label of an inventory item's primary action (issue #92) —
 /// the real 2009 option names.
 pub fn item_action_label(item_id: u16) -> &'static str {
+    match item_id {
+        2957 | 2958 => return "Fill",
+        2963 | 2968 => return "Cast bloom",
+        2967 => return "Read",
+        _ => {}
+    }
     if matches!(item_id, 2408 | 3102..=3104 | 3114 | 5588) {
         return "Read";
     }
@@ -6902,5 +6909,23 @@ mod tests {
         assert_eq!(item_action_label(3146), "Eat");
         // ordinary items still equip
         assert_eq!(item_action_for(1205), item_action::EQUIP);
+    }
+}
+
+#[cfg(test)]
+mod nature_spirit_controls {
+    use super::*;
+    #[test]
+    fn nature_spirit_inventory_actions_expose_original_quest_operations() {
+        for (id, label) in [
+            (2957, "Fill"),
+            (2958, "Fill"),
+            (2963, "Cast bloom"),
+            (2968, "Cast bloom"),
+            (2967, "Read"),
+        ] {
+            assert_eq!(item_action_for(id), item_action::CHECK);
+            assert_eq!(item_action_label(id), label);
+        }
     }
 }

@@ -283,6 +283,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub family_crest: FamilyCrest,
     #[serde(default)]
+    pub nature_spirit: NatureSpiritState,
+    #[serde(default)]
     pub recruitment_drive: RecruitmentDrive,
     #[serde(default)]
     pub troll_stronghold: TrollStronghold,
@@ -572,6 +574,7 @@ impl Default for PlayerSave {
             lost_city: LostCity::default(),
             priest_in_peril: PriestInPeril::default(),
             family_crest: FamilyCrest::default(),
+            nature_spirit: NatureSpiritState::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
             heroes: Heroes::default(),
@@ -1127,4 +1130,13 @@ mod tears_tests {
         assert_eq!(legacy.tears_of_guthix, TearsOfGuthix::default());
         assert_eq!(legacy.activities.bert_next, 0);
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NatureSpiritState {
+    pub source_stages: bool,
+    pub fungus_placed: bool,
+    pub card_placed: bool,
+    pub ghasts_killed: u8,
 }

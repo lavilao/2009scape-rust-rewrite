@@ -226,6 +226,9 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
     if let Some(def) = adventures::heroes::combat_def(npc_id) {
         return def;
     }
+    if let Some(def) = adventures::nature_spirit::combat_def(npc_id) {
+        return def;
+    }
     let actor = rs2009_protocol::adventures::actor(npc_id);
     if let Some(s) = actor.filter(|s| s.kind == Kind::Talk) {
         return NpcDef {
@@ -549,6 +552,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::gertrude::sites(false))
         .chain(adventures::priest_in_peril::sites(false))
         .chain(adventures::family_crest::sites(false))
+        .chain(adventures::nature_spirit::sites(false))
         .chain(adventures::tears_of_guthix::sites(false))
         .chain(adventures::kandarin_unlocks::sites(false))
         .collect();
@@ -1358,6 +1362,7 @@ impl WorldState {
         }
 
         self.tears_tar_tick();
+        self.nature_spirit_tick();
         self.tick_npcs();
         self.tick_houses();
         self.tick_followers();
@@ -1804,6 +1809,7 @@ impl WorldState {
     /// and respawns the player (#75).
     pub fn kill_player(&mut self, username: &str) {
         self.tears_cancel(username);
+        self.nature_spirit_cleanup(username);
         self.family_cleanup(username);
         self.spell_hits.retain(|hit| hit.caster != username);
         self.leave_competition(username);
@@ -2347,6 +2353,9 @@ impl WorldState {
                 return true;
             }
             if self.kandarin_unlock_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
+            if self.nature_spirit_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
             if self.family_object(username, obj_id, Position { x, y, plane }) {
@@ -3018,6 +3027,11 @@ impl WorldState {
                             npc.position,
                             npc.poison_owner.take(),
                             npc.index,
+                            self.npc_generations
+                                .get(&npc.index)
+                                .copied()
+                                .unwrap_or(0)
+                                .wrapping_sub(1),
                         ));
                         continue;
                     }
@@ -3066,7 +3080,7 @@ impl WorldState {
             }
         }
         self.emit_npc_events(&mut npc_events);
-        for (npc_id, pos, owner, index) in poison_deaths {
+        for (npc_id, pos, owner, index, generation) in poison_deaths {
             if let Some(name) = owner.and_then(|id| {
                 self.players
                     .values()
@@ -3074,10 +3088,12 @@ impl WorldState {
                     .map(|p| p.username.clone())
             }) {
                 self.slayer_kill(&name, npc_id);
-                self.adventure_event(&name, Kind::Defeat, npc_id, pos, index);
+                if !self.nature_spirit_defeat(&name, npc_id, pos, index, generation) {
+                    self.adventure_event(&name, Kind::Defeat, npc_id, pos, index);
+                }
                 self.family_defeat(&name, npc_id, pos, index);
             }
-            if npc_id == 667 {
+            if matches!(npc_id, 667 | 1052 | 1053) {
                 continue;
             }
             for (item_id, amount) in roll_npc_drops(npc_id) {
@@ -3132,7 +3148,9 @@ impl WorldState {
                 .map(|h| h.target)
                 .or_else(|| self.players.get(&name).and_then(|p| p.combat_target));
             if troll_target.is_some_and(|index| {
-                !self.family_can_attack(&name, index) || !self.troll_combat_allowed(&name, index)
+                !self.nature_spirit_can_attack(&name, index)
+                    || !self.family_can_attack(&name, index)
+                    || !self.troll_combat_allowed(&name, index)
             }) {
                 if pending_hit.is_none() {
                     self.players.get_mut(&name).unwrap().combat_target = None;
@@ -3593,9 +3611,13 @@ impl WorldState {
                 removals.push(target_idx);
                 self.emit_npc_events(&mut npc_events);
                 self.slayer_kill(&name, npc_id);
-                self.adventure_event(&name, Kind::Defeat, npc_id, npc_pos, target_idx);
+                let nature_kill =
+                    self.nature_spirit_defeat(&name, npc_id, npc_pos, target_idx, generation);
+                if !nature_kill {
+                    self.adventure_event(&name, Kind::Defeat, npc_id, npc_pos, target_idx);
+                }
                 // loot: bones (+ sometimes coins) land on the corpse tile
-                if !self.family_defeat(&name, npc_id, npc_pos, target_idx) {
+                if !nature_kill && !self.family_defeat(&name, npc_id, npc_pos, target_idx) {
                     for (item_id, amount) in roll_npc_drops(npc_id) {
                         self.spawn_ground_item(item_id, amount, npc_pos);
                     }
@@ -3669,6 +3691,9 @@ impl WorldState {
                 continue;
             };
             if !npc.alive() || npc.hp <= 0 {
+                continue;
+            }
+            if !self.nature_spirit_can_attack(&target, npc.index) {
                 continue;
             }
             let Some(player) = self.players.get_mut(&target) else {
@@ -3895,6 +3920,9 @@ impl WorldState {
             return false;
         }
 
+        if !self.nature_spirit_can_attack(username, index) {
+            return false;
+        }
         if !self.family_can_attack(username, index) {
             return false;
         }
@@ -4403,6 +4431,14 @@ impl WorldState {
         if self
             .players
             .get(username)
+            .is_some_and(|p| p.tears_session.is_none())
+            && self.nature_spirit_item(username, slot, action)
+        {
+            return true;
+        }
+        if self
+            .players
+            .get(username)
             .is_some_and(|p| p.tears_session.is_some())
         {
             return false;
@@ -4760,6 +4796,9 @@ impl WorldState {
             return true;
         }
         if self.lost_items(username, a, b) {
+            return true;
+        }
+        if self.nature_spirit_items(username, a, b) {
             return true;
         }
         if self.family_items(username, a, b) {
@@ -6389,6 +6428,10 @@ impl WorldState {
             self.kandarin_unlock_reply(username, index, node_id, option);
             return;
         }
+        if quest == 40 {
+            self.nature_spirit_reply(username, index, node_id, option);
+            return;
+        }
         if quest == 32 {
             self.family_reply(username, index, node_id, option);
             return;
@@ -7612,6 +7655,7 @@ impl WorldState {
             self.message(username, "A magical force prevents you from teleporting.");
             return;
         }
+        self.nature_spirit_cleanup(username);
         let pos = Position { x, y, plane };
         if !adventures::family_crest::in_cave(pos)
             && self
@@ -8081,6 +8125,7 @@ impl WorldState {
         if !self.players.contains_key(username) {
             return Ok(false);
         }
+        self.nature_spirit_cleanup(username);
         self.family_cleanup(username);
         self.leave_competition(username);
         // Return escrow items before the save is taken.

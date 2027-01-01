@@ -156,6 +156,24 @@ impl GameState {
                 (GOLD, "Quest reward: 1 QP, 1,000 Crafting XP and access to the timed Tears activity. Juna keeps the bowl.".into()),
             ];
         }
+        if view.quest == adventures::nature_spirit::ID {
+            let step = &q.steps[usize::from(view.stage).min(q.steps.len() - 1)];
+            return vec![
+                (
+                    CYAN,
+                    if view.stage == 100 {
+                        "Quest complete. Return to the grotto for sickle and pouch recovery.".into()
+                    } else {
+                        step.text.into()
+                    },
+                ),
+                (
+                    GOLD,
+                    "Reward: 2 QP, 3,000 Crafting XP, 2,000 Hitpoints XP and 2,000 Defence XP."
+                        .into(),
+                ),
+            ];
+        }
         if view.quest == adventures::family_crest::ID {
             let step = &q.steps[usize::from(view.stage).min(q.steps.len() - 1)];
             return vec![
