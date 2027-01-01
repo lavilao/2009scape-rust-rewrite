@@ -358,11 +358,13 @@ impl WorldState {
             return true;
         }
         let plane = if pos.plane == 0 { 1 } else { 0 };
-        self.teleport_player_plane(
+        self.move_player_between_floors(
             user,
-            pos.x - 1,
-            pos.y,
-            plane,
+            Position {
+                x: pos.x - 1,
+                y: pos.y,
+                plane,
+            },
             "You climb to the other floor.",
         );
         true

@@ -402,6 +402,12 @@ fn curse_of_zaros_distant_stair_clicks_walk_then_climb_all_six_controls() {
         };
         w.terrain = Some(crate::movement::TerrainMap::open_test_region(&dir, from));
         w.players.get_mut(U).unwrap().position = from;
+        w.players.get_mut(U).unwrap().teleblock_ticks = 10;
+        w.teleport_player_plane(U, s.x - 1, s.y, 1 - z, "spell");
+        assert_eq!(
+            w.players[U].position, from,
+            "Tele Block must still reject spells"
+        );
         assert!(w.object_action(U, s.x, s.y));
         assert_eq!(w.players[U].position, from, "premature teleport {}", s.id);
         assert!(
@@ -414,6 +420,10 @@ fn curse_of_zaros_distant_stair_clicks_walk_then_climb_all_six_controls() {
         }
         assert_eq!(w.players[U].position.plane, 1 - z, "stairs {}", s.id);
         assert_eq!(w.players[U].position.x, s.x - 1);
+        assert!(
+            w.players[U].teleblock_ticks > 0,
+            "physical stairs preserve the timer"
+        );
     }
     std::fs::remove_dir_all(dir).unwrap();
 }

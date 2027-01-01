@@ -7883,10 +7883,14 @@ impl WorldState {
             self.message(username, "A magical force prevents you from teleporting.");
             return;
         }
+        self.move_player_between_floors(username, Position { x, y, plane }, flavor);
+    }
+
+    /// Relocates a player through physical scenery after the caller validates access.
+    fn move_player_between_floors(&mut self, username: &str, pos: Position, flavor: &str) {
         self.golem_cleanup(username);
         self.tribal_cleanup(username);
         self.nature_spirit_cleanup(username);
-        let pos = Position { x, y, plane };
         if !adventures::family_crest::in_cave(pos)
             && self
                 .players
