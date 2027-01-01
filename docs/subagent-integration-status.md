@@ -1,0 +1,86 @@
+# Subagent integration inventory
+
+Audit on January 1, 2027. Published main d25c9f3 and the subsequent integration
+batch were checked against the author worktrees. Historical worktree
+branches remain on their author commits after integration by cherry-pick or a
+combined parent commit. A branch being outside main's ancestry alone does not
+establish that its changes are absent. The following main commits contain the
+corresponding implementations.
+
+| Completed author work | Author commit | Main integration |
+| --- | --- | --- |
+| Source-backed Kandarin rewards | 4a6bba7 | 42ff22c |
+| Plague City scroll and learned teleport | 0f260d8 | 873538c |
+| WGS dragon-metal selection | 98fc1e3 | f0af81c |
+| Zogre admission supplies | 1557f17 | 6c0a0b1 |
+| Cancellable action sounds | 86f3bbc | f3864c5 |
+| Intrinsic sound delay and pending limits | 88d0231 | 66211be |
+| Death Plateau | c77265f | 1a5b8cd |
+| Witch's House | dfadfbc | 894806b |
+| Recruitment Drive | 5b9b7ef | a33ca34 |
+| Troll Stronghold | 070d4bd | f161546 |
+| Heroes' Quest | e2c406c | 65f38a1 |
+| Original NPC action masks and reference harness | Author and review working changes | b261d23 |
+| Golem | bfcfe6b | 25201a9 |
+| Nature Spirit | 32fcfa2 | 5b9b6fb |
+| Jungle Potion | 620b109 | a117955 |
+| Tribal Totem | b4bca47 | 6893102 |
+| Curse of Zaros | 094c14a | a507523 |
+| Authoritative NPC impacts | ef0daa9 | 9e3174d |
+| Selected terrain/location reference fetcher | a4f4539 | a8b1e6d |
+| Digsite | b75f464 | 07443d5 |
+| Independent Barbarian Training lessons | 3a28762 | 440fcfd |
+| Selected real scenery collision definitions | eacd783 | 8d2c41d |
+| Persistent NPC impact queues | b3d9978 | a94a655 |
+| Terminal quest-death cleanup | 624668a | 8578c7f |
+| Barbarian review fixes and journal pagination | 253c8a2 | 7847510 |
+| Rag and Bone Man main collection | 09ab177 | 61fc53a |
+
+Parent follow-up commits contain additional fixes. In particular 0049bdc fixes
+Digsite post-blast access and carried map objectives. 6dbe86b corrects the
+independent Waterfall payout assertion, and d25c9f3 rejects malformed sparse
+reference indexes.
+
+## Review working copies
+
+The inventory inspected all 35 registered worktrees. Three historical NPC-mask
+worktrees retain the same eight untracked deliverable files. Every one is
+tracked in main, including the Java byte-reference harness and fixtures. The
+later review copy's 34 added nonblank lines also occur in main. These older
+working copies must not be reapplied wholesale over later implementations.
+
+The Golem review's combat boundary and both-player trade cancellation tests
+are present in main. Its boundary check now also includes Digsite and Tribal
+Totem. The Nature Spirit review's sickle Wield action, ordinary shop access,
+shared furnace operations and public supply regression are present. The local
+smelting call is explicitly qualified in the integrated implementation.
+
+## Combined integration follow-up
+
+The parent integrated both NPC commits, the Barbarian review corrections and
+Rag and Bone Man. Shared journal conflicts retain both test modules and the
+font-measured pagination. Regional protocol checks validate the source Digsite
+and Rag scenery IDs. Parent commits 6752b34 and 05cc621 add the persistent
+impact preparation boundary to the Rag combat fixture and fix two test-module
+access errors found during the first combined compilation.
+
+This inventory distinguishes committed implementations from verification.
+The first combined compilation failed on those two test-module errors before
+running the affected tests. The corrected combined check passed 288 client, 40 save and 186 protocol tests.
+Its server filter passed 237 tests and found four stale timing or payout
+expectations. Commit d263a99 corrects those expectations and all four pass on
+rerun. No production code was changed by that correction. Together these
+runs cover the 241 selected server tests. See
+[the validation checkpoint](validation-npc-barbarian-rag.md).
+
+The previous complete workspace run started from d25c9f3 and passed 286 client
+library tests, 26 TCP integration tests, 598 server library tests and all save,
+configuration and documentation targets. Its protocol library had 184 passes
+and one failure from the obsolete Digsite route contract. Commit 0f95439 fixes
+that contract using the original object catalog. The run's exit code was 101.
+This records the failure and does not claim a passing complete workspace run.
+
+Passing focused checks and delivered code do not establish complete regional
+or revision-530 acceptance. Seven broad issues remain open with source,
+geometry, protocol and gameplay work. Rag and Bone Man's wish-list progression
+and additional events remain unsupported by the available pinned content.

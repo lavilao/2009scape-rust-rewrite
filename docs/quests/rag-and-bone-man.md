@@ -1,7 +1,7 @@
 # Rag and Bone Man source coverage
 
 Native quest 36 implements the original eight-specimen collection from
-pinned2009scape/2009scape, GitLab commit
+pinned 2009scape/2009scape, GitLab commit
 88f3482b0f86f9d8e22bab6172950c664d512d33. Only source text and JSON
 configuration were read from the existing source-only bare repository
 /tmp/rs530-barbarian-text. No cache, media or music was fetched.
@@ -55,7 +55,7 @@ Server/src/main/content/region/misthalin/silvarea/quest/ragandboneman directory.
 
 | Source | Implemented evidence |
 | --- | --- |
-| RagAndBoneMan.kt | Stages 0, active 1..3 and completion 100; eight independent required-bone attributes; journal; 2 QP and 500 XP each in Cooking and Prayer. Its comment explicitly documents the post-August-11-2009 2-QP main-quest rule. This port follows that pinned rule, rather than deriving different rewards from the 530 revision label. |
+| RagAndBoneMan.kt | Stages 0, active 1..3 and completion 100; eight independent required-bone attributes; journal; 2 QP and 500 XP each in Cooking and Prayer. Its comment explicitly documents the post-August-11-2009 2-QP main-quest rule. The source comment establishes the reward version followed by this port. |
 | OddOldManDialogueFile.kt | Agreement starts stage 1. Any unsubmitted polished bones are removed and independently recorded. All eight unlock the final reward. Preparation instructions, Fortunato and monster families. Narrative dialogue is condensed into native menus. |
 | BoneBoilerEnum.kt | Exact whole/vinegar/polished triplets. Extra enum entries alone do not establish an implemented wish-list quest. |
 | GoblinBehavior.kt, BearBehavior.kt, BigFrogBehavior.kt, RamBehavior.kt, UnicornBehavior.kt, MonkeyBehavior.kt, GiantRatBehavior.kt, GiantBatBehavior.kt | All listed eligible NPC variants; quest-in-progress stages 1..99; RandomFunction.roll(4). Native progression creates stages 1 and 100 and accepts source active stages 2/3. Duplicate specimens remain possible; delivered families are not silently excluded. |
@@ -119,7 +119,10 @@ this quest does not establish original map-traversal or cutscene parity.
 
 ## Validation
 
-Focused results accompany the implementation commit. The main route starts at
+The parent validates this quest together with the NPC impact and journal
+changes. The first combined compilation exposed two unrelated test-module
+access errors, corrected in 05cc621. Results are recorded in the integration
+checkpoint. The main route starts at
 stage 0, buys vinegar/pot/tinderbox through public NPC/shop actions, kills
 normal monsters using production random drops, uses owner pickup, recipes and
 boiler menus, submits all eight in reverse order, relogs around collection,
