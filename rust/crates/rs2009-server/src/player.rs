@@ -100,6 +100,8 @@ pub struct Player {
     pub(crate) nature_spirit_ghast: Option<(u16, u64)>,
     pub(crate) family_crest: rs2009_db::saves::FamilyCrest,
     pub(crate) golem: rs2009_db::saves::Golem,
+    pub(crate) tribal_totem: rs2009_db::saves::TribalTotem,
+    pub(crate) tribal_trial: crate::world::adventures::tribal_totem::Interaction,
     pub(crate) golem_trial: crate::world::adventures::golem::Encounter,
     pub(crate) crest_trial: crate::world::adventures::family_crest::Encounter,
     pub(crate) priest_dialogue_generation: u64,
@@ -191,6 +193,7 @@ impl Player {
         // Condensed legacy stages do not certify any original quest objective.
         let mut save = save.clone();
         Self::migrate_nature_spirit(&mut save);
+        Self::migrate_tribal_totem(&mut save);
         if !save.death_plateau.source_stages {
             save.quests.retain(|&(id, stage)| id != 20 || stage == 100);
             save.death_plateau.source_stages = true;
@@ -376,6 +379,8 @@ impl Player {
             priest_in_peril: save.priest_in_peril.clone(),
             family_crest: save.family_crest.clone(),
             golem: save.golem.clone(),
+            tribal_totem: save.tribal_totem.clone(),
+            tribal_trial: Default::default(),
             golem_trial: Default::default(),
             nature_spirit: save.nature_spirit.clone(),
             nature_spirit_dialogue_generation: 0,
@@ -488,6 +493,7 @@ impl Player {
             priest_in_peril: self.priest_in_peril.clone(),
             family_crest: self.family_crest.clone(),
             golem: self.golem.clone(),
+            tribal_totem: self.tribal_totem.clone(),
             nature_spirit: self.nature_spirit.clone(),
             recruitment_drive: self.recruitment_drive.clone(),
             troll_stronghold: self.troll_stronghold.clone(),

@@ -109,7 +109,7 @@ fn every_route_uses_world_actions_and_pays_once() {
     for q in adventures::all().filter(|q| {
         !matches!(
             q.id,
-            19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 40 | 204 | 207
+            19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 39 | 40 | 204 | 207
         )
     }) {
         let p = w.players.get_mut(USER).unwrap();

@@ -14,9 +14,6 @@ const GNOME_VILLAGE: u8 = 201;
 const fn trufitus(text: &'static str) -> Step {
     talk(740, "Trufitus", 2808, 3086, text)
 }
-const fn kangai(text: &'static str) -> Step {
-    talk(846, "Kangai Mau", 2787, 3184, text)
-}
 const fn doctor(text: &'static str) -> Step {
     talk(61770, "Dr Fenkenstrain", 3548, 3553, text)
 }
@@ -67,17 +64,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         inspect(61704, "Fungus-covered wall", 2829, 3119, "Cut a bunch of rogue's purse from the cave wall.").trade(&[], &[(1534, 1)]),
         trufitus("Five herbs and a little patience. Come and see the colour of this brew!").trade(&[(1534, 1)], &[]),
     ]),
-    quest(39, "Tribal Totem", 1, &[(THIEVING, 1_775)], &[], &[
-        kangai("Handelmort has our totem in his Ardougne mansion. Find a way inside."),
-        inspect(61705, "Mansion guide", 2643, 3323, "Lord Handelmort's middle name is Kurt. Someone underlined it twice."),
-        talk(844, "Wizard Cromperty", 2683, 3323, "My parcel goes wherever the depot sends it. Check the address labels."),
-        inspect(61706, "Depot crates", 2645, 3275, "Swap the labels so the wizard's parcel goes to the mansion."),
-        talk(844, "Wizard Cromperty", 2683, 3323, "The crate is in place. Which name did the guide underline?")
-            .puzzle(&["Karl", "Kurt", "Kirk", "Kyle"], 1),
-        inspect(61707, "Mansion stairs", 2649, 3323, "Lift the stair runner and wedge the pressure plate before climbing."),
-        inspect(61708, "Display cabinet", 2648, 3327, "Retrieve the totem and wrap it in the spare packing cloth.").trade(&[], &[(1857, 1)]),
-        kangai("The carving is back where it belongs. Tonight we celebrate.").trade(&[(1857, 1)], &[]),
-    ]).gates(0, &[], &[(THIEVING, 21)]),
+    super::tribal_totem::QUEST,
     super::nature_spirit::QUEST,
     quest(41, "Creature of Fenkenstrain", 2, &[(THIEVING, 1_000)], &[], &[
         talk(61773, "Town crier", 3495, 3495, "Read the doctor's notice in Canifis. His last assistant has vanished."),

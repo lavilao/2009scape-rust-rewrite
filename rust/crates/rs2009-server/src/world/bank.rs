@@ -226,6 +226,7 @@ impl WorldState {
     }
     pub fn bank_action(&mut self, name: &str, slot: u8, action: u8) -> bool {
         self.golem_cleanup(name);
+        self.tribal_cleanup(name);
         if self
             .players
             .get(name)

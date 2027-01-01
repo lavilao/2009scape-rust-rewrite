@@ -1,40 +1,31 @@
-# Tribal Totem source audit
+# Tribal Totem source acceptance audit
 
-The remaining native quest 39 route was compared with the text source at
-2009Scape revision 88f3482b0f86f9d8e22bab6172950c664d512d33 on January 1,
-2027. This document records work still required. It does not claim a completed
-source port.
+Baseline: 2009Scape 88f3482b0f86f9d8e22bab6172950c664d512d33.
+Audited and implemented January 1, 2027. The full source ledger and native
+mapping limitations are in [tribal-totem.md](tribal-totem.md).
 
-The source files are under
-Server/src/main/content/region/karamja/quest/tribaltotem.
-
-| File | Verified behavior |
+| Acceptance area | Implementation |
 | --- | --- |
-| TribalTotemQuest.kt | Completion gives 1 QP, 1,775 Thieving XP and five cooked swordfish, item 373. The current condensed native definition omits the fish. Completion clears the saved stair and door flags. |
-| KangaiMauDialogue.kt | Accepting starts stage 10. Returning the carried totem, item 1857, consumes it before finishing. Completed quests cannot finish again. |
-| TribalTotemListeners.kt | Real crate 2708 supplies address label 1858 while the quest stage is 1 through 19. Applying it to wizard crate 2707 consumes the label and sets stage 20. |
-| RPDTEmployeeDialogue.kt | Delivery dialogue at stage 20 advances to 25. |
-| CrompertyDialogue.kt | The teleport selects its destination from the delivery state. Before delivery it goes to (2649,3272,0). After delivery it sets stage 30 and goes to (2642,3321,0). The pulse performs this at counter 2 and unlocks the player at counter 3. |
-| TTDoorCodeInterfaceListener.kt | Four independently wrapped A–Z controls begin at AAAA. KURT saves the unlocked-door flag. An incorrect submission drops the player into the sewer at (2641,9721,0). |
-| TribalTotemListeners.kt | Front door 2706 stays locked below stage 35. Locked door 2705 uses the saved code flag. Stair 2711 investigation requires base Thieving 21 and saves its trap-check flag. Unchecked climbing drops into the sewer. Checked climbing goes to (2629,3324,1). |
-| TribalTotemListeners.kt | Opening chest 2709 transforms it to 2710. Searching the open chest supplies the totem when none is carried and sets stage 35. |
-| ArdougneGuideBook.kt | Readable guide book 1856 contains four two-page spreads. The history section supplies Handelmort’s full name and therefore the door-code clue. |
+| Original stages | Native quest 39 now uses 0,10,20,25,30,35,100; condensed guide/crate/stair/cabinet route removed. |
+| Public supplies | Source guide ground spawn, readable four-spread book, source crate label recovery and carried-label use. |
+| NPCs and travel | Source actor IDs/spawns, employee delivery and delayed Cromperty teleport with source destinations. |
+| Mansion | Four independent wrapped code controls mapped to menus, wrong-code sewer fall, saved door unlock, base-level stair investigation, unchecked trap fall and plane-1 climb. |
+| Chest | Real closed/open IDs and open/search/close actions; carried totem at stage 35. Shared transform, with per-player last-action journal flag. |
+| Rewards | Atomic carried-totem exchange for five cooked swordfish, once-only 1 QP and 1,775 Thieving XP; flags cleared at completion. |
+| Persistence | Saved book/door/stair/chest state, DB defaults, client snapshot and source journal; preserve legacy completion, reset partial condensed progress once. |
+| Interaction guards | Current dialogue, origin/range/plane, stage, live actor/spawn/generation, scenery availability and backpack requirements checked before mutation. Pending casts cancel on incompatible actions. |
+| Scene fidelity | NPC and guide coordinates verified in pinned text configs. Scenery coordinates are curated native placements; cache parity is explicitly not claimed. |
 
-## Integration work remaining
+Focused validation passed January 1, 2027: 11 server tests, one DB save test,
+one protocol catalog/strict snapshot test and one client journal/session test
+(14 passed, zero failed). The server tests exercise the public source route,
+all reward quantities, full-pack rollback, carried supplies, banked duplicate
+prevention, relog flags, legacy migration, per-letter wrong codes, unchecked
+stairs, delayed cast cancellation, stage/range/plane/generation guards and
+sealed-scene movement rules. The command completed with exit 0:
 
-Replace the condensed route while retaining native quest identifier 39 and
-existing dependencies. Supply the actual parcel-delivery and teleport stages,
-saved door and stair flags, book acquisition and reading, the code interface
-or a documented native control mapping, source travel destinations and chest
-state. Verify scenery and NPC positions against available source data before
-claiming map parity.
+    flock /tmp/rs2009-cargo-worktrees.lock bash -c 'touch rust/crates/rs2009-db/src/saves.rs rust/crates/rs2009-protocol/src/lib.rs rust/crates/rs2009-server/src/lib.rs rust/crates/rs2009-client/src/lib.rs && CARGO_TARGET_DIR=/tmp/rs-troll-target CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 cargo test --manifest-path rust/Cargo.toml --config profile.test.package.bcrypt.opt-level=3 --config profile.test.package.blowfish.opt-level=3 -p rs2009-db -p rs2009-protocol -p rs2009-server -p rs2009-client tribal_totem -- --nocapture'
 
-The full public route needs once-only reward and full-pack handling tests,
-relogin tests for the saved flags, every wrong-code and trap branch, and delayed
-teleport cancellation checks. Consumed items must be checked in the backpack.
-Native staging and transaction guards should prevent the unrestricted source
-label listener from being used to regress a completed quest. Legacy completion
-must survive migration without granting its reward again.
-
-No source code or gameplay implementation was changed by this audit. No cache,
-music or audio assets were read or retrieved.
+No full workspace pass or browser runtime verification is claimed by this
+slice. The parent integration runs final workspace checks. No cache, music
+or audio assets were fetched.

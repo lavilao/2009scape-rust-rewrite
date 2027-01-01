@@ -18,6 +18,17 @@ pub struct ItemStack {
     pub amount: u32,
 }
 
+/// Original Tribal Totem progression. Absence identifies the condensed legacy route.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TribalTotem {
+    pub source_stages: bool,
+    pub book_read: bool,
+    pub door_unlocked: bool,
+    pub stairs_checked: bool,
+    pub chest_open: bool,
+}
+
 /// Appearance selection for the model (ids into the client style tables).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
@@ -284,6 +295,8 @@ pub struct PlayerSave {
     pub family_crest: FamilyCrest,
     #[serde(default)]
     pub golem: Golem,
+    #[serde(default)]
+    pub tribal_totem: TribalTotem,
     #[serde(default)]
     pub nature_spirit: NatureSpiritState,
     #[serde(default)]
@@ -577,6 +590,7 @@ impl Default for PlayerSave {
             priest_in_peril: PriestInPeril::default(),
             family_crest: FamilyCrest::default(),
             golem: Golem::default(),
+            tribal_totem: TribalTotem::default(),
             nature_spirit: NatureSpiritState::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
@@ -1184,4 +1198,28 @@ pub struct NatureSpiritState {
     pub fungus_placed: bool,
     pub card_placed: bool,
     pub ghasts_killed: u8,
+}
+
+#[cfg(test)]
+mod tribal_totem_tests {
+    use super::*;
+    #[test]
+    fn tribal_totem_save_defaults_and_roundtrip() {
+        let mut save = PlayerSave::default();
+        save.tribal_totem = TribalTotem {
+            source_stages: true,
+            book_read: true,
+            door_unlocked: true,
+            stairs_checked: true,
+            chest_open: true,
+        };
+        save.quests.push((39, 35));
+        let mut value = serde_json::to_value(&save).unwrap();
+        let loaded: PlayerSave = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.tribal_totem, save.tribal_totem);
+        assert_eq!(loaded.quests, save.quests);
+        value.as_object_mut().unwrap().remove("tribal_totem");
+        let old: PlayerSave = serde_json::from_value(value).unwrap();
+        assert_eq!(old.tribal_totem, TribalTotem::default());
+    }
 }
