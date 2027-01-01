@@ -122,7 +122,7 @@ mod tests {
             );
             assert_eq!(
                 q.steps.last().unwrap().kind,
-                if matches!(q.id, 28 | 31) {
+                if matches!(q.id, 28 | 29 | 31) {
                     Kind::Inspect
                 } else {
                     Kind::Talk
@@ -138,8 +138,18 @@ mod tests {
                     assert!((2..=4).contains(&s.answers.len()));
                     assert!(s.correct < s.answers.len());
                 }
-                if s.kind == Kind::Inspect && !matches!(q.id, 27 | 28 | 31 | 32 | 204) {
-                    assert!((61600..61660).contains(&s.id));
+                if s.kind == Kind::Inspect {
+                    if q.id == super::super::digsite::ID {
+                        assert!(
+                            super::super::digsite::OBJECTS
+                                .iter()
+                                .any(|(object, _)| object.id == s.id),
+                            "Digsite journal scenery {} must name a source object",
+                            s.id
+                        );
+                    } else if !matches!(q.id, 27 | 28 | 31 | 32 | 204) {
+                        assert!((61600..61660).contains(&s.id));
+                    }
                 }
             }
         }
