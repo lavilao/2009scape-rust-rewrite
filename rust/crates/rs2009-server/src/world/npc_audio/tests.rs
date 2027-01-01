@@ -262,3 +262,95 @@ fn zero_spell_outcomes_keep_signed_splash_and_effect_hurt_without_hp_damage() {
     }
     assert_eq!(outcome(0, None), ImpactOutcome::Damage(0));
 }
+
+fn hit_frames(rx: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<packets::NpcHit> {
+    std::iter::from_fn(|| rx.try_recv().ok())
+        .filter_map(|f| {
+            (f[0] == packets::OPCODE_NPC_HIT)
+                .then(|| packets::NpcHit::decode(&f[1..]))
+                .flatten()
+        })
+        .collect()
+}
+#[test]
+fn actual_melee_and_ranged_strikes_emit_authoritative_misses_and_health() {
+    for ranged in [false, true] {
+        let (mut w, id, mut rx) = fixture();
+        if ranged {
+            let p = w.players.get_mut("listener").unwrap();
+            p.equipment
+                .push(rs2009_db::saves::ItemStack { id: 841, amount: 1 });
+            p.inventory.push(rs2009_db::saves::ItemStack {
+                id: 882,
+                amount: 200,
+            });
+        }
+        let mut miss = false;
+        let mut damage = false;
+        for _ in 0..100 {
+            w.players.get_mut("listener").unwrap().current_hp = 100;
+            w.players.get_mut("listener").unwrap().combat_cooldown = 0;
+            w.players.get_mut("listener").unwrap().combat_target = Some(id);
+            w.npcs.iter_mut().find(|n| n.index == id).unwrap().hp = 100;
+            w.tick_combat();
+            let hits = hit_frames(&mut rx);
+            assert_eq!(hits.len(), 1, "one accepted strike, ranged={ranged}");
+            let hit = hits[0];
+            assert_eq!(hit.generation, 0);
+            let n = w.npcs.iter().find(|n| n.index == id).unwrap();
+            assert_eq!(hit.primary.0 as i16, 100 - n.hp);
+            assert_eq!(
+                hit.health,
+                if n.hp >= n.max_hp() {
+                    255
+                } else {
+                    (i32::from(n.hp) * 255 / i32::from(n.max_hp())) as u8
+                }
+            );
+            miss |= hit.primary == (0, 0);
+            damage |= hit.primary.1 == 1;
+            if miss && damage {
+                break;
+            }
+        }
+        assert!(miss && damage);
+    }
+}
+#[test]
+fn actual_delayed_magic_and_poison_have_distinct_hit_rules() {
+    for (name, damage, expected) in [
+        ("Wind Strike", 0, false),
+        ("Bind", 0, false),
+        ("Curse", 0, false),
+        ("Wind Strike", 3, true),
+    ] {
+        let (mut w, id, mut rx) = fixture();
+        let spell = rs2009_protocol::magic::SPELLS
+            .iter()
+            .copied()
+            .find(|s| s.name == name)
+            .unwrap();
+        w.spell_hits.push(magic::PendingHit {
+            caster: "listener".into(),
+            caster_uid: w.players["listener"].uid,
+            target: id,
+            generation: 0,
+            spell,
+            damage,
+            at: 0,
+        });
+        w.tick_combat();
+        let hits = hit_frames(&mut rx);
+        assert_eq!(hits.len(), usize::from(expected), "{name}");
+        if expected {
+            assert_eq!(hits[0].primary, (3, 1));
+        }
+        let n = w.npcs.iter_mut().find(|n| n.index == id).unwrap();
+        n.poison_severity = 20;
+        n.poison_ticks = 1;
+        w.tick_npcs();
+        let hits = hit_frames(&mut rx);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].primary, (4, 2));
+    }
+}

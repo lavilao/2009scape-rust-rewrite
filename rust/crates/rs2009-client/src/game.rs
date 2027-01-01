@@ -185,6 +185,7 @@ pub enum SessionEvent {
     NpcUpdate(NpcView),
     NpcRemove(u16),
     NpcSequence(rs2009_protocol::packets::NpcSequence),
+    NpcHit(rs2009_protocol::packets::NpcHit),
     GroundItemList(Vec<GroundItemView>),
     GroundItemSpawn(GroundItemView),
     GroundItemRemove {
@@ -1734,6 +1735,8 @@ pub struct GameState {
     /// Cursor position (for the skill tooltip).
     pub mouse: (f32, f32),
     pub npcs: HashMap<u16, NpcView>,
+    npc_hits: HashMap<u16, (rs2009_protocol::packets::NpcHit, std::time::Instant)>,
+    npc_hit_serials: HashMap<u16, u64>,
     pub ground_items: Vec<GroundItemView>,
     /// Interactive objects (trees, rocks, fishing spots) by tile.
     pub objects: Vec<ObjectView>,
@@ -1832,6 +1835,8 @@ impl GameState {
             level_up_ms: 0.0,
             mouse: (0.0, 0.0),
             npcs: HashMap::new(),
+            npc_hits: HashMap::new(),
+            npc_hit_serials: HashMap::new(),
             ground_items: Vec::new(),
             objects: Vec::new(),
             inventory: Vec::new(),
@@ -2019,6 +2024,43 @@ impl GameState {
                     self.observe_npc(npc);
                 }
             }
+            SessionEvent::NpcHit(hit) => {
+                let previous = self.npc_actors.life(hit.index);
+                if self
+                    .npcs
+                    .get(&hit.index)
+                    .is_some_and(|view| view.plane == hit.plane)
+                    && hit.plane == self.player.plane
+                    && hit.x.abs_diff(self.player.x) <= 48
+                    && hit.y.abs_diff(self.player.y) <= 48
+                    && !self
+                        .npc_hit_serials
+                        .get(&hit.index)
+                        .is_some_and(|&serial| serial >= hit.serial)
+                    && self
+                        .npc_actors
+                        .request(rs2009_protocol::packets::NpcSequence {
+                            index: hit.index,
+                            npc_id: hit.npc_id,
+                            generation: hit.generation,
+                            sequence: u16::MAX,
+                            delay: 0,
+                            x: hit.x,
+                            y: hit.y,
+                            plane: hit.plane,
+                            death: false,
+                        })
+                        .is_some()
+                {
+                    if previous.is_some_and(|life| life.generation != hit.generation) {
+                        self.npc_anims.remove(&hit.index);
+                        self.npc_corpses.remove(&hit.index);
+                    }
+                    self.npc_hit_serials.insert(hit.index, hit.serial);
+                    self.npc_hits
+                        .insert(hit.index, (hit, std::time::Instant::now()));
+                }
+            }
             SessionEvent::NpcUpdate(npc) => self.observe_npc(npc),
             SessionEvent::NpcRemove(index) => self.remove_npc(index),
             SessionEvent::NpcSequence(packet) => {
@@ -2139,6 +2181,8 @@ impl GameState {
         self.golem_view = Default::default();
         self.tribal_totem_view = Default::default();
         self.curse_of_zaros_view = Default::default();
+        self.npc_hits.clear();
+        self.npc_hit_serials.clear();
         self.npcs.clear();
         self.npc_anims.clear();
         self.npc_corpses.clear();
@@ -2146,6 +2190,7 @@ impl GameState {
     }
 
     fn remove_npc(&mut self, index: u16) {
+        self.npc_hits.remove(&index);
         self.npcs.remove(&index);
         self.npc_actors.remove(index);
         if !self.npc_corpses.contains_key(&index) {
@@ -2159,6 +2204,7 @@ impl GameState {
             .get(&npc.index)
             .is_some_and(|old| old.npc_id == npc.npc_id)
         {
+            self.npc_hits.remove(&npc.index);
             self.npc_anims.remove(&npc.index);
             self.npc_corpses.remove(&npc.index);
         }
@@ -4198,6 +4244,29 @@ impl GameState {
             let rad = (zoom * 0.3).max(3.0) as i32;
             screen.fill_rect(sx as i32 - rad, sy as i32 - rad, rad * 2, rad * 2, RED);
             screen.rect_outline(sx as i32 - rad, sy as i32 - rad, rad * 2, rad * 2, BLACK);
+            if let Some((hit, at)) = self.npc_hits.get(&npc.index) {
+                if at.elapsed().as_millis() < 1200 {
+                    for (slot, (damage, kind)) in std::iter::once(hit.primary)
+                        .chain(hit.secondary)
+                        .enumerate()
+                    {
+                        let color = match kind {
+                            0 => 0x4080ff,
+                            2 => GREEN,
+                            _ => RED,
+                        };
+                        font.draw(
+                            screen,
+                            sx as i32 - 8,
+                            sy as i32 + 8 + slot as i32 * 14,
+                            12,
+                            color,
+                            false,
+                            &damage.to_string(),
+                        );
+                    }
+                }
+            }
             if npc.hp_pct < 100 {
                 let bar_w = rad * 2;
                 screen.fill_rect(sx as i32 - rad, sy as i32 - rad - 6, bar_w, 4, DARK);
@@ -4321,6 +4390,29 @@ impl GameState {
                 continue;
             };
             let (sx, sy) = (sx as i32, sy as i32);
+            if let Some((hit, at)) = self.npc_hits.get(&npc.index) {
+                if at.elapsed().as_millis() < 1200 {
+                    for (slot, (damage, kind)) in std::iter::once(hit.primary)
+                        .chain(hit.secondary)
+                        .enumerate()
+                    {
+                        let color = match kind {
+                            0 => 0x4080ff,
+                            2 => GREEN,
+                            _ => RED,
+                        };
+                        font.draw(
+                            screen,
+                            sx as i32 - 8,
+                            sy as i32 + 8 + slot as i32 * 14,
+                            12,
+                            color,
+                            false,
+                            &damage.to_string(),
+                        );
+                    }
+                }
+            }
             if npc.hp_pct < 100 {
                 screen.fill_rect(sx - 12, sy - 4, 24, 4, DARK);
                 screen.fill_rect(
@@ -5041,6 +5133,52 @@ mod tests {
         }
         game.handle_event(SessionEvent::Disconnected("closed".into()));
         assert_eq!(game.curse_of_zaros_view, Default::default());
+    }
+
+    #[test]
+    fn npc_hits_are_explicit_deduplicated_and_clear_on_departure() {
+        let mut game = state();
+        let hit = rs2009_protocol::packets::NpcHit {
+            index: 7,
+            npc_id: 1,
+            generation: 8,
+            serial: 17,
+            x: game.player.x,
+            y: game.player.y,
+            plane: game.player.plane,
+            primary: (0, 0),
+            secondary: Some((2, 2)),
+            health: 127,
+        };
+        game.handle_event(SessionEvent::NpcUpdate(NpcView {
+            index: 7,
+            npc_id: 1,
+            x: hit.x,
+            y: hit.y,
+            plane: hit.plane,
+            hp_pct: 40,
+            talkable: 0,
+        }));
+        assert!(game.npc_hits.is_empty(), "HP snapshots never create hits");
+        game.handle_event(SessionEvent::NpcHit(hit));
+        assert_eq!(game.npc_hits[&7].0, hit);
+        let at = game.npc_hits[&7].1;
+        game.handle_event(SessionEvent::NpcHit(hit));
+        assert_eq!(game.npc_hits[&7].1, at);
+        game.handle_event(SessionEvent::NpcHit(rs2009_protocol::packets::NpcHit {
+            generation: 7,
+            serial: 18,
+            ..hit
+        }));
+        assert_eq!(game.npc_hits[&7].1, at);
+        game.handle_event(SessionEvent::NpcRemove(7));
+        game.handle_event(SessionEvent::NpcHit(rs2009_protocol::packets::NpcHit {
+            serial: 18,
+            ..hit
+        }));
+        assert!(game.npc_hits.is_empty());
+        game.handle_event(SessionEvent::Disconnected("test".into()));
+        assert!(game.npc_hit_serials.is_empty());
     }
 
     #[test]

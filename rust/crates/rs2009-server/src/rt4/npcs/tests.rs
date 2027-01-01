@@ -404,7 +404,9 @@ fn queued_simultaneous_deaths_survive_snapshots_and_each_others_notifications() 
         npc.poison_ticks = 1;
     }
     w.step_tick();
-    let deaths: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+    let frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let deaths: Vec<_> = frames
+        .iter()
         .filter(|f| f[0] == packets::OPCODE_NPC_SEQUENCE)
         .filter_map(|f| packets::NpcSequence::decode(&f[1..]))
         .filter(|event| event.death)
@@ -417,6 +419,18 @@ fn queued_simultaneous_deaths_survive_snapshots_and_each_others_notifications() 
     assert!(sync.wire.get(action.index).is_some());
     assert!(sync.wire.get(second_index).is_some());
     for death in deaths {
+        let hit = frames
+            .iter()
+            .filter(|f| f[0] == packets::OPCODE_NPC_HIT)
+            .filter_map(|f| packets::NpcHit::decode(&f[1..]))
+            .find(|h| h.index == death.index)
+            .unwrap();
+        let mut hit_out = Vec::new();
+        sync.hit(&w, tile(action), hit, &mut hit_out).unwrap();
+        assert!(
+            !hit_out.is_empty(),
+            "other actors' deaths cannot consume this hit"
+        );
         let mut out = Vec::new();
         sync.event_with_definition(&w, tile(action), death, Some(seq(10, 1)), now, &mut out)
             .unwrap();
@@ -444,4 +458,156 @@ fn queued_simultaneous_deaths_survive_snapshots_and_each_others_notifications() 
     .unwrap();
     assert!(sync.wire.get(action.index).is_none());
     assert!(sync.wire.get(second_index).is_none());
+}
+
+fn hit_packet(action: packets::NpcSequence) -> packets::NpcHit {
+    packets::NpcHit {
+        index: action.index,
+        npc_id: action.npc_id,
+        generation: action.generation,
+        serial: 1,
+        x: action.x,
+        y: action.y,
+        plane: action.plane,
+        primary: (0, 0),
+        secondary: Some((5, 2)),
+        health: 127,
+    }
+}
+#[test]
+fn hits_use_exact_masks_without_cache_and_reject_duplicate_and_invalid_lives() {
+    let (mut w, mut sync, action, _) = fixture();
+    let hit = hit_packet(action);
+    let mut out = Vec::new();
+    sync.hit(&w, tile(action), hit, &mut out).unwrap();
+    assert_eq!(&decoded(&out)[0][4..], &[0x42, 0, 0, 1, 251, 126]);
+    out.clear();
+    sync.hit(&w, tile(action), hit, &mut out).unwrap();
+    assert!(out.is_empty());
+    for invalid in [
+        packets::NpcHit {
+            generation: 1,
+            serial: 2,
+            ..hit
+        },
+        packets::NpcHit {
+            npc_id: 2,
+            serial: 2,
+            ..hit
+        },
+        packets::NpcHit {
+            plane: 1,
+            serial: 2,
+            ..hit
+        },
+        packets::NpcHit {
+            x: hit.x + 16,
+            serial: 2,
+            ..hit
+        },
+    ] {
+        sync.hit(&w, tile(action), invalid, &mut out).unwrap();
+        assert!(out.is_empty());
+    }
+    w.npcs[0].position.plane = 1;
+    sync.hit(
+        &w,
+        tile(action),
+        packets::NpcHit { serial: 2, ..hit },
+        &mut out,
+    )
+    .unwrap();
+    assert!(out.is_empty());
+    w.npcs[0].position.plane = 0;
+    let far = Tile {
+        x: action.x + 40,
+        ..tile(action)
+    };
+    sync.snapshot(&w, far, &mut out).unwrap();
+    out.clear();
+    sync.hit(
+        &w,
+        tile(action),
+        packets::NpcHit { serial: 2, ..hit },
+        &mut out,
+    )
+    .unwrap();
+    assert!(
+        out.is_empty(),
+        "departed actors are never reintroduced by hits"
+    );
+}
+#[test]
+fn actual_poison_hits_precede_queued_deaths_and_survive_pending_snapshot() {
+    let (mut w, mut sync, action, now) = fixture();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    w.attach_session("listener", tx);
+    while rx.try_recv().is_ok() {}
+    poison_kill(&mut w);
+    sync.pending_events(true);
+    sync.snapshot_at(&w, tile(action), now, &mut Vec::new())
+        .unwrap();
+    let mut seen = false;
+    while let Ok(frame) = rx.try_recv() {
+        let mut out = Vec::new();
+        if let Some(hit) = (frame[0] == 138)
+            .then(|| packets::NpcHit::decode(&frame[1..]))
+            .flatten()
+        {
+            assert_eq!((hit.primary, hit.health, hit.generation), ((1, 2), 0, 0));
+            sync.hit(&w, tile(action), hit, &mut out).unwrap();
+            assert_eq!(&decoded(&out)[0][4..], &[0x40, 1, 254, 128]);
+            seen = true;
+        } else if frame[0] == 133 {
+            let death = packets::NpcSequence::decode(&frame[1..]).unwrap();
+            assert!(seen);
+            sync.event_with_definition(&w, tile(action), death, Some(seq(10, 1)), now, &mut out)
+                .unwrap();
+            assert!(!out.is_empty());
+            out.clear();
+            sync.hit(&w, tile(action), hit_packet(action), &mut out)
+                .unwrap();
+            assert!(out.is_empty(), "death closes the hit queue for this life");
+        }
+    }
+    assert!(seen);
+    w.npcs[0].respawn_at = Some(0);
+    w.step_tick();
+    sync.snapshot(&w, tile(action), &mut Vec::new()).unwrap();
+    let mut out = Vec::new();
+    sync.hit(&w, tile(action), hit_packet(action), &mut out)
+        .unwrap();
+    assert!(out.is_empty());
+}
+
+#[test]
+fn actual_public_attack_delivers_hit_frame_to_exact530_without_definitions() {
+    let (mut w, mut sync, action, _) = fixture();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    w.attach_rt4("listener", tx);
+    while rx.try_recv().is_ok() {}
+    assert!(w.attack_npc("listener", action.index));
+    w.step_tick();
+    let frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let hit = frames
+        .iter()
+        .filter(|f| f[0] == packets::OPCODE_NPC_HIT)
+        .find_map(|f| packets::NpcHit::decode(&f[1..]))
+        .unwrap();
+    assert_eq!(hit.index, action.index);
+    let mut out = Vec::new();
+    sync.hit(&w, tile(action), hit, &mut out).unwrap();
+    assert_eq!(
+        &decoded(&out)[0][4..],
+        &[
+            0x40,
+            hit.primary.0,
+            0u8.wrapping_sub(hit.primary.1),
+            128u8.wrapping_sub(hit.health)
+        ]
+    );
+    assert!(
+        sync.playing.is_empty(),
+        "hits never need action definitions"
+    );
 }

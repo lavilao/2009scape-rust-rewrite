@@ -74,6 +74,7 @@ pub(super) struct Sync {
     wire: Npcs,
     playing: BTreeMap<u16, Playing>,
     deaths: BTreeMap<u16, u64>,
+    hits: BTreeMap<u16, (u64, u64)>,
     pending_events: bool,
 }
 impl Sync {
@@ -200,6 +201,66 @@ impl Sync {
         for frame in self.wire.encode(tile, &actors, None)? {
             send(out, 32, &frame)?;
         }
+        self.prune_unseen();
+        Ok(())
+    }
+
+    pub(super) fn hit(
+        &mut self,
+        w: &WorldState,
+        tile: Tile,
+        hit: packets::NpcHit,
+        out: &mut Vec<u8>,
+    ) -> Result<(), NetError> {
+        let Some(actor) = self.wire.get(hit.index) else {
+            return Ok(());
+        };
+        let Some(npc) = w
+            .npcs
+            .iter()
+            .find(|n| n.index == hit.index && n.npc_id == hit.npc_id)
+        else {
+            return Ok(());
+        };
+        let generation = w.npc_generation(hit.index);
+        if actor.generation != hit.generation
+            || actor.view.npc_id != hit.npc_id
+            || actor.view.plane != tile.plane
+            || hit.plane != tile.plane
+            || npc.position.plane != tile.plane
+            || hit.x.abs_diff(tile.x) > 15
+            || hit.y.abs_diff(tile.y) > 15
+            || npc.position.x.abs_diff(tile.x) > 15
+            || npc.position.y.abs_diff(tile.y) > 15
+            || self.deaths.get(&hit.index) == Some(&hit.generation)
+            || self
+                .hits
+                .get(&hit.index)
+                .is_some_and(|&(life, serial)| life == hit.generation && serial >= hit.serial)
+            || if npc.alive() {
+                generation != hit.generation
+            } else {
+                hit.generation.checked_add(1) != Some(generation)
+            }
+        {
+            return Ok(());
+        }
+        let actors = self.actors(w, tile, Instant::now(), true)?;
+        for frame in self.wire.encode(
+            tile,
+            &actors,
+            Some((
+                actor,
+                Mask {
+                    primary: Some((hit.primary.0, hit.primary.1, hit.health)),
+                    secondary: hit.secondary,
+                    ..Default::default()
+                },
+            )),
+        )? {
+            send(out, 32, &frame)?;
+        }
+        self.hits.insert(hit.index, (hit.generation, hit.serial));
         self.prune_unseen();
         Ok(())
     }

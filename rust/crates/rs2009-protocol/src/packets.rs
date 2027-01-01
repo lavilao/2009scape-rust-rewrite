@@ -817,6 +817,74 @@ pub fn encode_player_pos(x: u16, y: u16, plane: u8) -> Vec<u8> {
     w.into_bytes()
 }
 
+/// Authoritative generation-bound NPC hits. Opcodes 136/137 are reserved for quests.
+pub const OPCODE_NPC_HIT: u8 = 138;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NpcHit {
+    pub index: u16,
+    pub npc_id: u16,
+    pub generation: u64,
+    pub serial: u64,
+    pub x: u16,
+    pub y: u16,
+    pub plane: u8,
+    pub primary: (u8, u8),
+    pub secondary: Option<(u8, u8)>,
+    pub health: u8,
+}
+impl NpcHit {
+    pub fn frame(self) -> Vec<u8> {
+        let mut b = vec![OPCODE_NPC_HIT];
+        b.extend(self.index.to_be_bytes());
+        b.extend(self.npc_id.to_be_bytes());
+        b.extend(self.generation.to_be_bytes());
+        b.extend(self.serial.to_be_bytes());
+        b.extend(self.x.to_be_bytes());
+        b.extend(self.y.to_be_bytes());
+        b.extend([
+            self.plane,
+            self.primary.0,
+            self.primary.1,
+            self.health,
+            u8::from(self.secondary.is_some()),
+        ]);
+        if let Some((damage, kind)) = self.secondary {
+            b.extend([damage, kind]);
+        }
+        b
+    }
+    pub fn decode(b: &[u8]) -> Option<Self> {
+        if b.len() < 29
+            || b[24] > 3
+            || b[26] > 2
+            || b[28] > 1
+            || b.len() != 29 + usize::from(b[28]) * 2
+        {
+            return None;
+        }
+        let hit = Self {
+            index: u16::from_be_bytes(b[0..2].try_into().ok()?),
+            npc_id: u16::from_be_bytes(b[2..4].try_into().ok()?),
+            generation: u64::from_be_bytes(b[4..12].try_into().ok()?),
+            serial: u64::from_be_bytes(b[12..20].try_into().ok()?),
+            x: u16::from_be_bytes(b[20..22].try_into().ok()?),
+            y: u16::from_be_bytes(b[22..24].try_into().ok()?),
+            plane: b[24],
+            primary: (b[25], b[26]),
+            health: b[27],
+            secondary: if b[28] == 1 {
+                Some((b[29], b[30]))
+            } else {
+                None
+            },
+        };
+        if hit.secondary.is_some_and(|(_, kind)| kind > 2) {
+            return None;
+        }
+        Some(hit)
+    }
+}
+
 /// Explicit native NPC action packet.
 pub const OPCODE_NPC_SEQUENCE: u8 = 133;
 
@@ -2082,5 +2150,40 @@ mod curse_of_zaros_view_tests {
         for payload in [&[][..], &[0][..], &[4, 0][..], &[0, 64][..], &[0, 0, 0][..]] {
             assert!(CurseOfZarosView::decode(payload).is_none());
         }
+    }
+}
+
+#[test]
+fn npc_hit_strict_roundtrip() {
+    let hit = NpcHit {
+        index: 5,
+        npc_id: 1,
+        generation: 9,
+        serial: 27,
+        x: 3200,
+        y: 3200,
+        plane: 0,
+        primary: (0, 0),
+        secondary: Some((5, 2)),
+        health: 127,
+    };
+    let frame = hit.frame();
+    assert_eq!(frame[0], 138);
+    assert_eq!(NpcHit::decode(&frame[1..]), Some(hit));
+    let primary = NpcHit {
+        secondary: None,
+        ..hit
+    };
+    assert_eq!(NpcHit::decode(&primary.frame()[1..]), Some(primary));
+    let mut trailing = frame[1..].to_vec();
+    trailing.push(0);
+    assert_eq!(NpcHit::decode(&trailing), None);
+    for length in 0..frame.len() - 1 {
+        assert!(NpcHit::decode(&frame[1..1 + length]).is_none());
+    }
+    for (offset, value) in [(24, 4), (26, 3), (28, 2), (30, 3)] {
+        let mut b = frame[1..].to_vec();
+        b[offset] = value;
+        assert!(NpcHit::decode(&b).is_none());
     }
 }
