@@ -1,10 +1,16 @@
 //! Authoritative NPC combat events; snapshots and HP percentages never emit audio.
 use super::*;
 use rs2009_protocol::npc_combat;
+use std::collections::{BTreeMap, VecDeque};
 
 pub(super) enum Event {
     Hit(packets::NpcHit),
-    Consumed,
+    Death {
+        index: u16,
+        npc_id: u16,
+        generation: u64,
+        sequence: Option<packets::NpcSequence>,
+    },
     Sound(packets::PositionalEffect),
     Sequence(packets::NpcSequence),
 }
@@ -99,13 +105,23 @@ pub(super) fn impact(
 
 pub(super) fn death(events: &mut Vec<Event>, npc: &LiveNpc, generation: u64) {
     sound(events, npc.npc_id, npc.position, 2);
+    let mut actions = Vec::new();
     sequence(
-        events,
+        &mut actions,
         npc,
         generation,
         npc_combat::get(npc.npc_id).and_then(|r| r.death),
         true,
     );
+    events.push(Event::Death {
+        index: npc.index,
+        npc_id: npc.npc_id,
+        generation,
+        sequence: actions.into_iter().find_map(|e| match e {
+            Event::Sequence(s) => Some(s),
+            _ => None,
+        }),
+    });
 }
 
 /// Called only at an applied impact, never from HP snapshots.
@@ -130,12 +146,35 @@ pub(super) fn hit(
         plane: npc.position.plane,
         primary: (damage as u8, if poison { 2 } else { u8::from(damage != 0) }),
         secondary: None,
-        health: if npc.hp >= npc.max_hp() {
-            255
-        } else {
-            (i32::from(npc.hp.max(0)) * 255 / i32::from(npc.max_hp().max(1))) as u8
-        },
+        // The render boundary samples current HP, after every producer ran.
+        health: 0,
     }));
+}
+
+/// One actor life owns its FIFO. Death closes production but does not discard
+/// already applied impacts. Its sequence/removal follow the last prepared pair.
+#[derive(Default)]
+pub(super) struct Impacts {
+    pending: BTreeMap<(u16, u16, u64), Pending>,
+    prepared_at: Option<u64>,
+}
+
+#[derive(Default)]
+struct Pending {
+    hits: VecDeque<packets::NpcHit>,
+    death: bool,
+    sequence: Option<packets::NpcSequence>,
+}
+
+impl Impacts {
+    pub(super) fn retains(&self, npc: &LiveNpc, generation: u64) -> bool {
+        !npc.alive()
+            && generation.checked_sub(1).is_some_and(|life| {
+                self.pending
+                    .get(&(npc.index, npc.npc_id, life))
+                    .is_some_and(|p| p.death && !p.hits.is_empty())
+            })
+    }
 }
 
 impl WorldState {
@@ -143,61 +182,115 @@ impl WorldState {
         self.npc_generations.get(&index).copied().unwrap_or(0)
     }
 
-    pub(super) fn emit_npc_events(&self, events: &mut Vec<Event>) {
-        let mut rows = std::mem::take(events);
-        // Pair FIFO impacts in this production batch, with health after both.
-        for i in 0..rows.len() {
-            let Event::Hit(mut first) = rows[i] else {
-                continue;
-            };
-            for row in rows.iter_mut().skip(i + 1) {
-                if let Event::Hit(second) = row {
-                    if (first.index, first.npc_id, first.generation)
-                        == (second.index, second.npc_id, second.generation)
-                    {
-                        first.secondary = Some(second.primary);
-                        first.health = second.health;
-                        *row = Event::Consumed;
-                        break;
+    /// Retain only an already observed dead life while its world FIFO drains.
+    pub(crate) fn npc_impacts_pending(&self, index: u16, npc_id: u16, life: u64) -> bool {
+        self.npcs.iter().any(|n| {
+            n.index == index
+                && n.npc_id == npc_id
+                && life.checked_add(1) == Some(self.npc_generation(index))
+                && self.npc_impacts.retains(n, self.npc_generation(index))
+        })
+    }
+
+    pub(super) fn emit_npc_events(&mut self, events: &mut Vec<Event>) {
+        for event in std::mem::take(events) {
+            match event {
+                Event::Hit(hit) => {
+                    let pending = self
+                        .npc_impacts
+                        .pending
+                        .entry((hit.index, hit.npc_id, hit.generation))
+                        .or_default();
+                    if !pending.death {
+                        pending.hits.push_back(hit);
                     }
                 }
-            }
-            rows[i] = Event::Hit(first);
-        }
-        for event in rows {
-            match event {
-                Event::Consumed => {}
-                Event::Hit(hit) => {
-                    let frame = hit.frame();
-                    for (name, tx) in &self.sessions {
-                        if self.players.get(name).is_some_and(|p| {
-                            p.position.plane == hit.plane
-                                && p.position.x.abs_diff(hit.x) <= 48
-                                && p.position.y.abs_diff(hit.y) <= 48
-                        }) {
-                            let _ = tx.send(frame.clone());
-                        }
-                    }
+                Event::Death {
+                    index,
+                    npc_id,
+                    generation,
+                    sequence,
+                } => {
+                    let pending = self
+                        .npc_impacts
+                        .pending
+                        .entry((index, npc_id, generation))
+                        .or_default();
+                    pending.death = true;
+                    pending.sequence = sequence;
                 }
                 Event::Sound(effect) => self.broadcast_positional_effect(effect),
-                Event::Sequence(action) => {
-                    let position = Position {
-                        x: action.x,
-                        y: action.y,
-                        plane: action.plane,
-                    };
-                    let frame = action.frame();
-                    for (name, tx) in &self.sessions {
-                        if self.players.get(name).is_some_and(|p| {
-                            p.position.plane == position.plane
-                                && chebyshev(&p.position, &position) <= 48
-                        }) {
-                            let _ = tx.send(frame.clone());
-                        }
-                    }
-                }
+                Event::Sequence(action) => self.emit_npc_sequence(action),
             }
         }
+    }
+
+    fn emit_npc_sequence(&self, action: packets::NpcSequence) {
+        self.emit_npc_frame(action.x, action.y, action.plane, &action.frame());
+    }
+
+    fn emit_npc_frame(&self, x: u16, y: u16, plane: u8, frame: &[u8]) {
+        for (name, tx) in &self.sessions {
+            if self.players.get(name).is_some_and(|p| {
+                p.position.plane == plane
+                    && p.position.x.abs_diff(x) <= 48
+                    && p.position.y.abs_diff(y) <= 48
+            }) {
+                let _ = tx.send(frame.to_vec());
+            }
+        }
+    }
+
+    /// UpdateMasks.prepare: once per world tick, at most two FIFO impacts per
+    /// actor, including ticks without new combat. No HP snapshot creates a hit.
+    pub(crate) fn prepare_npc_impacts(&mut self) {
+        if self.npc_impacts.prepared_at == Some(self.tick_count) {
+            return;
+        }
+        self.npc_impacts.prepared_at = Some(self.tick_count);
+        let mut pending = std::mem::take(&mut self.npc_impacts.pending);
+        pending.retain(|&(index, npc_id, life), p| {
+            let Some(npc) = self
+                .npcs
+                .iter()
+                .find(|n| n.index == index && n.npc_id == npc_id)
+            else {
+                return false;
+            };
+            let generation = self.npc_generation(index);
+            // A death advances projectile identity immediately, while rendering
+            // keeps the dying life. Respawns, morphs and departures cancel it.
+            if if p.death {
+                npc.alive() || npc.hp > 0 || life.checked_add(1) != Some(generation)
+            } else {
+                !npc.alive() || generation != life
+            } {
+                return false;
+            }
+            if let Some(mut hit) = p.hits.pop_front() {
+                hit.secondary = p.hits.pop_front().map(|h| h.primary);
+                hit.health = if npc.hp >= npc.max_hp() {
+                    255
+                } else {
+                    (i32::from(npc.hp.max(0)) * 255 / i32::from(npc.max_hp().max(1))) as u8
+                };
+                hit.x = npc.position.x;
+                hit.y = npc.position.y;
+                hit.plane = npc.position.plane;
+                self.emit_npc_frame(hit.x, hit.y, hit.plane, &hit.frame());
+            }
+            if p.hits.is_empty() && p.death {
+                if let Some(action) = p.sequence.take() {
+                    self.emit_npc_sequence(action);
+                }
+                self.broadcast(&packets::encode_npc_remove(index));
+                for seen in self.npc_seen.values_mut() {
+                    seen.remove(&index);
+                }
+            }
+            !p.hits.is_empty()
+        });
+        self.npc_impacts.pending = pending;
     }
 }
 

@@ -949,6 +949,7 @@ pub struct WorldState {
     spell_hits: Vec<magic::PendingHit>,
     /// Invalidates launched hits when an NPC dies, respawns, or is removed.
     npc_generations: HashMap<u16, u64>,
+    npc_impacts: npc_audio::Impacts,
     social: social::Channels,
     competitions: Vec<competition::Match>,
     rt4_sessions: std::collections::HashSet<String>,
@@ -1026,6 +1027,7 @@ impl WorldState {
             hexes: HashMap::new(),
             spell_hits: Vec::new(),
             npc_generations: HashMap::new(),
+            npc_impacts: Default::default(),
             social: Default::default(),
             competitions: Vec::new(),
             rt4_sessions: Default::default(),
@@ -1261,7 +1263,6 @@ impl WorldState {
     /// since the last call, and removes ones that left it.
     pub fn stream_npcs(&mut self) {
         const VIEW: i32 = 32;
-        const FAR: i32 = 40;
         let players: Vec<(String, Position)> = self
             .players
             .iter()
@@ -1295,8 +1296,12 @@ impl WorldState {
                 .copied()
                 .filter(|idx| {
                     !visible_set.contains(idx)
-                        || !self.npcs.iter().any(|n| {
-                            n.index == *idx && n.alive() && chebyshev(&n.position, &center) <= FAR
+                        && !self.npcs.iter().any(|n| {
+                            n.index == *idx
+                                && self
+                                    .npc_impacts
+                                    .retains(n, self.npc_generations.get(idx).copied().unwrap_or(0))
+                                && chebyshev(&n.position, &center) <= VIEW
                         })
                 })
                 .collect();
@@ -1416,6 +1421,7 @@ impl WorldState {
         self.tick_trades();
         self.tick_prayers();
         self.tick_quest_ground_items();
+        self.prepare_npc_impacts();
         self.stream_players();
         self.stream_resources();
     }
@@ -3043,13 +3049,17 @@ impl WorldState {
         let tick = self.tick_count;
         let player_positions: Vec<Position> = self.players.values().map(|p| p.position).collect();
         let mut updates: Vec<(NpcView,)> = Vec::new();
-        let mut removals: Vec<u16> = Vec::new();
         self.hexes.retain(|_, hex| hex.active(tick));
         let mut poison_deaths = Vec::new();
         let mut npc_events = Vec::new();
         for npc in self.npcs.iter_mut() {
             if let Some(at) = npc.respawn_at {
-                if tick >= at {
+                if tick >= at
+                    && !self.npc_impacts.retains(
+                        npc,
+                        self.npc_generations.get(&npc.index).copied().unwrap_or(0),
+                    )
+                {
                     self.hexes.remove(&npc.index);
                     *self.npc_generations.entry(npc.index).or_default() += 1;
                     npc.respawn_at = None;
@@ -3116,7 +3126,6 @@ impl WorldState {
                         npc.respawn_at = Some(tick + 16);
                         *self.npc_generations.entry(npc.index).or_default() += 1;
                         npc.target = None;
-                        removals.push(npc.index);
                         poison_deaths.push((
                             npc.npc_id,
                             npc.position,
@@ -3195,9 +3204,6 @@ impl WorldState {
                 self.spawn_ground_item(item_id, amount, pos);
             }
         }
-        for idx in removals {
-            self.broadcast(&packets::encode_npc_remove(idx));
-        }
         for (view,) in updates {
             self.broadcast(&packets::encode_npc_update(&view));
         }
@@ -3211,7 +3217,6 @@ impl WorldState {
         let mut npc_updates: Vec<NpcView> = Vec::new();
         let mut tutorial_kills = Vec::new();
         let mut animations = Vec::new();
-        let mut removals: Vec<u16> = Vec::new();
         let mut chat: Vec<(String, String)> = Vec::new();
         let mut xp_gains: Vec<(String, usize, f64)> = Vec::new();
         let mut dead_players: Vec<String> = Vec::new();
@@ -3727,7 +3732,6 @@ impl WorldState {
                 npc.respawn_at = Some(tick + 16);
                 *self.npc_generations.entry(target_idx).or_default() += 1;
                 npc.target = None;
-                removals.push(target_idx);
                 self.emit_npc_events(&mut npc_events);
                 self.slayer_kill(&name, npc_id);
                 let nature_kill =
@@ -3929,9 +3933,6 @@ impl WorldState {
         }
         for view in npc_updates {
             self.broadcast(&packets::encode_npc_update(&view));
-        }
-        for idx in removals {
-            self.broadcast(&packets::encode_npc_remove(idx));
         }
         dead_players.sort();
         dead_players.dedup();

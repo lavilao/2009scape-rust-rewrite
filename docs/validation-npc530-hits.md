@@ -41,9 +41,11 @@ and unsupported hit types. HP snapshots cannot create these frames.
 
 The actual world combat path produces hits after HP application: player
 melee, ranged (including double-hit rolls), delayed magic, follower assists,
-and poison ticks. FIFO pairs in the same production batch share one frame;
-health reflects the last impact in the pair. Hit notifications precede death
-notifications and NPC removal. Duplicate delayed spells cannot damage a dead
+and poison ticks. All producers append to one persistent FIFO per NPC life.
+At the end of each actual world step, preparation consumes at most two FIFO
+impacts per actor, in primary/secondary order, and samples that actor's current
+HP after all producers. Excess impacts drain on later ticks even without new
+combat. Hit notifications precede the terminal death sequence and NPC removal. Duplicate delayed spells cannot damage a dead
 or reused life. Poison has no extra hurt/defence audio or animation.
 
 RT4 requires an already observed matching NPC life and type, a currently
@@ -69,11 +71,14 @@ original transformed bytes, including combined primary/secondary masks.
 ## Limits
 
 This advances issue 105 and does not establish complete NPC protocol parity.
-Impact pairing follows current native production batches rather than adding
-a new persistent world impact queue. More than two impacts in a batch produce
-further ordered frames immediately; poison and combat are separate batches.
-The original server drains at most two impacts per actor per tick, retaining
-excess impacts for later ticks. That pacing remains a known difference.
+World FIFO preparation now follows the source's two-impact-per-tick limit.
+The native terminal death sequence/removal waits for the final queued impact;
+source-selected death audio still fires at the applied death. This preserves
+existing death acceptance and action priority rules in both clients. A pending
+lethal FIFO also holds an overdue native respawn until its impacts drain.
+Intentional departures, scripted cleanup, type changes and life replacement
+invalidate stale queued presentation rather than transferring it to another
+actor. This does not implement the source's complete death-task scheduling.
 
 The existing native HP model, accuracy model and current combat scheduling
 remain authoritative. No new accuracy roll, projectile travel model, special
@@ -124,3 +129,77 @@ Durable logs:
 ## Integration review
 
 Independent review found that the native client overwrote earlier unexpired hits when multiple packets arrived before drawing. The integration retains each packet during its 1,200 ms presentation window, flattens primary and secondary hits for both drawing paths, and clears old presentations on actor generation changes. The regression covers poison followed by a double strike, duplicate serials, expiration and actor reuse. The final-head client suite passed all 283 tests, including these retention regressions, with 26 ignored. The complete workspace run was interrupted during TCP tests. See docs/validation-tribal-curse-hits.md for the integration checkpoint.
+
+## Persistent impact queue follow-up (January 1, 2027)
+
+Implemented on parent a8b1e6d. Source text was re-read from the reachable local
+GitLab reference repository at revision
+88f3482b0f86f9d8e22bab6172950c664d512d33, with source-only blob retrieval.
+The relevant copies are under ~/.cache/rs2009-reference/npc-impacts and
+~/.cache/rs2009-reference/npc-audio. No assets or recordings were fetched.
+
+Additional evidence:
+
+* UpdateMasks.kt prepare: loops over 0..1, polls the impactQueue, and registers
+  primary then secondary. reset clears only prepared mask elements, leaving
+  the persistent ImpactHandler FIFO intact.
+* NPCFlags530.kt PrimaryHit: reads current entity lifepoints at mask writing;
+  it does not use health captured when the impact was enqueued.
+* UpdateSequence.kt: NPC/player ticks run before player rendering and entity
+  resets. MajorUpdateWorker.kt runs this sequence once per 600 ms tick.
+* ImpactHandler.java: rejects new damage on dead actors and retains the actual
+  applied damage in its FIFO, including the terminal hit.
+
+WorldState owns the queue and one preparation guard per tick. Every production
+batch appends; production never flushes. The world step invokes preparation
+after its tick systems. Existing unit tests which call combat/poison producers
+directly now call the explicit preparation boundary when checking hits/death.
+Native streaming retains already seen dead lives with pending impacts. RT4
+snapshot retention checks the world FIFO as well as its session event queue,
+without introducing a never-observed corpse. Existing exact-530 mask encoding,
+serial checks, native hit retention, source sound selection and sequence
+priority logic are unchanged.
+
+Focused regressions cover poison plus four delayed combat rolls in one real
+world tick, 2/2/1 FIFO delivery over subsequent idle ticks, current HP sampling
+including healing, repeated preparation guards, lethal backlog order, overdue
+respawn, dead projectile rejection, departure/morph/generation/reuse cleanup,
+no hits from HP snapshots, no extra poison audio, and RT4 retention through
+snapshots after the session queue has drained. Existing source-audio, exact
+mask, simultaneous-death, priority and familiar shared-kill regressions remain
+in the focused selection.
+
+Final focused results: 25 server tests, 3 native-client tests and 2 protocol
+tests passed; none failed or were ignored. All 11 Java reference fixtures
+matched. rustfmt --check on the five changed Rust modules and git diff --check
+passed. Existing compiler warnings remain. No full-workspace suite or graphical
+client playthrough was run for this follow-up.
+
+The Cargo selections were:
+
+~~~sh
+cargo test --manifest-path rust/Cargo.toml --locked \
+  --config profile.dev.package.blowfish.opt-level=3 \
+  --config profile.dev.package.bcrypt.opt-level=3 \
+  --config profile.test.package.blowfish.opt-level=3 \
+  --config profile.test.package.bcrypt.opt-level=3 \
+  -p rs2009-server --lib -- world::npc_audio rt4::npcs combat_assist_requires_multi
+cargo test --manifest-path rust/Cargo.toml --locked \
+  --config profile.dev.package.blowfish.opt-level=3 \
+  --config profile.dev.package.bcrypt.opt-level=3 \
+  --config profile.test.package.blowfish.opt-level=3 \
+  --config profile.test.package.bcrypt.opt-level=3 \
+  -p rs2009-protocol -p rs2009-client --lib -- npc_hit original_java_reference
+~~~
+
+Both ran inside flock /tmp/rs2009-cargo-worktrees.lock with the target, job,
+incremental/debug settings and in-lock touches specified above. The Java
+reference script also ran under that lock. Rust source stayed stable throughout
+each test run. Durable follow-up logs:
+
+* /home/codespace/.cache/rs2009-validation/npc-impact-queue-server.log
+* /home/codespace/.cache/rs2009-validation/npc-impact-queue-protocol-client.log
+* /home/codespace/.cache/rs2009-validation/npc-impact-queue-reference.log
+
+Integration must keep prepare_npc_impacts after all world tick hooks. This
+follow-up removes no quest hooks and changes no quest module.
