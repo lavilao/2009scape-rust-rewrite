@@ -52,3 +52,21 @@ Java metadata fixtures matched, including all truncated-prefix checks in Rust.
 Formatting and whitespace checks passed. Logs are retained locally as
 npc-definition530-before.log and npc-definition530-after.log. The earlier
 complete 1,214-test workspace checkpoint predates this batch.
+
+## Complete workspace follow-up
+
+The unchanged workspace at b4382fd6e4089f493ee81a3ca38898d997b9a1ca
+passed with exit zero, 1,217 passing tests, zero failures and 47 optional
+cases ignored. This includes 292 client, 635 server, 200 protocol, 40 database,
+seven launcher, 14 configuration, 26 TCP and three native-anchor tests.
+All documentation targets passed. Formatting and whitespace checks passed.
+The complete log is retained locally as workspace-backpack-npc-definitions.log.
+
+A separate check read four selected original index-18 groups, numbered 0, 4,
+14 and 65, plus their reference table. It decoded all 512 definitions without
+errors. The previous built decoder failed on 23 of the same definitions.
+Names, combat levels and model identifiers were checked for the Man, Guard,
+Chicken, Cow, Greater demon, Digsite workman, Examiner and Bandit. No models
+were loaded. The selected transfer used 16,120 dat2 bytes plus index metadata.
+This establishes selected original-definition coverage, leaving graphical
+appearance and full-cache coverage pending.

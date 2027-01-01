@@ -124,3 +124,12 @@ includes 634 server, 291 client, 199 protocol, 40 database, seven launcher,
 targets passed. See the [combined checkpoint](validation-integrated-equipment-transports.md).
 Original-cache opt-in checks are recorded separately in their focused batches.
 Seven broad issues remain open.
+
+## Complete NPC definition follow-up
+
+The unchanged workspace at b4382fd6e4089f493ee81a3ca38898d997b9a1ca
+passed all 1,217 tests with 47 optional cases ignored and exit zero. This
+includes the oversized-backpack recipe correction and original NPC definition
+alignment. All documentation targets passed. A separate metadata-only original
+cache check decoded all 512 selected NPC definitions. See
+[the NPC definition checkpoint](validation-npc-definition530.md).
