@@ -149,6 +149,29 @@ impl GameState {
             ));
             return notes;
         }
+        if view.quest == adventures::jungle_potion::ID {
+            let mut notes = vec![(CYAN, "Jungle Potion — fresh herbs for Trufitus".into())];
+            match view.stage {
+                0 => notes.push((WHITE,"Speak to Trufitus in Tai Bwo Wannai (2808,3086). Cleaning the herbs requires Druidic Ritual and level 3 Herblore.".into())),
+                1..=10 => {
+                    let h = &adventures::jungle_potion::HERBS[usize::from((view.stage-1)/2)];
+                    if view.stage == h.requested {
+                        notes.push((WHITE,h.clue.into()));
+                        notes.push((CYAN,format!("Search {} ({}, {}). Pick this herb yourself.",h.object.label,h.object.x,h.object.y)));
+                    } else {
+                        notes.push((WHITE,format!("You picked {}. Clean it, then bring it to Trufitus in your backpack.",item_name(h.grimy))));
+                    }
+                    if view.stage >= 9 {
+                        notes.push((WHITE,"Search the rocks at 2823,3120 to enter the pothole caverns. Climb the hand holds at 2830,9523 to leave.".into()));
+                    }
+                }
+                11 => notes.push((WHITE,"All five herbs have been delivered. Speak to Trufitus to receive his Herblore training.".into())),
+                100 => notes.push((GREEN,"Quest complete. Trufitus has communed with the gods. Tell Timfraku the good news.".into())),
+                _ => {}
+            }
+            notes.push((GOLD,"Reward: 1 QP and 775 Herblore XP. Cleaning each herb gives its normal 2.5 base XP.".into()));
+            return notes;
+        }
         if view.quest == adventures::tears_of_guthix::ID {
             return vec![
                 (CYAN, "Tears of Guthix — Juna guards the cavern on plane 2.".into()),
@@ -501,6 +524,51 @@ impl GameState {
 mod tests {
     use super::*;
     use crate::game::SessionEvent;
+    #[test]
+    fn jungle_potion_journal_tracks_requested_picked_cavern_and_reward_stages() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        for (stage, expected) in [
+            (0, "Druidic Ritual"),
+            (1, "Snake Weed"),
+            (2, "Clean it"),
+            (3, "Ardrigal"),
+            (4, "Clean it"),
+            (5, "Sito Foil"),
+            (6, "Clean it"),
+            (7, "Volencia Moss"),
+            (8, "Clean it"),
+            (9, "Rogue's Purse"),
+            (10, "Clean it"),
+            (11, "All five"),
+            (100, "Quest complete"),
+        ] {
+            let notes = game
+                .notes(&QuestView {
+                    quest: 38,
+                    stage,
+                    name: "Jungle Potion".into(),
+                })
+                .into_iter()
+                .map(|(_, text)| text)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(
+                notes.to_lowercase().contains(&expected.to_lowercase()),
+                "stage {stage}: {notes}"
+            );
+            assert!(notes.contains("1 QP") && notes.contains("775"));
+            if stage == 9 || stage == 10 {
+                assert!(notes.contains("2823,3120"));
+            }
+        }
+        for id in [1525, 1527, 1529, 1531, 1533] {
+            assert_eq!(
+                crate::game::item_action_for(id),
+                rs2009_protocol::packets::item_action::CLEAN
+            );
+        }
+    }
+
     #[test]
     fn gertrude_journal_has_original_stages_deliveries_and_rewards() {
         let game = GameState::new(None, "World".into(), "player".into());

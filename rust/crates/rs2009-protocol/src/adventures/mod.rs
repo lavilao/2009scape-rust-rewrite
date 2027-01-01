@@ -169,6 +169,7 @@ pub mod family_crest;
 pub mod gertrude;
 pub mod heroes;
 mod islands;
+pub mod jungle_potion;
 mod kandarin;
 pub mod lost_city;
 mod misthalin;
@@ -232,6 +233,12 @@ fn index(objects: bool) -> SiteIndex {
             family_crest::ACTORS
                 .iter()
                 .chain(family_crest::OBJECTS)
+                .map(|(s, _)| s),
+        )
+        .chain(
+            jungle_potion::ACTORS
+                .iter()
+                .chain(jungle_potion::OBJECTS)
                 .map(|(s, _)| s),
         )
         .chain([&family_crest::DEMON])

@@ -548,6 +548,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::lost_city::sites(false))
         .chain(adventures::gertrude::sites(false))
         .chain(adventures::priest_in_peril::sites(false))
+        .chain(adventures::jungle_potion::sites(false))
         .chain(adventures::family_crest::sites(false))
         .chain(adventures::tears_of_guthix::sites(false))
         .chain(adventures::kandarin_unlocks::sites(false))
@@ -1372,6 +1373,7 @@ impl WorldState {
         self.tick_farming();
         self.tick_trails();
         self.family_tick();
+        self.jungle_tick();
         self.witch_tick();
         self.lost_tick();
         self.recruitment_tick();
@@ -2275,6 +2277,9 @@ impl WorldState {
 
     /// Starts a skilling action on the object at a tile (click).
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
+        if let Some(p) = self.players.get_mut(username) {
+            p.jungle_search = None;
+        }
         if let Some(p) = self
             .players
             .get(username)
@@ -2314,6 +2319,20 @@ impl WorldState {
                 o.position.x == x && o.position.y == y && o.position.plane == plane && o.ready()
             })
             .map(|o| (o.obj_id, o.position.plane));
+        if self.objects.iter().any(|o| {
+            o.position == (Position { x, y, plane })
+                && o.restore_id.is_some_and(|id| {
+                    rs2009_protocol::adventures::jungle_potion::HERBS
+                        .iter()
+                        .any(|h| h.object.id == id)
+                })
+        }) {
+            self.message(
+                username,
+                "There are no herbs left here. Wait for them to regrow.",
+            );
+            return true;
+        }
         // looted stalls and chests show their empty/open form (#70)
         let depleted_restore = self
             .objects
@@ -2347,6 +2366,9 @@ impl WorldState {
                 return true;
             }
             if self.kandarin_unlock_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
+            if self.jungle_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
             if self.family_object(username, obj_id, Position { x, y, plane }) {
@@ -3887,6 +3909,9 @@ impl WorldState {
 
     /// Starts a melee fight with an NPC (click-attack).
     pub fn attack_npc(&mut self, username: &str, index: u16) -> bool {
+        if let Some(p) = self.players.get_mut(username) {
+            p.jungle_search = None;
+        }
         if self
             .players
             .get(username)
@@ -4400,6 +4425,9 @@ impl WorldState {
     /// Applies an inventory/equipment action (equip / unequip / drop).
     /// Returns true when something changed.
     pub fn item_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
+        if let Some(p) = self.players.get_mut(username) {
+            p.jungle_search = None;
+        }
         if self
             .players
             .get(username)
@@ -4682,7 +4710,23 @@ impl WorldState {
             let Some(herb) = crate::herblore::herb_by_grimy(stack.id) else {
                 return false;
             };
-            (*herb, player.skills.levels()[skill_id::HERBLORE])
+            if (1525..=1533).contains(&herb.grimy)
+                && player.quests.get(&19).copied() != Some(crate::quests::STAGE_COMPLETE)
+            {
+                self.message(
+                    username,
+                    "Complete Druidic Ritual before you can use Herblore.",
+                );
+                return true;
+            }
+            (
+                *herb,
+                if (1525..=1533).contains(&herb.grimy) {
+                    player.visible_skill_level(skill_id::HERBLORE)
+                } else {
+                    player.skills.levels()[skill_id::HERBLORE]
+                },
+            )
         };
         if level < herb.level {
             self.message(
@@ -5960,6 +6004,9 @@ impl WorldState {
     /// shop opening, shearing or milking, depending on the NPC and the
     /// player's pack. Returns true when the click was handled.
     pub fn talk_to(&mut self, username: &str, index: u16) -> bool {
+        if let Some(p) = self.players.get_mut(username) {
+            p.jungle_search = None;
+        }
         if self
             .players
             .get(username)
@@ -6387,6 +6434,10 @@ impl WorldState {
         };
         if quest == adventures::kandarin_unlocks::DIALOGUE {
             self.kandarin_unlock_reply(username, index, node_id, option);
+            return;
+        }
+        if quest == 38 {
+            self.jungle_reply(username, index, node_id, option);
             return;
         }
         if quest == 32 {

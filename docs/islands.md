@@ -4,7 +4,7 @@ These twelve routes award 21 quest points in total, including three for Regicide
 
 | Quest | Start | Entry requirements | QP | Completion rewards |
 | --- | --- | --- | --- | --- |
-| Jungle Potion | Trufitus at 2808, 3086 | None | 1 | 775 Herblore XP |
+| [Jungle Potion](quests/jungle-potion.md) | Trufitus at 2808, 3086 | Druidic Ritual and 3 Herblore to clean herbs | 1 | 775 Herblore XP |
 | Tribal Totem | Kangai Mau at 2787, 3184 | 21 Thieving | 1 | 1,775 Thieving XP |
 | Nature Spirit | Drezel at 3439, 3486 | Priest in Peril | 2 | 3,000 Crafting XP, 2,000 Hitpoints XP, 2,000 Defence XP and access to the southern swamp quests |
 | Creature of Fenkenstrain | Town crier at 3495, 3495 | Nature Spirit, 20 Crafting, 25 Thieving | 2 | 1,000 Thieving XP |
@@ -25,7 +25,7 @@ These twelve routes award 21 quest points in total, including three for Regicide
 - **Tirannwn**. Investigate the western pass, take the trail at 2435, 3314 and follow the tracker. Bring the distilling notes to the chemist in Rimmington. Distract the camp guard before using the catapult. After Regicide, Eluned sends you to Glarial's tomb for a seed. Return it to her for enchantment before planting it at the waterfall.
 - **Monkey Madness**. Visit the Karamja shipyard and return to Narnode. Solve Daero's panel and speak to Waydar. Use the glider at 2478, 3482, speak to Lumdo on Crash Island and board the boat at 2897, 2720. Escape prison and find Garkor. Take the dentures to Zooknock and bring the enchanted bar and mould to the temple. Return the child's talisman to Zooknock. After meeting the monkey king, take the boat back at 2800, 2707 and the glider at 2893, 2724. Rescue the monkey from Ardougne Zoo, return to the king, and use the squad sigil at the rally point. Defeat the demon and report to Garkor and Narnode.
 
-Leave two pack spaces for quest supplies. If you lose a required hand-in, revisit its source. Retrieve banked or equipped items first. The native routes use original dialogue and condensed ground-level objectives for tunnels, towers, cages and remote interiors. Several story props, including the sickle, ring, monkey amulet and greegree, are tracked by stage. Disguises and prison scenes use dialogue and inspection steps. The jungle demon and the other marked fights use the standard combat system.
+Leave two pack spaces for quest supplies. If you lose a required hand-in, revisit its source. Retrieve banked or equipped items first. Jungle Potion uses the original herb stages and pothole cavern access; see its source ledger. The other native routes use original dialogue and condensed ground-level objectives for tunnels, towers, cages and remote interiors. Several story props, including the sickle, ring, monkey amulet and greegree, are tracked by stage. Disguises and prison scenes use dialogue and inspection steps. The jungle demon and the other marked fights use the standard combat system.
 
 ## Reward verification
 
