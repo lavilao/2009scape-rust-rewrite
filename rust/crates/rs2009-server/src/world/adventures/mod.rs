@@ -2,6 +2,7 @@
 pub(super) mod death_plateau;
 pub(crate) mod family_crest;
 pub(super) mod gertrude;
+pub(crate) mod golem;
 pub(super) mod heroes;
 pub(crate) mod kandarin_unlocks;
 pub(super) mod links;
@@ -25,7 +26,12 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
     let mut seen = HashSet::new();
     let mut seen_sites = HashSet::new();
     adventures::all()
-        .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204))
+        .filter(|q| {
+            !matches!(
+                q.id,
+                19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204 | 207
+            )
+        })
         .flat_map(|q| q.steps)
         .filter(move |s| (s.kind == Kind::Inspect) == objects && seen.insert((s.id, s.x, s.y)))
         .map(|s| (s.id, tile(s.x, s.y)))
@@ -39,6 +45,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
         .chain(priest_in_peril::sites(objects))
         .chain(kandarin_unlocks::sites(objects))
         .chain(family_crest::sites(objects))
+        .chain(golem::sites(objects))
         .chain(tears_of_guthix::sites(objects))
         .filter(move |(id, pos)| seen_sites.insert((*id, pos.x, pos.y, pos.plane)))
 }
@@ -51,6 +58,7 @@ pub(super) fn on_site(id: u16, pos: Position) -> bool {
         || lost_city::sites(false).any(|s| s == (id, pos))
         || priest_in_peril::sites(false).any(|s| s == (id, pos))
         || family_crest::sites(false).any(|s| s == (id, pos))
+        || golem::sites(false).any(|s| s == (id, pos))
         || tears_of_guthix::sites(false).any(|s| s == (id, pos))
         || witch_house::sites(false).any(|s| s == (id, pos))
         || gertrude::sites(false).any(|s| s == (id, pos))
@@ -251,7 +259,12 @@ impl WorldState {
             return true;
         }
         let matches = adventures::all()
-            .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204))
+            .filter(|q| {
+                !matches!(
+                    q.id,
+                    19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204 | 207
+                )
+            })
             .filter_map(|q| {
                 let i = p.stage(q.id) as usize;
                 q.steps
@@ -271,7 +284,10 @@ impl WorldState {
         let Some((q, i)) = matches else {
             if kind != Kind::Defeat {
                 for q in adventures::all().filter(|q| {
-                    !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204)
+                    !matches!(
+                        q.id,
+                        19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204 | 207
+                    )
                 }) {
                     let i = p.stage(q.id) as usize;
                     if !(1..q.steps.len()).contains(&i) {
@@ -345,7 +361,7 @@ impl WorldState {
         choice: usize,
         select: impl FnOnce(usize) -> usize,
     ) {
-        if matches!(q.id, 19 | 22 | 31 | 32 | 204) {
+        if matches!(q.id, 19 | 22 | 31 | 32 | 204 | 207) {
             return;
         }
         let p = self.players.get_mut(user).unwrap();

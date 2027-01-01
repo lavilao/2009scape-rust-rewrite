@@ -133,6 +133,7 @@ pub enum Command {
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
     TearsView(rs2009_protocol::packets::TearsView),
+    GolemView(rs2009_protocol::packets::GolemView),
     Music(std::collections::BTreeSet<u16>),
     Options(rs2009_protocol::options::Options),
     Exchange(rs2009_protocol::exchange::Exchange),
@@ -1021,7 +1022,7 @@ pub fn depleted_object_id(obj_id: u16) -> Option<u16> {
 pub fn item_action_for(item_id: u16) -> u8 {
     match item_id {
         2408 | 3102..=3104 | 3114 | 5588 => item_action::CHECK,
-        1505 => item_action::READ,
+        1505 | 4615 | 4616 => item_action::READ,
         _ if rs2009_protocol::trails::action(item_id).is_some() => item_action::TRAIL,
         6961 | 6962 | 6965 | 1971 => item_action::EAT,
         391 | 397 | 2084 | 2191 | 2209 | 2259 => item_action::EAT,
@@ -1661,6 +1662,7 @@ struct OtherPlayer {
 /// Everything the playing screen needs.
 pub struct GameState {
     tears_view: Option<rs2009_protocol::packets::TearsView>,
+    golem_view: rs2009_protocol::packets::GolemView,
     pub options: rs2009_protocol::options::Options,
     emote_page: usize,
     pub(crate) tutorial_step: Option<u8>,
@@ -1776,6 +1778,7 @@ impl GameState {
         let ifaces = crate::ifaces::InterfaceStore::open(cache_dir);
         Self {
             tears_view: None,
+            golem_view: Default::default(),
             tutorial_step: None,
             design: None,
             setup: Default::default(),
@@ -1940,6 +1943,7 @@ impl GameState {
             SessionEvent::RunEnergy(e) => self.run_energy = e,
             SessionEvent::Spellbook(book) => self.magic = magic::Panel::new(book),
             SessionEvent::CombatSettings(settings) => self.combat_settings = settings,
+            SessionEvent::GolemView(view) => self.golem_view = view,
             SessionEvent::TearsView(view) => self.tears_view = view.active.then_some(view),
             SessionEvent::Overlay(id) => self.overlay = id,
             SessionEvent::Skill { skill, level, xp } => {
@@ -2115,6 +2119,7 @@ impl GameState {
 
     fn reset_npcs(&mut self) {
         self.tears_view = None;
+        self.golem_view = Default::default();
         self.npcs.clear();
         self.npc_anims.clear();
         self.npc_corpses.clear();
@@ -4998,6 +5003,28 @@ mod tests {
 
     fn state() -> GameState {
         GameState::new(None, "Test".into(), "tester".into())
+    }
+
+    #[test]
+    fn golem_journal_snapshot_resets_on_session_and_books_offer_read() {
+        let mut game = state();
+        let view = rs2009_protocol::packets::GolemView {
+            clay_used: 4,
+            flags: 127,
+            rotations: [1, 1, 0, 0],
+        };
+        game.handle_event(SessionEvent::GolemView(view));
+        assert_eq!(game.golem_view, view);
+        assert_eq!(
+            item_action_for(4615),
+            rs2009_protocol::packets::item_action::READ
+        );
+        assert_eq!(
+            item_action_for(4616),
+            rs2009_protocol::packets::item_action::READ
+        );
+        game.handle_event(SessionEvent::Disconnected("closed".into()));
+        assert_eq!(game.golem_view, Default::default());
     }
 
     #[test]

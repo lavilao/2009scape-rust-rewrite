@@ -1988,3 +1988,60 @@ mod tears_view_tests {
         assert!(TearsView::decode(&bad).is_none());
     }
 }
+
+/// Private quest journal snapshot, independent of source client varbits.
+pub const OPCODE_GOLEM_VIEW: u8 = 135;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct GolemView {
+    pub clay_used: u8,
+    /// Letter, notes, placed, initialized, door, demon, gems, in that order.
+    pub flags: u8,
+    pub rotations: [u8; 4],
+}
+impl GolemView {
+    pub fn encode(self) -> Vec<u8> {
+        let rotations = self
+            .rotations
+            .iter()
+            .enumerate()
+            .fold(0, |v, (i, r)| v | ((r & 1) << i));
+        vec![
+            OPCODE_GOLEM_VIEW,
+            self.clay_used.min(4),
+            self.flags & 127,
+            rotations,
+        ]
+    }
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        if payload.len() != 3 || payload[0] > 4 || payload[1] > 127 || payload[2] > 15 {
+            return None;
+        }
+        Some(Self {
+            clay_used: payload[0],
+            flags: payload[1],
+            rotations: std::array::from_fn(|i| (payload[2] >> i) & 1),
+        })
+    }
+}
+#[cfg(test)]
+mod golem_view_tests {
+    use super::*;
+    #[test]
+    fn golem_view_strict_roundtrip() {
+        let v = GolemView {
+            clay_used: 4,
+            flags: 127,
+            rotations: [1, 1, 0, 0],
+        };
+        assert_eq!(GolemView::decode(&v.encode()[1..]), Some(v));
+        for p in [
+            &[0, 0][..],
+            &[0, 0, 0, 0][..],
+            &[5, 0, 0][..],
+            &[0, 128, 0][..],
+            &[0, 0, 16][..],
+        ] {
+            assert!(GolemView::decode(p).is_none());
+        }
+    }
+}

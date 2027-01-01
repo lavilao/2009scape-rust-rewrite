@@ -283,6 +283,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub family_crest: FamilyCrest,
     #[serde(default)]
+    pub golem: Golem,
+    #[serde(default)]
     pub recruitment_drive: RecruitmentDrive,
     #[serde(default)]
     pub troll_stronghold: TrollStronghold,
@@ -572,6 +574,7 @@ impl Default for PlayerSave {
             lost_city: LostCity::default(),
             priest_in_peril: PriestInPeril::default(),
             family_crest: FamilyCrest::default(),
+            golem: Golem::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
             heroes: Heroes::default(),
@@ -1126,5 +1129,47 @@ mod tears_tests {
         let legacy: PlayerSave = serde_json::from_value(value).unwrap();
         assert_eq!(legacy.tears_of_guthix, TearsOfGuthix::default());
         assert_eq!(legacy.activities.bert_next, 0);
+    }
+}
+
+/// Original Golem source stages and independently persistent puzzle progress.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Golem {
+    pub source_stages: bool,
+    pub clay_used: u8,
+    pub letter_read: bool,
+    pub notes_read: bool,
+    pub statuette_placed: bool,
+    pub rotations: [u8; 4],
+    pub rotations_initialized: bool,
+    pub door_open: bool,
+    pub seen_demon: bool,
+    pub gems_taken: bool,
+}
+#[cfg(test)]
+mod golem_tests {
+    use super::*;
+    #[test]
+    fn golem_save_roundtrip_and_legacy_default() {
+        let mut save = PlayerSave::default();
+        save.golem = Golem {
+            source_stages: true,
+            clay_used: 4,
+            letter_read: true,
+            notes_read: true,
+            statuette_placed: true,
+            rotations: [1, 1, 0, 0],
+            rotations_initialized: true,
+            door_open: true,
+            seen_demon: true,
+            gems_taken: true,
+        };
+        let mut value = serde_json::to_value(&save).unwrap();
+        let loaded: PlayerSave = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.golem, save.golem);
+        value.as_object_mut().unwrap().remove("golem");
+        let legacy: PlayerSave = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.golem, Golem::default());
     }
 }

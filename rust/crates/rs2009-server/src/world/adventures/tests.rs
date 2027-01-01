@@ -106,9 +106,12 @@ fn every_route_uses_world_actions_and_pays_once() {
         rows.iter().map(|q| q.quest).collect::<HashSet<_>>().len(),
         rows.len()
     );
-    for q in adventures::all()
-        .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204))
-    {
+    for q in adventures::all().filter(|q| {
+        !matches!(
+            q.id,
+            19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204 | 207
+        )
+    }) {
         let p = w.players.get_mut(USER).unwrap();
         p.inventory.clear();
         p.equipment.clear();
@@ -235,14 +238,26 @@ fn gates_lost_items_and_weekly_reward_survive_relogin() {
     let p = w.players.get_mut(USER).unwrap();
     p.skills = SkillSet::from_xp([14_000_000; 24]);
     p.inventory.clear();
-    for s in &q.steps[..3] {
-        interact(&mut w, s, 0);
+    interact(&mut w, &q.steps[0], 0);
+    for _ in 0..4 {
+        assert!(w.players.get_mut(USER).unwrap().add_item(1761, 1));
+        interact(&mut w, &q.steps[1], 0);
     }
-    let p = w.players.get_mut(USER).unwrap();
-    assert_eq!(p.count_item(4616), 1);
-    p.inventory.clear();
     interact(&mut w, &q.steps[2], 0);
-    assert_eq!(w.players[USER].count_item(4616), 1);
+    w.players.get_mut(USER).unwrap().position = tile(3479, 3092);
+    assert!(w.pickup_item(USER, 3479, 3092, 4615));
+    assert!(w.item_action(USER, 0, packets::item_action::READ));
+    let shelf = adventures::golem::OBJECTS
+        .iter()
+        .find(|(s, _)| s.id == 35226)
+        .unwrap()
+        .0;
+    w.players.get_mut(USER).unwrap().position = tile(shelf.x - 1, shelf.y);
+    assert!(w.object_action(USER, shelf.x, shelf.y));
+    assert_eq!(w.players[USER].inventory_count(4616), 1);
+    w.players.get_mut(USER).unwrap().inventory.clear();
+    assert!(w.object_action(USER, shelf.x, shelf.y));
+    assert_eq!(w.players[USER].inventory_count(4616), 1);
     w.players
         .get_mut(USER)
         .unwrap()
