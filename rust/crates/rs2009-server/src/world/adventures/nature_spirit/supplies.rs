@@ -93,7 +93,7 @@ impl WorldState {
                 }
             }
             2100=>self.nature_spirit_mine(user,pos),
-            11009=>self.nature_spirit_menu(user,u16::MAX,204,"Furnace","Smelt one silver ore (20 Smithing), or cast one silver bar into a sickle using a mould (18 Crafting).",&["Smelt silver ore.","Leave.","Cast a silver sickle."]),
+            11009=>self.nature_spirit_menu(user,u16::MAX,204,"Furnace","Smelt one silver ore (20 Smithing), or cast one silver bar into a sickle using a mould (18 Crafting).",&["Smelt silver ore.","Leave.","Cast a silver sickle.","Gold and perfect jewellery.","Smelt ordinary ores."]),
             _=>{}
         }
         true
@@ -171,6 +171,25 @@ impl WorldState {
                 self.play_sequence(user, 645);
                 self.send_item_panels(user);
                 self.message(user, "You recharge your Prayer points at the altar.");
+            }
+            (204, 3) => {
+                if !self.family_furnace(user) {
+                    self.message(
+                        user,
+                        "Bring gold ore or perfect gold bars for these operations.",
+                    );
+                }
+            }
+            (204, 4) => {
+                if let Some(message) =
+                    crate::world::smelt_backpack(self.players.get_mut(user).unwrap())
+                {
+                    self.message(user, &message);
+                    self.send_item_panels(user);
+                    self.award_xp(user, packets::skill_id::SMITHING, 6.5);
+                } else {
+                    self.message(user, "You have no eligible ordinary ores to smelt.");
+                }
             }
             (204, 0) => self.nature_spirit_smelt(user),
             (204, 2) => {

@@ -168,3 +168,12 @@ GolemView uses native opcode 135 and a three-byte payload (clay count, seven
 saved boolean flags, four packed binary rotations). The native journal shows
 these private saved flags; notes/letter inventory items expose Read. There is
 no remaining shared integration prerequisite for this port.
+
+## Integration review follow-up
+
+The merged integration applies the sealed-chamber movement guard to combat
+pursuit as well as walking and skilling. Opening a valid player trade cancels
+pending Golem gathering for both participants. Separate regressions cover the
+existing ghost pursuit at the chamber boundary and two pending phoenix-feather
+actions interrupted by a trade. A second independent static review confirmed
+both corrections. Source portal teleports retain their original quest guards.

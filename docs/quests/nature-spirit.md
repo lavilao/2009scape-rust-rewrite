@@ -202,3 +202,11 @@ credit, and world-rate completion XP without replay:
 Only focused commands were run; this change does not claim a full-suite
 validation. Source files were touched before Cargo to invalidate shared
 target fingerprints, and the shared target was not cleaned.
+
+## Shared supply controls
+
+Dommik’s quest dialogue also offers access to his ordinary crafting shop. The
+silver furnace menu retains access to ordinary ore smelting and the Family
+Crest gold and jewellery controls. The blessed sickle retains its primary Cast
+bloom action and has a secondary Wield action. These controls preserve normal
+shop and furnace reachability while carrying Nature Spirit supplies.

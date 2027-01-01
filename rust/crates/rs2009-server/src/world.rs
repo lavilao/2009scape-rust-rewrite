@@ -3778,6 +3778,10 @@ impl WorldState {
         self.emit_npc_events(&mut npc_events);
         for (name, pos) in player_moves {
             if let Some(player) = self.players.get_mut(&name) {
+                if !adventures::golem::step_allowed(player, pos) {
+                    player.combat_target = None;
+                    continue;
+                }
                 player.position = pos;
                 self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
             }
@@ -7005,6 +7009,8 @@ impl WorldState {
             self.message(username, "That player is too far away.");
             return false;
         }
+        self.golem_cleanup(username);
+        self.golem_cleanup(&requester);
         self.trades.push(TradeSession {
             a: requester.clone(),
             b: username.to_string(),
