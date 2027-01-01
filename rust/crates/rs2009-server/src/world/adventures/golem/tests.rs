@@ -553,6 +553,7 @@ fn curator_keeps_digsite_reference_before_and_after_golem() {
         p.quests.insert(207, golem_stage);
         p.quests.insert(29, 1);
         p.position = pos;
+        assert!(p.add_item(682, 1));
         assert!(w.talk_to(U, index));
         w.dialogue_choice(U, 0);
         assert_eq!(w.players[U].stage(29), 2);

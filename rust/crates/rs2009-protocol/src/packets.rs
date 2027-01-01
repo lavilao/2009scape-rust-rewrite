@@ -2187,3 +2187,57 @@ fn npc_hit_strict_roundtrip() {
         assert!(NpcHit::decode(&b).is_none());
     }
 }
+
+/// Private Dig Site journal state. 136-139 belong to other original quest ports.
+pub const OPCODE_DIGSITE_VIEW: u8 = 140;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DigsiteView {
+    pub requested: u8,
+    pub answers: [u8; 3],
+    pub flags: u8,
+}
+impl DigsiteView {
+    pub fn encode(self) -> Vec<u8> {
+        vec![
+            OPCODE_DIGSITE_VIEW,
+            self.requested & 7,
+            self.answers[0] & 7,
+            self.answers[1] & 7,
+            self.answers[2] & 7,
+            self.flags & 63,
+        ]
+    }
+    pub fn decode(p: &[u8]) -> Option<Self> {
+        if p.len() != 5 || p[..4].iter().any(|&a| a > 7) || p[4] > 63 {
+            return None;
+        }
+        Some(Self {
+            requested: p[0],
+            answers: [p[1], p[2], p[3]],
+            flags: p[4],
+        })
+    }
+}
+#[cfg(test)]
+mod digsite_view_tests {
+    use super::*;
+    #[test]
+    fn digsite_view_strict_decode() {
+        let v = DigsiteView {
+            requested: 7,
+            answers: [7, 5, 2],
+            flags: 63,
+        };
+        assert_eq!(DigsiteView::decode(&v.encode()[1..]), Some(v));
+        for p in [
+            &[][..],
+            &[0, 0, 0, 0][..],
+            &[0, 0, 0, 0, 0, 0][..],
+            &[8, 0, 0, 0, 0][..],
+            &[0, 8, 0, 0, 0][..],
+            &[0, 0, 0, 0, 64][..],
+        ] {
+            assert!(DigsiteView::decode(p).is_none());
+        }
+    }
+}

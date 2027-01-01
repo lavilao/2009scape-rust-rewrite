@@ -105,6 +105,8 @@ pub struct Player {
     pub(crate) curse_of_zaros: rs2009_db::saves::CurseOfZaros,
     pub(crate) curse_menu: Option<crate::world::adventures::curse_of_zaros::Menu>,
     pub(crate) golem: rs2009_db::saves::Golem,
+    pub(crate) digsite: rs2009_db::saves::Digsite,
+    pub(crate) digsite_trial: crate::world::adventures::digsite::Interaction,
     pub(crate) tribal_totem: rs2009_db::saves::TribalTotem,
     pub(crate) tribal_trial: crate::world::adventures::tribal_totem::Interaction,
     pub(crate) golem_trial: crate::world::adventures::golem::Encounter,
@@ -198,6 +200,7 @@ impl Player {
         // Condensed legacy stages do not certify any original quest objective.
         let mut save = save.clone();
         Self::migrate_nature_spirit(&mut save);
+        Self::migrate_digsite(&mut save);
         Self::migrate_tribal_totem(&mut save);
         Self::migrate_curse_of_zaros(&mut save);
         if !save.death_plateau.source_stages {
@@ -396,6 +399,8 @@ impl Player {
             curse_of_zaros: save.curse_of_zaros.clone(),
             curse_menu: None,
             golem: save.golem.clone(),
+            digsite: save.digsite.clone(),
+            digsite_trial: Default::default(),
             tribal_totem: save.tribal_totem.clone(),
             tribal_trial: Default::default(),
             golem_trial: Default::default(),
@@ -512,6 +517,7 @@ impl Player {
             family_crest: self.family_crest.clone(),
             curse_of_zaros: self.curse_of_zaros.clone(),
             golem: self.golem.clone(),
+            digsite: self.digsite.clone(),
             tribal_totem: self.tribal_totem.clone(),
             nature_spirit: self.nature_spirit.clone(),
             recruitment_drive: self.recruitment_drive.clone(),

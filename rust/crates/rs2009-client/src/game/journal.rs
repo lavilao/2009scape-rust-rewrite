@@ -70,6 +70,15 @@ impl GameState {
                 self.curse_of_zaros_view.spoken,
             ));
         }
+        if id == adventures::digsite::ID && (3..=5).contains(&view.stage) {
+            let flags = self.digsite_view.answers[(view.stage - 3) as usize];
+            for (bit, actor) in [(1, 4), (2, 5), (4, 6)] {
+                if flags & bit == 0 {
+                    return Some(&adventures::digsite::ACTORS[actor].0);
+                }
+            }
+            return Some(&adventures::digsite::ACTORS[0].0);
+        }
         let step = if id == adventures::tribal_totem::ID {
             match view.stage {
                 0 => 0,
@@ -244,6 +253,55 @@ impl GameState {
             }
             rows.push((GOLD,"Six ghostly clothing pieces; 0 QP, no XP. Return to the same ghost for lost clothing.".into()));
             rows.push((WHITE,"Path 2: join Abbot Langley's order (31 Prayer) for monastery access. Use existing Slayer Tower stairs or Edgeville dungeon entrance for Viggora.".into()));
+            return rows;
+        }
+        if view.quest == adventures::digsite::ID {
+            let d = self.digsite_view;
+            let mut rows=vec![(if view.stage==100 {GREEN}else{CYAN},if view.stage==100 {"Quest complete. The buried altar belongs to Zaros.".into()}else{q.steps[usize::from(view.stage).min(11)].text.into()}),
+                (GOLD,"Requires 10 Agility, 10 Herblore, 25 Thieving. Reward: 2 QP, 15,300 Mining XP, 2,000 Herblore XP and two gold bars.".into())];
+            for (i, name) in [
+                "Green student: animal skull",
+                "Purple student: teddy; final notes need an opal",
+                "Orange student: special cup",
+            ]
+            .iter()
+            .enumerate()
+            {
+                rows.push((
+                    WHITE,
+                    format!(
+                        "{}; asked: {}; learned exams: {} / {} / {}",
+                        name,
+                        d.requested & (1 << i) != 0,
+                        d.answers[0] & (1 << i) != 0,
+                        d.answers[1] & (1 << i) != 0,
+                        d.answers[2] & (1 << i) != 0
+                    ),
+                ));
+            }
+            rows.push((
+                WHITE,
+                format!(
+                    "Panning permission: {}. Ropes northeast / west: {} / {}. Chest unlocked: {}.",
+                    d.flags & 1 != 0,
+                    d.flags & 2 != 0,
+                    d.flags & 4 != 0,
+                    d.flags & 8 != 0
+                ),
+            ));
+            for (i, s) in q.steps.iter().enumerate() {
+                rows.push((
+                    if view.stage == 100 || i < view.stage as usize {
+                        GREEN
+                    } else {
+                        WHITE
+                    },
+                    format!("{}: {} ({}, {})", i, s.text, s.x, s.y),
+                ));
+            }
+            if view.stage >= 8 && view.stage != 100 {
+                rows.push((WHITE,"Recipe: identify powder and liquid with the expert, mix nitrate + nitroglycerin, then ground charcoal, then arcenia root. Use a pestle and mortar to grind charcoal.".into()));
+            }
             return rows;
         }
         if view.quest == adventures::golem::ID {
@@ -1050,6 +1108,44 @@ mod tests {
                 assert_eq!(rows[0].1, "Quest complete");
             }
         }
+    }
+    #[test]
+    fn digsite_journal_source_stages_students_and_map_objectives() {
+        let mut game = GameState::new(None, "World".into(), "player".into());
+        game.digsite_view = rs2009_protocol::packets::DigsiteView {
+            requested: 7,
+            answers: [7, 7, 5],
+            flags: 15,
+        };
+        for stage in (0..=11).chain([100]) {
+            let rows = game.notes(&QuestView {
+                quest: 29,
+                stage,
+                name: "The Digsite".into(),
+            });
+            let text = rows
+                .iter()
+                .map(|(_, s)| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(text.contains("Panning permission: true"));
+            assert!(text.contains("learned exams: true / true / false"));
+            assert!(text.contains("15,300 Mining"));
+            assert!(text.contains("3364, 3342"));
+            assert!(text.contains("special cup"));
+            if stage == 100 {
+                assert!(text.contains("Quest complete"));
+            }
+        }
+        game.quests = vec![QuestView {
+            quest: 29,
+            stage: 5,
+            name: "The Digsite".into(),
+        }];
+        game.quests_diary.selection = Some(29);
+        assert_eq!(game.objective().unwrap().id, 617);
+        game.digsite_view.answers[2] = 7;
+        assert_eq!(game.objective().unwrap().id, 618);
     }
     #[test]
     fn golem_journal_tracks_source_stages_and_saved_flags() {
