@@ -114,3 +114,13 @@ opcode 27 recipes and the five original inventory-option layouts. The source
 remained unchanged throughout this run. See
 [the complete checkpoint](validation-integrated-inventory.md). Later equipment
 adapter work is separate from this source commit.
+
+## Complete equipment and transport verification
+
+The unchanged workspace at 1f01861bc9800ccdd0f72313fffe04fe882cc7aa passed
+with WORKSPACE_EXIT=0, 1,214 passing tests and 47 optional cases ignored. This
+includes 634 server, 291 client, 199 protocol, 40 database, seven launcher,
+14 configuration, 26 TCP and three native-anchor tests. All documentation
+targets passed. See the [combined checkpoint](validation-integrated-equipment-transports.md).
+Original-cache opt-in checks are recorded separately in their focused batches.
+Seven broad issues remain open.

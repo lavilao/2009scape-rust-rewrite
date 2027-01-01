@@ -11,7 +11,7 @@ failures and 45 optional cases ignored.
 | Native TCP integration | 26 | 0 |
 | Configuration | 14 | 0 |
 | Database library | 40 | 0 |
-| Database integration | 7 | 0 |
+| Launcher | 7 | 0 |
 | Protocol library | 195 | 7 |
 | Native Digsite and Rag anchor contracts | 2 | 2 |
 | Server library | 626 | 2 |
@@ -41,3 +41,5 @@ This passing run establishes the implemented workspace regression checkpoint.
 It does not establish complete revision-530 parity or a graphical original-map
 playthrough. Seven broader issues remain open. Subsequent equipment adapter
 work requires its own validation and is outside this frozen source commit.
+
+The later [equipment and transport checkpoint](validation-integrated-equipment-transports.md) validates the combined source at 1f01861 with 1,214 passing tests.
