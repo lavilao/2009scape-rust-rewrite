@@ -560,3 +560,247 @@ fn queued_impacts_cancel_on_departure_morph_generation_change_or_reuse() {
         assert!(w.npc_impacts.pending.is_empty(), "{change}");
     }
 }
+
+/// Actual quest ownership/state and damage producers, with deterministic due
+/// projectile rolls. No impact/death events are fabricated by these fixtures.
+fn quest_actor(npc_id: u16) -> (WorldState, u16, mpsc::UnboundedReceiver<Vec<u8>>) {
+    let (mut w, _, rx) = fixture();
+    let index = u16::MAX - 1;
+    let pos = match npc_id {
+        1053 => Position {
+            x: 3447,
+            y: 3402,
+            plane: 0,
+        },
+        897 => Position {
+            x: 2936,
+            y: 3463,
+            plane: 0,
+        },
+        655 => Position {
+            x: 2862,
+            y: 9734,
+            plane: 0,
+        },
+        2285 => Position {
+            x: 2460,
+            y: 4963,
+            plane: 0,
+        },
+        _ => unreachable!(),
+    };
+    let n = &mut w.npcs[0];
+    n.index = index;
+    n.npc_id = npc_id;
+    n.spawn = pos;
+    n.position = pos;
+    n.hp = 4;
+    n.target = Some("listener".into());
+    let p = w.players.get_mut("listener").unwrap();
+    p.position = Position {
+        x: pos.x - 1,
+        ..pos
+    };
+    p.current_hp = 99;
+    match npc_id {
+        1053 => {
+            p.quests.insert(40, 75);
+            p.nature_spirit_ghast = Some((index, 0));
+        }
+        897 => {
+            p.quests.insert(24, 10);
+            p.witch_house.shed = true;
+            p.witch_experiment = Some(index);
+        }
+        655 => {
+            p.quests.insert(28, 20);
+            p.lost_spirit = Some(index);
+        }
+        2285 => {
+            p.quests.insert(22, 2);
+            p.appearance.gender = 1;
+            p.recruitment.active = true;
+            p.recruitment.order = [2, 0, 1, 3, 4];
+            p.recruitment.leye = Some(index);
+            p.recruitment.until = 400;
+        }
+        _ => unreachable!(),
+    }
+    // Force Witch's next form to reuse this exact index once cleanup is safe.
+    // The other actor reserves the only higher available index.
+    let mut reserve = w.npcs[0].clone();
+    reserve.index = u16::MAX;
+    reserve.npc_id = 1;
+    reserve.target = None;
+    w.npcs.push(reserve);
+    w.npc_seen
+        .entry("listener".into())
+        .or_default()
+        .insert(index);
+    (w, index, rx)
+}
+
+fn collect(rx: &mut mpsc::UnboundedReceiver<Vec<u8>>) -> Vec<Vec<u8>> {
+    std::iter::from_fn(|| rx.try_recv().ok()).collect()
+}
+
+fn terminal_pair(rows: &[Vec<u8>], id: u16, npc_id: u16, impacts: usize) -> packets::NpcHit {
+    let hits = decode_hits(rows);
+    assert_eq!(hits.len(), 1);
+    let hit = hits[0];
+    assert_eq!(
+        (hit.index, hit.npc_id, hit.generation, hit.health),
+        (id, npc_id, 0, 0)
+    );
+    assert_eq!(hit.primary, (1, 1));
+    assert_eq!(hit.secondary, (impacts == 2).then_some((1, 1)));
+    let hit_at = rows.iter().position(|f| f[0] == 138).unwrap();
+    let death_at = rows
+        .iter()
+        .position(|f| {
+            f[0] == 133
+                && packets::NpcSequence::decode(&f[1..])
+                    .is_some_and(|s| s.index == id && s.generation == 0 && s.death)
+        })
+        .unwrap();
+    let remove_at = rows
+        .iter()
+        .position(|f| f == &packets::encode_npc_remove(id))
+        .unwrap();
+    assert!(hit_at < death_at && death_at < remove_at);
+    hit
+}
+
+#[test]
+fn quest_death_cleanup_preserves_single_terminal_hits_in_real_world_step() {
+    for npc_id in [1053, 897, 655, 2285] {
+        let (mut w, id, mut rx) = quest_actor(npc_id);
+        w.npcs[0].hp = 1;
+        projectile(&mut w, id, 1);
+        w.step_tick();
+        let rows = collect(&mut rx);
+        terminal_pair(&rows, id, npc_id, 1);
+        assert!(w
+            .npcs
+            .iter()
+            .any(|n| n.index == id && n.npc_id == npc_id && !n.alive()));
+        assert!(!w.npc_death_impacts_pending(id));
+        w.step_tick();
+        assert!(!w.npcs.iter().any(|n| n.index == id && n.npc_id == npc_id));
+        match npc_id {
+            1053 => assert_eq!(w.players["listener"].nature_spirit.ghasts_killed, 1),
+            897 => assert_eq!(w.players["listener"].witch_house.form, 1),
+            655 => assert_eq!(w.players["listener"].stage(28), 21),
+            2285 => assert!(w.players["listener"].recruitment.passed),
+            _ => unreachable!(),
+        }
+    }
+}
+
+#[test]
+fn quest_death_backlogs_finish_before_cleanup_transformation_and_index_reuse() {
+    for npc_id in [1053, 897, 655, 2285] {
+        let (mut w, id, mut rx) = quest_actor(npc_id);
+        for _ in 0..4 {
+            projectile(&mut w, id, 1);
+        }
+        w.step_tick();
+        let first = collect(&mut rx);
+        let hits = decode_hits(&first);
+        assert_eq!(hits.len(), 1);
+        assert_eq!(
+            (hits[0].primary, hits[0].secondary, hits[0].health),
+            ((1, 1), Some((1, 1)), 0)
+        );
+        assert!(w.npc_impacts_pending(id, npc_id, 0));
+        assert!(!first.iter().any(|f| f == &packets::encode_npc_remove(id)));
+        assert!(!first
+            .iter()
+            .filter(|f| f[0] == 133)
+            .any(
+                |f| packets::NpcSequence::decode(&f[1..]).is_some_and(|s| s.index == id && s.death)
+            ));
+        if npc_id == 897 {
+            assert_eq!(w.players["listener"].witch_house.form, 0);
+        }
+        if npc_id == 2285 {
+            assert!(!w.players["listener"].recruitment.passed);
+        }
+        w.step_tick();
+        let second = collect(&mut rx);
+        let last = terminal_pair(&second, id, npc_id, 2);
+        assert!(last.serial > hits[0].serial);
+        assert!(w
+            .npcs
+            .iter()
+            .any(|n| n.index == id && n.npc_id == npc_id && !n.alive()));
+        w.step_tick();
+        let cleanup = collect(&mut rx);
+        assert!(decode_hits(&cleanup).is_empty());
+        assert!(!w.npcs.iter().any(|n| n.index == id && n.npc_id == npc_id));
+        if npc_id == 897 {
+            assert_eq!(w.players["listener"].witch_experiment, Some(id));
+            assert_eq!(w.players["listener"].witch_house.form, 1);
+            let next = w.npcs.iter().find(|n| n.index == id).unwrap();
+            assert_eq!(next.npc_id, 898);
+            assert!(next.alive());
+            assert_eq!(next.hp, next.max_hp());
+            assert_eq!(w.npc_generation(id), 2);
+        } else {
+            // A subsequent encounter may reuse an index only after the old
+            // terminal frames have been delivered. It inherits no queue.
+            let mut replacement = w.npcs[0].clone();
+            replacement.index = id;
+            replacement.npc_id = 1;
+            replacement.respawn_at = None;
+            replacement.hp = 100;
+            replacement.target = None;
+            w.npcs.push(replacement);
+        }
+        w.players.get_mut("listener").unwrap().combat_target = None;
+        w.step_tick();
+        assert!(
+            decode_hits(&collect(&mut rx)).is_empty(),
+            "no stale hits on reuse for {npc_id}"
+        );
+        assert!(w.npc_impacts.pending.is_empty());
+    }
+}
+
+#[test]
+fn quest_departure_cancels_even_lethal_backlogs_without_transforming_or_passing() {
+    for npc_id in [1053, 897, 655, 2285] {
+        let (mut w, id, mut rx) = quest_actor(npc_id);
+        if npc_id == 1053 {
+            // Ghast success releases its owner token immediately. Exercise its
+            // real departure path while that owned incarnation is still alive.
+            w.npcs[0].hp = 100;
+        }
+        for _ in 0..4 {
+            projectile(&mut w, id, 1);
+        }
+        w.step_tick();
+        collect(&mut rx);
+        // The same actual-departure cleanup used by logout/teleport must win
+        // over successful-death retention, even between prepared FIFO pairs.
+        match npc_id {
+            1053 => w.nature_spirit_cleanup("listener"),
+            897 => w.witch_cleanup("listener"),
+            655 => w.lost_cleanup("listener"),
+            2285 => w.recruitment_leave("listener"),
+            _ => unreachable!(),
+        }
+        w.step_tick();
+        let rows = collect(&mut rx);
+        assert!(decode_hits(&rows).is_empty());
+        assert!(!rows
+            .iter()
+            .filter(|f| f[0] == 133)
+            .any(
+                |f| packets::NpcSequence::decode(&f[1..]).is_some_and(|s| s.index == id && s.death)
+            ));
+        assert!(w.npc_impacts.pending.is_empty());
+        assert_eq!(w.players["listener"].witch_house.form, 0);
+        assert!(!w.players["listener"].recruitment.passed);
+    }
+}

@@ -192,6 +192,14 @@ impl WorldState {
         })
     }
 
+    /// Successful quest deaths must finish preparing the old life before their
+    /// cleanup/replacement hooks run. Departure paths deliberately bypass this.
+    pub(super) fn npc_death_impacts_pending(&self, index: u16) -> bool {
+        self.npcs.iter().any(|n| {
+            n.index == index && n.hp <= 0 && self.npc_impacts.retains(n, self.npc_generation(index))
+        })
+    }
+
     pub(super) fn emit_npc_events(&mut self, events: &mut Vec<Event>) {
         for event in std::mem::take(events) {
             match event {

@@ -965,6 +965,11 @@ impl WorldState {
                     .iter()
                     .find(|n| n.index == index)
                     .is_some_and(|n| n.hp <= 0);
+                // Passing the trial retires this life; it must not replace a
+                // successful kill's final impact/death with an early removal.
+                if dead && self.npc_death_impacts_pending(index) {
+                    continue;
+                }
                 if dead {
                     self.recruitment_clear_leye(&user);
                     self.recruitment_pass(&user);

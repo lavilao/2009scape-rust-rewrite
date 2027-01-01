@@ -168,8 +168,12 @@ impl WorldState {
         }
         self.award_xp(user, packets::skill_id::PRAYER, 30.0);
         self.send_quest_list(user);
-        // Generation already advanced on death; do not remove a replacement.
-        self.nature_spirit_remove(index, generation.wrapping_add(1));
+        // Credit is immediate, but the now orphaned corpse must keep its life
+        // identity until the final impact/death frames have been prepared.
+        // nature_spirit_tick retires it on the following tick.
+        if !self.npc_death_impacts_pending(index) {
+            self.nature_spirit_remove(index, generation.wrapping_add(1));
+        }
         true
     }
     fn nature_spirit_remove(&mut self, index: u16, generation: u64) {
@@ -231,6 +235,7 @@ impl WorldState {
             .iter()
             .filter(|n| {
                 n.npc_id == 1053
+                    && !self.npc_death_impacts_pending(n.index)
                     && !self.players.values().any(|p| {
                         p.nature_spirit_ghast
                             == Some((
