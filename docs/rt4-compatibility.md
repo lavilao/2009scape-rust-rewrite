@@ -1,5 +1,10 @@
 # RT4 compatibility
 
+Original opcode 27 now carries backpack item-on-item recipes in both RT4
+adapters. Both item identities, slots and interface hashes are checked before
+the shared recipe operation. The focused reference and validation scope is
+documented in [the item-use checkpoint](validation-rt4-item-use.md).
+
 The native client and server use port 43594 by default. The RT4 listener runs
 alongside them on loopback. It shares the save database. For experiments use a
 separate game directory and a new account with `GameSettings.tutorial_island`

@@ -206,6 +206,32 @@ impl State {
                     )
                 }
             }
+            Command::UseItem { used, target } => {
+                use rt4::item_use::{ItemRef, UseWithItem, INVENTORY_HASH, OPCODE};
+                if used == target {
+                    return None;
+                }
+                let item = |slot| {
+                    self.inventory
+                        .iter()
+                        .find(|i| i.slot == slot && i.amount > 0)
+                };
+                let used_id = item(used)?.item_id;
+                let target_id = item(target)?.item_id;
+                let request = UseWithItem {
+                    used: ItemRef {
+                        slot: u16::from(used),
+                        interface_hash: INVENTORY_HASH,
+                        item_id: used_id,
+                    },
+                    target: ItemRef {
+                        slot: u16::from(target),
+                        interface_hash: INVENTORY_HASH,
+                        item_id: target_id,
+                    },
+                };
+                (OPCODE, request.encode())
+            }
             Command::ItemAction { slot, action } => {
                 let id = self.inventory.iter().find(|i| i.slot == slot)?.item_id;
                 let slot = u16::from(slot);
@@ -484,6 +510,58 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn item_on_item_uses_current_slots_and_original_packet_layout() {
+        let mut state = State::default();
+        state.inventory = vec![
+            InvItemView {
+                slot: 0,
+                item_id: 7810,
+                amount: 1,
+                name: String::new(),
+            },
+            InvItemView {
+                slot: 1,
+                item_id: 1931,
+                amount: 1,
+                name: String::new(),
+            },
+        ];
+        assert_eq!(
+            state.encode(Command::UseItem { used: 0, target: 1 }),
+            Some((
+                27,
+                vec![0, 0, 0, 0, 149, 0, 1, 0, 0, 0, 149, 0, 2, 30, 11, 7]
+            ))
+        );
+        let (op, data) = state
+            .encode(Command::UseItem { used: 1, target: 0 })
+            .unwrap();
+        let reversed = rt4::item_use::UseWithItem::decode(&data).unwrap();
+        assert_eq!(op, 27);
+        assert_eq!(
+            (reversed.used.item_id, reversed.target.item_id),
+            (1931, 7810)
+        );
+        assert!(state
+            .encode(Command::UseItem { used: 0, target: 0 })
+            .is_none());
+        assert!(state
+            .encode(Command::UseItem {
+                used: 0,
+                target: 28
+            })
+            .is_none());
+        state.inventory[1].amount = 0;
+        assert!(state
+            .encode(Command::UseItem { used: 0, target: 1 })
+            .is_none());
+        state.inventory.clear();
+        assert!(state
+            .encode(Command::UseItem { used: 0, target: 1 })
+            .is_none());
     }
 
     #[test]

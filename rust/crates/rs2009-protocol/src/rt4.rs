@@ -4,6 +4,7 @@ pub mod actions;
 pub mod broadcast;
 pub mod cache;
 pub mod chat;
+pub mod item_use;
 pub mod login;
 pub mod look;
 pub mod masks;

@@ -1,5 +1,6 @@
 //! Loopback RT4 transport. Authentication, gameplay, ticks and persistence
 //! belong to the same WorldState as the native sessions.
+mod item_use;
 mod npcs;
 mod zones;
 use crate::{net::NetError, WorldState, WorldStateHandle, GAME_TICK_MS};
@@ -403,6 +404,7 @@ fn command(
     let mut r = PacketReader::new(data);
     match op {
         254 | 194 | 84 | 247 | 170 | 66 => zones::interact(w, name, op, data)?,
+        rt4::item_use::OPCODE => item_use::interact(w, name, data)?,
         215 | 39 | 77 => {
             let (x, y, run) = rt4::decode_walk(data, op == 39)?;
             w.set_walk_target(name, x, y, run);
