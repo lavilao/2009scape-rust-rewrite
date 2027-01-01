@@ -1,0 +1,54 @@
+# Revision-530 NPC definition field alignment
+
+The shared NPC definition decoder is used by DiskCache.npc_def and the client
+mesh loader. A source-only audit against NpcType.decode at upstream commit
+88f3482b0f86f9d8e22bab6172950c664d512d33 found several field-width errors.
+An independent fixture reproduced an error on opcode 52 after the decoder
+consumed only one byte of a two-byte head icon. Such misalignment prevented
+otherwise valid definitions from reaching their later model and name fields.
+
+| Field | Corrected behavior |
+| --- | --- |
+| 102 head icon | Consume two bytes |
+| 103 rotation speed | Consume two bytes |
+| 115 unused pair | Consume both bytes |
+| 109 rotation flag and 111 shadow flag | Recognize zero-payload flags |
+| 118 child definitions | Consume varbit, varp, explicit fallback, count and children |
+| 126 minimap marker | Consume two bytes |
+| 249 parameters | Read the string flag independently of the three-byte key |
+| 40 recolors | Retain source color followed by destination color |
+
+The recolor correction matches NpcType's call to model.recolor with recol_s
+and recol_d. The native mesh loader already expects source/destination pairs.
+The decoder previously reversed that pair. Existing optional legacy sequence
+opcodes remain accepted to preserve compatibility with current callers.
+
+NpcDefinition530Reference.java independently constructs eleven small metadata
+fixtures from the source field layouts. Each fixture appends a name, combat
+level and model ID. Rust checks these following fields and rejects every
+truncated prefix. The recolor fixture also checks both exact pairs. The
+parameter fixture uses a string with a key ending in zero and an integer with
+a key ending in one, so the key's last byte cannot stand in for its type flag.
+
+    bash rust/tests/npc-definition530-reference.sh
+
+The source NpcType.java SHA-256 is
+450fa0e2fd38a5e0c1c5e710125d1575c4f599bac1d2d54888504b0b9a46afc4.
+Only already available source text and synthetic fixtures were used. No cache,
+model, audio or music archives were fetched or read for this audit.
+
+These changes preserve definition alignment and recolor metadata. Runtime NPC
+child selection, base-animation-set loading, palette recolors, head icons,
+model offsets and the other skipped rendering fields still require work.
+This batch does not establish an original-cache graphical playthrough or
+complete revision-530 parity. The regional and protocol issues remain open.
+
+## Validation
+
+The new regression failed against the previous decoder on the head-icon
+fixture, then passed after the corrections. The complete protocol library
+passed all 200 tests with seven optional cases ignored. All eleven independent
+Java metadata fixtures matched, including all truncated-prefix checks in Rust.
+Formatting and whitespace checks passed. Logs are retained locally as
+npc-definition530-before.log and npc-definition530-after.log. The earlier
+complete 1,214-test workspace checkpoint predates this batch.

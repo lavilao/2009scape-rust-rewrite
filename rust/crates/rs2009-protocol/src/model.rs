@@ -1234,7 +1234,9 @@ pub struct NpcDef {
     pub combat_level: i16,
 }
 
-/// Decodes an NPC definition (config group 9).
+/// Decodes a revision-530 NPC definition from index 18 (packed /128).
+/// Field widths follow NpcType.decode at upstream 88f3482. Legacy sequence
+/// opcodes remain accepted for existing input compatibility.
 pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
     let mut d = Cursor::new(data, 0);
     let mut def = NpcDef {
@@ -1274,10 +1276,10 @@ pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
             40 => {
                 let len = d.u8()? as usize;
                 for _ in 0..len {
-                    // upstream stores (modified, original) — we keep the
-                    // (find, replace) convention
-                    let replace = d.u16()? as u16;
+                    // NpcType reads recol_s followed by recol_d and calls
+                    // model.recolor(recol_s, recol_d).
                     let find = d.u16()? as u16;
+                    let replace = d.u16()? as u16;
                     def.recolors.push((find, replace));
                 }
             }
@@ -1287,18 +1289,24 @@ pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
                     let _ = d.u16()?; // head models
                 }
             }
-            93 | 99 | 107 => {} // minimap / priority / clickable flags
+            93 | 99 | 107 | 109 | 111 => {} // minimap, priority, interaction, rotation, shadow
             95 => def.combat_level = d.u16()? as i16,
             97 | 98 => {
                 let _ = d.u16()?; // resize
             }
-            100 | 101 | 102 | 103 => {
-                let _ = d.u8()?; // ambient / contrast / head icon / turn
+            100 | 101 => {
+                let _ = d.u8()?; // signed ambient / contrast
             }
-            106 => {
-                // varbit-driven child definitions: payload skipped
+            102 | 103 => {
+                let _ = d.u16()?; // head icon / rotation speed
+            }
+            106 | 118 => {
+                // Child selection remains outside this mesh definition.
                 let _ = d.u16()?; // varbit id
                 let _ = d.u16()?; // var player id
+                if op == 118 {
+                    let _ = d.u16()?; // fallback child
+                }
                 let len = d.u8()? as usize;
                 for _ in 0..=len {
                     let _ = d.u16()?;
@@ -1322,11 +1330,11 @@ pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
                 let _ = d.u16()?;
                 let _ = d.u16()?;
             }
-            114 => {
+            114 | 115 => {
                 let _ = d.u8()?;
                 let _ = d.u8()?;
             }
-            115 | 119 | 125 => {
+            119 | 125 => {
                 let _ = d.u8()?;
             }
             121 => {
@@ -1337,7 +1345,7 @@ pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
                     }
                 }
             }
-            122 | 123 | 127 => {
+            122 | 123 | 126 | 127 => {
                 let _ = d.u16()?;
             }
             128 => {
@@ -1359,13 +1367,13 @@ pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
             249 => {
                 let len = d.u8()? as usize;
                 for _ in 0..len {
-                    let _ = d.u8()?; // string flag
-                    let _ = d.u8()?; // script id (medium int)
-                    let _ = d.u8()?;
-                    if d.u8()? == 0 {
-                        let _ = d.u32()?;
-                    } else {
+                    let is_string = d.u8()? == 1;
+                    let _ = d.u8()?; // three-byte parameter key
+                    let _ = d.u16()?;
+                    if is_string {
                         let _ = d.string()?;
+                    } else {
+                        let _ = d.u32()?;
                     }
                 }
             }
@@ -2036,6 +2044,30 @@ mod tests {
         assert_eq!(def.models, vec![0x0A00]);
         assert_eq!(def.model_for_type(10), Some(0x0A00));
         assert_eq!(def.model_for_type(0), None);
+    }
+
+    #[test]
+    fn npc_definition_original_field_widths_and_params_preserve_following_fields() {
+        let fixtures = include_str!("../tests/fixtures/npc-definition530-reference.hex");
+        assert_eq!(fixtures.lines().count(), 11);
+        for row in fixtures.lines() {
+            let (name, hex) = row.split_once(' ').unwrap();
+            let data = hex
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+                .collect::<Vec<_>>();
+            let def = decode_npc_def(&data).unwrap_or_else(|e| panic!("{name} {e:?}"));
+            assert_eq!(def.name, "Aligned", "{name}");
+            assert_eq!(def.combat_level, 321, "{name}");
+            assert_eq!(def.models, [0x1234], "{name}");
+            if name == "recolors" {
+                assert_eq!(def.recolors, [(0x1234, 0x5678), (0xfffe, 0x22)]);
+            }
+            for end in 0..data.len() {
+                assert!(decode_npc_def(&data[..end]).is_err(), "{name} prefix {end}");
+            }
+        }
     }
 
     #[test]
