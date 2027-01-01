@@ -14,18 +14,7 @@ const DIAMONDS: Items = &[(4672, 1), (4670, 1), (4671, 1), (4673, 1)];
 
 #[rustfmt::skip]
 pub(super) const QUESTS: &[Adventure] = &[
-    quest(GOLEM, "The Golem", 1, &[(CRAFTING, 1000), (THIEVING, 1000)], &[], &[
-        talk(61570, "Clay golem", 3489, 3090, "A cracked sentry keeps marching into a wall. Ask why."),
-        inspect(61540, "Damp clay bed", 3471, 3106, "Press river clay into the gaps in the sentry's hands."),
-        inspect(61541, "Varmen's satchel", 3483, 3096, "Read Varmen's notes. The last demon fell before dawn.")
-            .trade(&[], &[(4616, 1)]),
-        talk(61570, "Clay golem", 3489, 3090, "The demon is dead. Which order can the sentry finish?")
-            .puzzle(&["Guard the wall", "End the patrol", "Hunt the demon"], 1),
-        inspect(61542, "Ink-stained desk", 3494, 3088, "Copy the order from the notes onto a clay programme.")
-            .trade(&[(4616, 1)], &[(4624, 1)]),
-        talk(61570, "Clay golem", 3489, 3090, "Fit the new programme. The sentry sits down to rest.")
-            .trade(&[(4624, 1)], &[]),
-    ]).gates(0, &[], &[(CRAFTING, 20), (THIEVING, 25)]),
+    super::golem::QUEST,
 
     quest(TOURIST, "The Tourist Trap", 2, &[], &[(4611, 1)], &[
         talk(61571, "Irena", 3301, 3112, "Irena's daughter Ana followed a cart south. Find her."),

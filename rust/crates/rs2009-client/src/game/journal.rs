@@ -149,6 +149,49 @@ impl GameState {
             ));
             return notes;
         }
+        if view.quest == adventures::golem::ID {
+            let g = self.golem_view;
+            let mut rows=vec![(if view.stage==100 {GREEN} else {CYAN},
+                if view.stage==100 {"Quest complete. The golem's mind is at rest.".into()}
+                else {q.steps[usize::from(view.stage).min(8)].text.into()}),
+                (GOLD,"Requires 20 Crafting, 25 Thieving. Reward: 1 QP, 1,000 Crafting and 1,000 Thieving XP.".into()),
+                (WHITE,format!("Soft clay repairs: {}/4.",g.clay_used))];
+            let flag = |bit: u8| {
+                if g.flags & (1u8 << bit) != 0 {
+                    "yes"
+                } else {
+                    "no"
+                }
+            };
+            rows.push((
+                WHITE,
+                format!(
+                    "Read letter: {}; notes: {}. Statuette placed: {}.",
+                    flag(0),
+                    flag(1),
+                    flag(2)
+                ),
+            ));
+            rows.push((
+                WHITE,
+                format!(
+                    "Door open: {}; demon seen: {}; gems taken: {}.",
+                    flag(4),
+                    flag(5),
+                    flag(6)
+                ),
+            ));
+            if g.flags & 8 != 0 {
+                rows.push((
+                    WHITE,
+                    format!(
+                        "Statue turns NW, SW, NE, SE: {:?} (0 right, 1 left).",
+                        g.rotations
+                    ),
+                ));
+            }
+            return rows;
+        }
         if view.quest == adventures::tears_of_guthix::ID {
             return vec![
                 (CYAN, "Tears of Guthix — Juna guards the cavern on plane 2.".into()),
@@ -822,6 +865,34 @@ mod tests {
             assert!(rows.iter().any(|(_, s)| s.contains(expected)), "quest{id}");
             if id == 32 {
                 assert_eq!(rows[0].1, "Quest complete");
+            }
+        }
+    }
+    #[test]
+    fn golem_journal_tracks_source_stages_and_saved_flags() {
+        let mut game = GameState::new(None, "World".into(), "player".into());
+        game.golem_view = rs2009_protocol::packets::GolemView {
+            clay_used: 4,
+            flags: 127,
+            rotations: [1, 1, 0, 0],
+        };
+        for stage in (0..=8).chain([100]) {
+            let rows = game.notes(&QuestView {
+                quest: 207,
+                stage,
+                name: "The Golem".into(),
+            });
+            let text = rows
+                .iter()
+                .map(|(_, s)| s.as_str())
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(text.contains("4/4"));
+            assert!(text.contains("notes: yes"));
+            assert!(text.contains("gems taken: yes"));
+            assert!(text.contains("[1, 1, 0, 0]"));
+            if stage == 100 {
+                assert!(text.contains("Quest complete"));
             }
         }
     }

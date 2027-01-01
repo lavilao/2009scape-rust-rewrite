@@ -96,6 +96,8 @@ pub struct Player {
     pub(crate) lost_city: rs2009_db::saves::LostCity,
     pub(crate) priest_in_peril: rs2009_db::saves::PriestInPeril,
     pub(crate) family_crest: rs2009_db::saves::FamilyCrest,
+    pub(crate) golem: rs2009_db::saves::Golem,
+    pub(crate) golem_trial: crate::world::adventures::golem::Encounter,
     pub(crate) crest_trial: crate::world::adventures::family_crest::Encounter,
     pub(crate) priest_dialogue_generation: u64,
     pub(crate) lost_spirit: Option<u16>,
@@ -229,6 +231,19 @@ impl Player {
                 plane: 2,
             };
         }
+        if !save.golem.source_stages {
+            save.quests.retain(|&(id, stage)| id != 207 || stage == 100);
+            save.golem = rs2009_db::saves::Golem {
+                source_stages: true,
+                ..Default::default()
+            };
+        }
+        save.quests
+            .retain(|&(id, stage)| id != 207 || matches!(stage, 0..=8 | 100));
+        save.golem.clay_used = save.golem.clay_used.min(4);
+        for rotation in &mut save.golem.rotations {
+            *rotation &= 1;
+        }
         if !save.family_crest.source_stages {
             save.quests.retain(|&(id, stage)| id != 32 || stage == 100);
             save.family_crest.source_stages = true;
@@ -356,6 +371,8 @@ impl Player {
             lost_city: save.lost_city.clone(),
             priest_in_peril: save.priest_in_peril.clone(),
             family_crest: save.family_crest.clone(),
+            golem: save.golem.clone(),
+            golem_trial: Default::default(),
             crest_trial: Default::default(),
             priest_dialogue_generation: 0,
             lost_spirit: None,
@@ -463,6 +480,7 @@ impl Player {
             lost_city: self.lost_city.clone(),
             priest_in_peril: self.priest_in_peril.clone(),
             family_crest: self.family_crest.clone(),
+            golem: self.golem.clone(),
             recruitment_drive: self.recruitment_drive.clone(),
             troll_stronghold: self.troll_stronghold.clone(),
             heroes: self.heroes.clone(),

@@ -167,6 +167,7 @@ pub mod death_plateau;
 mod desert;
 pub mod family_crest;
 pub mod gertrude;
+pub mod golem;
 pub mod heroes;
 mod islands;
 mod kandarin;
@@ -235,6 +236,7 @@ fn index(objects: bool) -> SiteIndex {
                 .map(|(s, _)| s),
         )
         .chain([&family_crest::DEMON])
+        .chain(golem::ACTORS.iter().chain(golem::OBJECTS).map(|(s, _)| s))
         .chain(
             tears_of_guthix::ACTORS
                 .iter()
