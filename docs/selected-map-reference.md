@@ -1,5 +1,10 @@
 # Selected revision-530 map reference
 
+The later [Rag and Bone Man boiler checkpoint](validation-rag-boiler-map.md)
+adds square 52,54, its used scenery definitions and a local approach check.
+The shared decoder retains opcode 77/92 transformation metadata. Runtime
+collision and rendering still do not resolve personal quest state.
+
 The maps-only tool supports regional reference work without a complete cache.
 It preserves the existing HUD/effects fetcher's CLI and never selects music,
 MIDI, audio, sound effects, models, object definitions, or any other archive

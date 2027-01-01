@@ -1,6 +1,23 @@
 use super::*;
 use rs2009_db::saves::{ItemStack, PlayerSave};
 const U: &str = "ragbones";
+
+#[test]
+fn rag_bones_boiler_menu_is_at_original_map_anchor() {
+    let mut w = world();
+    start(&mut w);
+    w.players.get_mut(U).unwrap().position = Position {
+        x: 3359,
+        y: 3505,
+        plane: 0,
+    };
+    assert!(
+        !w.object_action(U, 3359, 3505),
+        "old native tile contains ground decoration"
+    );
+    assert!(w.object_action(U, 3360, 3505));
+}
+
 fn world() -> WorldState {
     let mut w = WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
     w.props.xp_rates_enabled = false;

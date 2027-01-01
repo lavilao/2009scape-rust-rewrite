@@ -114,12 +114,13 @@ pub const ACTORS: &[(Step, u8)] = &[
         0,
     ),
 ];
-// Personal varbit 2046 maps 0..4 to these boiler transforms. Native uses one menu.
+// Original map base 14004 at (3360,3505,0) selects these states with varbit 2046.
+// Native uses the state-zero model and one contextual menu.
 pub const OBJECTS: &[(Step, u8)] = &[(
     inspect(
         14006,
         "Pot boiler",
-        3359,
+        3360,
         3505,
         "Add logs, place a bone in vinegar, light with a tinderbox, then remove the polished bone.",
     ),

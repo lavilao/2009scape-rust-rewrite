@@ -1679,6 +1679,10 @@ mod rag_bones_tests {
         game.handle_event(SessionEvent::RagAndBoneManView(v));
         assert_eq!(game.rag_and_bone_man_view, v);
         assert_eq!(game.objective().unwrap().id, 14006);
+        assert_eq!(
+            (game.objective().unwrap().x, game.objective().unwrap().y),
+            (3360, 3505)
+        );
         let text = game
             .notes(&game.quests[0])
             .into_iter()

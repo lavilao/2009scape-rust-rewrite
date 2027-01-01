@@ -963,10 +963,30 @@ fn decode_model_type1(data: &[u8]) -> Result<ModelData, CacheError> {
 
 // ---- definitions -----------------------------------------------------------
 
+/// Original LocType opcodes 77/92, retaining absent children and the fallback.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LocTransforms {
+    pub varbit: Option<u16>,
+    pub varp: Option<u16>,
+    pub children: Vec<Option<u16>>,
+    pub fallback: Option<u16>,
+}
+
+impl LocTransforms {
+    /// Resolve an already sampled varbit or varp value using LocType.getMultiLoc.
+    pub fn child_for_state(&self, state: i32) -> Option<u16> {
+        usize::try_from(state)
+            .ok()
+            .and_then(|index| self.children.get(index).copied().flatten())
+            .or(self.fallback)
+    }
+}
+
 /// An object (loc) definition: which model to draw per loc shape, plus
 /// recolours and placement.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LocDef {
+    pub transforms: Option<LocTransforms>,
     /// Scenery menu options, kept in their original packet slot order.
     pub actions: [Option<String>; 5],
     /// Model ids paired with [`Self::types`] (opcode 1) or combined (opcode 5).
@@ -1142,16 +1162,25 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
                 }
             }
             77 | 92 => {
-                // varbit/config-driven child definitions
-                let _ = d.u16()?; // config file id
-                let _ = d.u16()?; // config id
-                if op == 92 {
-                    let _ = d.u16()?; // default child
-                }
+                let optional_id = |id: u32| (id != 0xFFFF).then_some(id as u16);
+                let varbit = optional_id(d.u16()?);
+                let varp = optional_id(d.u16()?);
+                let fallback = if op == 92 {
+                    optional_id(d.u16()?)
+                } else {
+                    None
+                };
                 let len = d.u8()? as usize;
+                let mut children = Vec::with_capacity(len + 1);
                 for _ in 0..=len {
-                    let _ = d.u16()?; // child ids
+                    children.push(optional_id(d.u16()?));
                 }
+                def.transforms = Some(LocTransforms {
+                    varbit,
+                    varp,
+                    children,
+                    fallback,
+                });
             }
             93 => {
                 let _ = d.u16()?;
@@ -1930,6 +1959,59 @@ mod tests {
         }
         assert_eq!(bone_angle(0x100), 1, "fine angle is not discarded");
         assert_eq!(bone_angle(0x740), 519);
+    }
+
+    #[test]
+    fn decode_loc_def_opcode_77_preserves_children_and_absent_ids() {
+        let def =
+            decode_loc_def(&[77, 7, 254, 255, 255, 2, 54, 181, 255, 255, 54, 183, 0]).unwrap();
+        let transforms = def.transforms.unwrap();
+        assert_eq!(transforms.varbit, Some(2046));
+        assert_eq!(transforms.varp, None);
+        assert_eq!(transforms.children, vec![Some(14005), None, Some(14007)]);
+        assert_eq!(transforms.fallback, None);
+        for (state, expected) in [
+            (-1, None),
+            (0, Some(14005)),
+            (1, None),
+            (2, Some(14007)),
+            (3, None),
+            (i32::MAX, None),
+        ] {
+            assert_eq!(transforms.child_for_state(state), expected);
+        }
+    }
+
+    #[test]
+    fn decode_loc_def_opcode_92_uses_fallback_for_absent_or_out_of_range_children() {
+        let def = decode_loc_def(&[92, 255, 255, 0, 42, 54, 185, 1, 54, 182, 255, 255, 14, 2, 0])
+            .unwrap();
+        assert_eq!(def.size_x, 2, "opcode parsing continues after children");
+        let transforms = def.transforms.unwrap();
+        assert_eq!(transforms.varbit, None);
+        assert_eq!(transforms.varp, Some(42));
+        assert_eq!(transforms.children, vec![Some(14006), None]);
+        assert_eq!(transforms.fallback, Some(14009));
+        for state in [-1, 1, 2, i32::MAX] {
+            assert_eq!(transforms.child_for_state(state), Some(14009));
+        }
+        assert_eq!(transforms.child_for_state(0), Some(14006));
+    }
+
+    #[test]
+    fn decode_loc_def_transform_truncation_is_rejected() {
+        for data in [
+            &[77, 0, 1, 255, 255, 0, 0][..],
+            &[92, 255, 255, 0, 1, 255][..],
+            &[92, 255, 255, 0, 1, 255, 255, 1, 0, 1][..],
+        ] {
+            assert!(decode_loc_def(data).is_err());
+        }
+        let def = decode_loc_def(&[92, 255, 255, 255, 255, 255, 255, 0, 255, 255, 0]).unwrap();
+        let transforms = def.transforms.unwrap();
+        assert_eq!(transforms.child_for_state(0), None);
+        assert_eq!(transforms.child_for_state(-1), None);
+        assert_eq!(decode_loc_def(&[0]).unwrap().transforms, None);
     }
 
     #[test]

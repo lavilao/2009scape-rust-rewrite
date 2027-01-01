@@ -4,7 +4,10 @@ Native quest 36 implements the original eight-specimen collection from
 pinned 2009scape/2009scape, GitLab commit
 88f3482b0f86f9d8e22bab6172950c664d512d33. Only source text and JSON
 configuration were read from the existing source-only bare repository
-/tmp/rs530-barbarian-text. No cache, media or music was fetched.
+/tmp/rs530-barbarian-text. The initial implementation read no cache or media.
+The later boiler-anchor check used only selected terrain, scenery placements
+and scenery definitions from the pinned cache. No music, sound or model
+archives were fetched.
 
 ## Playable route
 
@@ -20,7 +23,7 @@ stores sell empty pots and tinderboxes. Collect logs through Woodcutting or
 acquire any of the six supported log types.
 
 Use a vinegar jug on an empty pot, then the whole bone on the vinegar pot.
-At the **pot boiler (3359,3505)**, add logs, place a bone in vinegar, light the
+At the **pot boiler (3360,3505)**, add logs, place a bone in vinegar, light the
 logs with a carried tinderbox, wait, then remove the polished bone and empty
 pot. The menu consumes the first supported carried logs / vinegar specimen
 in source recipe order. Carry just the specimen you want when selecting a
@@ -111,9 +114,14 @@ not an additional main-quest requirement.
 
 The native scene uses one fixed pot-boiler model 14006 and a stateful menu in
 place of per-player varbit transforms 14005–14009 and item-on-scenery controls.
-Boiler location 3359,3505 is curated native placement: source text/config
-establishes the actions, but not that tile's exact cache geometry. No cache
-geometry was fetched or claimed. Existing native cave collision, lighting,
+The original 530 map places base scenery 14004 at 3360,3505, plane 0,
+shape 10, rotation 0. Its varbit 2046 maps states 0–4 to
+14006,14005,14007,14008,14009. The native boiler now shares that anchor
+and the state-zero model. The original-map check also verifies a short local
+approach through decoded scenery collision. See
+[the boiler reference checkpoint](../validation-rag-boiler-map.md).
+Per-player transformed rendering and item-on-scenery controls remain pending.
+Existing native cave collision, lighting,
 combat max-hit conversion and travel remain the underlying implementation;
 this quest does not establish original map-traversal or cutscene parity.
 

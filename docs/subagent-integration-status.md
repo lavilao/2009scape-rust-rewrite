@@ -84,3 +84,13 @@ Passing focused checks and delivered code do not establish complete regional
 or revision-530 acceptance. Seven broad issues remain open with source,
 geometry, protocol and gameplay work. Rag and Bone Man's wish-list progression
 and additional events remain unsupported by the available pinned content.
+
+## Original boiler anchor follow-up
+
+The parent checked square 52,54 and its used scenery definitions, corrected
+the Rag boiler from 3359,3505 to the original 3360,3505 anchor, and retained
+the original varbit/child metadata in the shared scenery decoder. The batch
+passed 189 protocol, eight Rag server, one client, two anchor/reference and
+one original-map approach checks. See
+[the reference checkpoint](validation-rag-boiler-map.md). This improves the
+delivered Rag integration and leaves its broader regional acceptance open.

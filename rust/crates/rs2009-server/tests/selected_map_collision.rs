@@ -49,3 +49,50 @@ fn selected_maps_export_loc_ids() {
 fn selected_maps_real_definitions_have_no_movement_fallbacks() {
     validation::validate_selected_maps(true);
 }
+
+#[test]
+#[ignore = "requires RS2009_RAG_MAPS selected map and scenery definitions"]
+fn rag_boiler_original_approach_uses_real_scenery_collision() {
+    use rs2009_db::saves::Position;
+    use rs2009_server::movement::{approach, step_allowed, TerrainMap, TileMap};
+    let path = PathBuf::from(std::env::var_os("RS2009_RAG_MAPS").expect("selected cache path"));
+    let cache = DiskCache::open(&path).unwrap();
+    let mut map = TerrainMap::open(&path).unwrap();
+    map.ensure_chunk(52, 54);
+    let locations = cache.locs_chunk(52, 54).unwrap().unwrap();
+    for loc in &locations {
+        assert!(
+            map.has_decoded_loc_definition(loc.obj_id),
+            "missing definition {}",
+            loc.obj_id
+        );
+    }
+    let boiler = Position {
+        x: 3360,
+        y: 3505,
+        plane: 0,
+    };
+    // Missing neighbouring squares stay blocked and cannot supply an alternate route.
+    let from = Position {
+        x: 3362,
+        y: 3503,
+        plane: 0,
+    };
+    assert!(!map.flags(from.x, from.y, 0).blocked);
+    let route = approach(&map, from, boiler).expect("local boiler approach");
+    assert!(!route.is_empty());
+    let mut previous = from;
+    for tile in &route {
+        assert_eq!((tile.x / 64, tile.y / 64), (52, 54));
+        assert!(step_allowed(&map, previous, *tile));
+        previous = *tile;
+    }
+    assert!(
+        previous
+            .x
+            .abs_diff(boiler.x)
+            .max(previous.y.abs_diff(boiler.y))
+            <= 1
+    );
+    assert_ne!(previous, boiler);
+}
