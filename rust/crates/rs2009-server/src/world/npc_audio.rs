@@ -3,6 +3,8 @@ use super::*;
 use rs2009_protocol::npc_combat;
 
 pub(super) enum Event {
+    Hit(packets::NpcHit),
+    Consumed,
     Sound(packets::PositionalEffect),
     Sequence(packets::NpcSequence),
 }
@@ -106,14 +108,77 @@ pub(super) fn death(events: &mut Vec<Event>, npc: &LiveNpc, generation: u64) {
     );
 }
 
+/// Called only at an applied impact, never from HP snapshots.
+pub(super) fn hit(
+    events: &mut Vec<Event>,
+    npc: &LiveNpc,
+    generation: u64,
+    damage: u32,
+    poison: bool,
+) {
+    if poison && damage == 0 {
+        return;
+    }
+    static SERIAL: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    events.push(Event::Hit(packets::NpcHit {
+        index: npc.index,
+        npc_id: npc.npc_id,
+        generation,
+        serial: SERIAL.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        x: npc.position.x,
+        y: npc.position.y,
+        plane: npc.position.plane,
+        primary: (damage as u8, if poison { 2 } else { u8::from(damage != 0) }),
+        secondary: None,
+        health: if npc.hp >= npc.max_hp() {
+            255
+        } else {
+            (i32::from(npc.hp.max(0)) * 255 / i32::from(npc.max_hp().max(1))) as u8
+        },
+    }));
+}
+
 impl WorldState {
     pub(crate) fn npc_generation(&self, index: u16) -> u64 {
         self.npc_generations.get(&index).copied().unwrap_or(0)
     }
 
     pub(super) fn emit_npc_events(&self, events: &mut Vec<Event>) {
-        for event in events.drain(..) {
+        let mut rows = std::mem::take(events);
+        // Pair FIFO impacts in this production batch, with health after both.
+        for i in 0..rows.len() {
+            let Event::Hit(mut first) = rows[i] else {
+                continue;
+            };
+            for row in rows.iter_mut().skip(i + 1) {
+                if let Event::Hit(second) = row {
+                    if (first.index, first.npc_id, first.generation)
+                        == (second.index, second.npc_id, second.generation)
+                    {
+                        first.secondary = Some(second.primary);
+                        first.health = second.health;
+                        *row = Event::Consumed;
+                        break;
+                    }
+                }
+            }
+            rows[i] = Event::Hit(first);
+        }
+        for event in rows {
             match event {
+                Event::Consumed => {}
+                Event::Hit(hit) => {
+                    let frame = hit.frame();
+                    for (name, tx) in &self.sessions {
+                        if self.players.get(name).is_some_and(|p| {
+                            p.position.plane == hit.plane
+                                && p.position.x.abs_diff(hit.x) <= 48
+                                && p.position.y.abs_diff(hit.y) <= 48
+                        }) {
+                            let _ = tx.send(frame.clone());
+                        }
+                    }
+                }
                 Event::Sound(effect) => self.broadcast_positional_effect(effect),
                 Event::Sequence(action) => {
                     let position = Position {

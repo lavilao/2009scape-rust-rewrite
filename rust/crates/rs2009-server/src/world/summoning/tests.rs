@@ -267,7 +267,26 @@ fn combat_assist_requires_multi_and_uses_world_death_path() {
     w.attach_session(NAME, tx);
     while rx.try_recv().is_ok() {}
     w.step_tick();
-    let sounds: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok())
+    let emitted: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    let hit = emitted
+        .iter()
+        .find_map(|f| {
+            (f[0] == packets::OPCODE_NPC_HIT)
+                .then(|| packets::NpcHit::decode(&f[1..]))
+                .flatten()
+        })
+        .unwrap();
+    assert_eq!((hit.index, hit.generation, hit.health), (index, 0, 0));
+    assert!(
+        hit.secondary.is_some(),
+        "owner and familiar FIFO hits share primary/secondary"
+    );
+    assert_eq!(
+        u16::from(hit.primary.0) + u16::from(hit.secondary.unwrap().0),
+        4
+    );
+    let sounds: Vec<_> = emitted
+        .into_iter()
         .filter(|f| f[0] == packets::OPCODE_POSITIONAL_EFFECT)
         .map(|f| packets::PositionalEffect::decode(&f[1..]).unwrap().sound)
         .collect();

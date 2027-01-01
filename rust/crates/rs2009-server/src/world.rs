@@ -3041,7 +3041,15 @@ impl WorldState {
                     } else {
                         0
                     };
+                    let dmg = dmg.min(i32::from(npc.hp.max(0)));
                     npc.hp -= dmg as i16;
+                    npc_audio::hit(
+                        &mut npc_events,
+                        npc,
+                        self.npc_generations.get(&npc.index).copied().unwrap_or(0),
+                        dmg as u32,
+                        true,
+                    );
                     npc.poison_severity -= 1;
                     if npc.poison_severity == 0 {
                         npc.poison_ticks = 0;
@@ -3235,6 +3243,7 @@ impl WorldState {
                 player.combat_target = None;
                 continue;
             }
+            let mut split_hits = None;
             let (style, skill, cast, dmg, weapon_poison) = if let Some(hit) = pending_hit {
                 (
                     CombatStyle::Magic(0),
@@ -3444,6 +3453,11 @@ impl WorldState {
                     }
                     chat.push((name.clone(), format!("You use {}!", spec.label())));
                 }
+                if matches!(special, Some(Special::Puncture | Special::Snapshot))
+                    || shot.is_some_and(|s| s.arrows == 2)
+                {
+                    split_hits = Some(hits);
+                }
                 let dmg = if cast.is_some() || shot.is_some() || special.is_some() {
                     (hits[0] + hits[1]).min(npc.hp.max(0) as u32)
                 } else {
@@ -3528,12 +3542,29 @@ impl WorldState {
                     npc_audio::outcome(dmg, cast),
                     cast.is_none(),
                 );
+                let before = npc.hp.max(0) as u32;
+                let landed = dmg.min(before);
                 npc.hp -= dmg as i16;
                 if npc_id == 2285 && player.appearance.gender == 0 && npc.hp <= 0 {
                     npc.hp = 21;
                 }
+                if matches!(
+                    npc_audio::outcome(dmg, cast),
+                    npc_audio::ImpactOutcome::Damage(_)
+                ) {
+                    if let Some(hits) = split_hits {
+                        let first = hits[0].min(landed);
+                        npc_audio::hit(&mut npc_events, npc, generation, first, false);
+                        if before > first {
+                            npc_audio::hit(&mut npc_events, npc, generation, landed - first, false);
+                        }
+                    } else {
+                        npc_audio::hit(&mut npc_events, npc, generation, landed, false);
+                    }
+                }
                 if player.follower.is_some() && (npc_id != 667 || player.crest_trial.mask == 15) {
                     if let Some(hit) = summoning::assist(player, npc, tick, rand::random()) {
+                        npc_audio::hit(&mut npc_events, npc, generation, hit.damage, false);
                         npc_audio::sound(&mut npc_events, hit.npc_id, hit.position, 0);
                         npc_audio::impact(
                             &mut npc_events,

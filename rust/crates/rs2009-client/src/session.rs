@@ -401,6 +401,7 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
         packets::OPCODE_NPC_REMOVE => packets::decode_npc_remove(payload)
             .ok()
             .map(SessionEvent::NpcRemove),
+        packets::OPCODE_NPC_HIT => packets::NpcHit::decode(payload).map(SessionEvent::NpcHit),
         packets::OPCODE_NPC_SEQUENCE => {
             packets::NpcSequence::decode(payload).map(SessionEvent::NpcSequence)
         }
@@ -677,4 +678,24 @@ mod tests {
     fn unknown_opcode_is_ignored() {
         assert!(decode_event(200, &[1, 2, 3]).is_none());
     }
+}
+
+#[test]
+fn npc_hit_decodes_explicit_transport() {
+    let hit = packets::NpcHit {
+        index: 7,
+        npc_id: 1,
+        generation: 8,
+        serial: 17,
+        x: 3200,
+        y: 3200,
+        plane: 0,
+        primary: (0, 0),
+        secondary: Some((2, 2)),
+        health: 127,
+    };
+    let frame = hit.frame();
+    assert!(
+        matches!(decode_event(frame[0], &frame[1..]), Some(SessionEvent::NpcHit(h)) if h == hit)
+    );
 }

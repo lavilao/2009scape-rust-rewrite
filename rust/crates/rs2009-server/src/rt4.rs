@@ -206,6 +206,10 @@ pub async fn serve(
                             if let Some(effect) = packets::PositionalEffect::decode(&frame[1..]) {
                                 zones::sound(state.scene, effect, &mut out)?;
                             }
+                        } else if frame.first() == Some(&packets::OPCODE_NPC_HIT) {
+                            if let Some(hit) = packets::NpcHit::decode(&frame[1..]) {
+                                state.npcs.hit(&*world.read().await, state.scene.tile, hit, &mut out)?;
+                            }
                         } else if frame.first() == Some(&packets::OPCODE_NPC_SEQUENCE) {
                             if let Some(action) = packets::NpcSequence::decode(&frame[1..]) {
                                 state.npcs.event(&*world.read().await, state.scene.tile, cache.as_deref(), action, &mut out)?;
