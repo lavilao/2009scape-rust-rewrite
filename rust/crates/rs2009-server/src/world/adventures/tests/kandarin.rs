@@ -128,7 +128,7 @@ fn corrected_rewards_retry_with_space_and_survive_relogin_without_duplicates() {
         (210, 1, &[(1506, 1), (1505, 1)], &[(MINING, 2425)]),
         (
             51,
-            2,
+            1,
             &[(1601, 2), (2357, 2), (299, 40)],
             &[(ATTACK, 13750), (STRENGTH, 13750)],
         ),
