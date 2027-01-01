@@ -2,7 +2,6 @@
 //! Keep 61700–61769 for scenery and 61770–61799 for native quest actors.
 use super::*;
 
-const PRIEST_IN_PERIL: u8 = 204;
 const NATURE_SPIRIT: u8 = 40;
 const HAUNTED_MINE: u8 = 42;
 const BIOHAZARD: u8 = 50;
@@ -17,9 +16,6 @@ const fn trufitus(text: &'static str) -> Step {
 }
 const fn kangai(text: &'static str) -> Step {
     talk(846, "Kangai Mau", 2787, 3184, text)
-}
-const fn drezel(text: &'static str) -> Step {
-    talk(7707, "Drezel", 3439, 3486, text)
 }
 const fn doctor(text: &'static str) -> Step {
     talk(61770, "Dr Fenkenstrain", 3548, 3553, text)
@@ -82,20 +78,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         inspect(61708, "Display cabinet", 2648, 3327, "Retrieve the totem and wrap it in the spare packing cloth.").trade(&[], &[(1857, 1)]),
         kangai("The carving is back where it belongs. Tonight we celebrate.").trade(&[(1857, 1)], &[]),
     ]).gates(0, &[], &[(THIEVING, 21)]),
-    quest(NATURE_SPIRIT, "Nature Spirit", 2, &[(CRAFTING, 3_000), (HITPOINTS, 2_000), (DEFENCE, 2_000)], &[], &[
-        drezel("Food spoils on the swamp road. Find the hermit Filliman at his grotto."),
-        inspect(61709, "Grotto bridge", 3440, 3336, "Under a washing bowl lies a mirror, still bright despite the mud."),
-        talk(61772, "Filliman Tarlock", 3441, 3338, "I cast no reflection! Read my diary. There must be a way to help."),
-        inspect(61710, "Hermit's journal", 3445, 3337, "A spirit needs a gift of nature, a blessing of faith and a willing soul."),
-        drezel("Take my blessing. Use it to coax new life from a rotting log."),
-        inspect(61711, "Rotting swamp log", 3447, 3401, "Cast bloom and pluck a fresh mushroom from the bark."),
-        inspect(61712, "Three stone pedestals", 3437, 3335, "Place the fungus and blessing on two stones. Stand on the last one."),
-        talk(1051, "Nature Spirit", 3443, 3333, "I'll bless the sickle. Fill the pouch and draw a ghast into the light."),
-        defeat(1052, "Ghast", 3420, 3442, "The first ghast dissolves. A second stirs southeast of the road."),
-        defeat(1052, "Ghast", 3429, 3436, "The second ghast falls. Look east for the last of the three."),
-        defeat(1052, "Ghast", 3439, 3437, "The last ghast vanishes and the mist lifts from the path."),
-        drezel("The swamp road is safe again. You can travel south through Morytania."),
-    ]).gates(0, &[PRIEST_IN_PERIL], &[]),
+    super::nature_spirit::QUEST,
     quest(41, "Creature of Fenkenstrain", 2, &[(THIEVING, 1_000)], &[], &[
         talk(61773, "Town crier", 3495, 3495, "Read the doctor's notice in Canifis. His last assistant has vanished."),
         doctor("My patient needs a new conductor. Start with the notes in the library."),
@@ -266,7 +249,7 @@ mod tests {
         assert_eq!(route(42).xp, &[(STRENGTH, 22_000)]);
         assert_eq!(route(43).xp, &[(SLAYER, 5_000)]);
         assert_eq!(route(47).xp, &[(STRENGTH, 10_000)]);
-        assert_eq!(route(40).requires, &[PRIEST_IN_PERIL]);
+        assert_eq!(route(40).requires, &[3, 204]);
         assert_eq!(route(41).xp, &[(THIEVING, 1000)]);
         assert_eq!(route(42).items, &[(4081, 1)]);
         assert_eq!(route(43).requires, &[HAUNTED_MINE]);
@@ -287,6 +270,9 @@ mod tests {
         let mut sites = BTreeSet::new();
         let mut tiles = BTreeSet::new();
         for q in QUESTS {
+            if q.id == NATURE_SPIRIT {
+                continue;
+            }
             assert!(q.steps.len() < 100);
             assert_eq!(q.steps[0].kind, Kind::Talk);
             let last = q.steps.last().unwrap();

@@ -173,6 +173,7 @@ mod islands;
 mod kandarin;
 pub mod lost_city;
 mod misthalin;
+pub mod nature_spirit;
 pub mod priest_in_peril;
 pub mod recruitment_drive;
 pub mod tears_of_guthix;
@@ -237,6 +238,14 @@ fn index(objects: bool) -> SiteIndex {
         )
         .chain([&family_crest::DEMON])
         .chain(golem::ACTORS.iter().chain(golem::OBJECTS).map(|(s, _)| s))
+        .chain(
+            nature_spirit::ACTORS
+                .iter()
+                .chain(nature_spirit::OBJECTS)
+                .map(|(s, _)| s),
+        )
+        .chain([&nature_spirit::REVEALED])
+        .chain(nature_spirit::TRANSFORMS.iter())
         .chain(
             tears_of_guthix::ACTORS
                 .iter()

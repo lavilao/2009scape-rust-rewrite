@@ -95,6 +95,9 @@ pub struct Player {
     pub(crate) gertrude: rs2009_db::saves::GertrudeCat,
     pub(crate) lost_city: rs2009_db::saves::LostCity,
     pub(crate) priest_in_peril: rs2009_db::saves::PriestInPeril,
+    pub(crate) nature_spirit: rs2009_db::saves::NatureSpiritState,
+    pub(crate) nature_spirit_dialogue_generation: u64,
+    pub(crate) nature_spirit_ghast: Option<(u16, u64)>,
     pub(crate) family_crest: rs2009_db::saves::FamilyCrest,
     pub(crate) golem: rs2009_db::saves::Golem,
     pub(crate) golem_trial: crate::world::adventures::golem::Encounter,
@@ -187,6 +190,7 @@ impl Player {
         let xp = save.xp.map(|x| x.max(0) as u32);
         // Condensed legacy stages do not certify any original quest objective.
         let mut save = save.clone();
+        Self::migrate_nature_spirit(&mut save);
         if !save.death_plateau.source_stages {
             save.quests.retain(|&(id, stage)| id != 20 || stage == 100);
             save.death_plateau.source_stages = true;
@@ -373,6 +377,9 @@ impl Player {
             family_crest: save.family_crest.clone(),
             golem: save.golem.clone(),
             golem_trial: Default::default(),
+            nature_spirit: save.nature_spirit.clone(),
+            nature_spirit_dialogue_generation: 0,
+            nature_spirit_ghast: None,
             crest_trial: Default::default(),
             priest_dialogue_generation: 0,
             lost_spirit: None,
@@ -481,6 +488,7 @@ impl Player {
             priest_in_peril: self.priest_in_peril.clone(),
             family_crest: self.family_crest.clone(),
             golem: self.golem.clone(),
+            nature_spirit: self.nature_spirit.clone(),
             recruitment_drive: self.recruitment_drive.clone(),
             troll_stronghold: self.troll_stronghold.clone(),
             heroes: self.heroes.clone(),
@@ -565,7 +573,7 @@ impl Player {
         ) {
             return true;
         }
-        if matches!(item_id, 8951 | 13650) {
+        if matches!(item_id, 8951 | 13650 | 2958) {
             return true;
         }
         if matches!(item_id, rs2009_protocol::activities::DUST | 445)

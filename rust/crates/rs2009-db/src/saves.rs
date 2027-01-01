@@ -285,6 +285,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub golem: Golem,
     #[serde(default)]
+    pub nature_spirit: NatureSpiritState,
+    #[serde(default)]
     pub recruitment_drive: RecruitmentDrive,
     #[serde(default)]
     pub troll_stronghold: TrollStronghold,
@@ -575,6 +577,7 @@ impl Default for PlayerSave {
             priest_in_peril: PriestInPeril::default(),
             family_crest: FamilyCrest::default(),
             golem: Golem::default(),
+            nature_spirit: NatureSpiritState::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
             heroes: Heroes::default(),
@@ -1172,4 +1175,13 @@ mod golem_tests {
         let legacy: PlayerSave = serde_json::from_value(value).unwrap();
         assert_eq!(legacy.golem, Golem::default());
     }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NatureSpiritState {
+    pub source_stages: bool,
+    pub fungus_placed: bool,
+    pub card_placed: bool,
+    pub ghasts_killed: u8,
 }

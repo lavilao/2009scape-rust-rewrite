@@ -109,7 +109,7 @@ fn every_route_uses_world_actions_and_pays_once() {
     for q in adventures::all().filter(|q| {
         !matches!(
             q.id,
-            19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204 | 207
+            19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 40 | 204 | 207
         )
     }) {
         let p = w.players.get_mut(USER).unwrap();
@@ -556,7 +556,6 @@ fn verified_quest_rewards_apply_the_world_rate_and_survive_relogin() {
     p.quest_points = 1;
     let rewards: &[(u8, &[(usize, u32)])] = &[
         (22, &[(PRAYER, 2000), (HERBLORE, 2000), (AGILITY, 2000)]),
-        (40, &[(CRAFTING, 6000), (HITPOINTS, 4000), (DEFENCE, 4000)]),
         (42, &[(STRENGTH, 44_000)]),
         (43, &[(SLAYER, 10_000)]),
         (
