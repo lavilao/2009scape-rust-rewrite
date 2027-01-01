@@ -218,7 +218,7 @@ impl State {
             }
             Command::UseItem { used, target } => {
                 use rt4::item_use::{ItemRef, UseWithItem, INVENTORY_HASH, OPCODE};
-                if used == target {
+                if used == target || used >= 28 || target >= 28 {
                     return None;
                 }
                 let item = |slot| {
@@ -587,6 +587,39 @@ mod tests {
         assert!(state
             .encode(Command::UseItem { used: 0, target: 1 })
             .is_none());
+    }
+
+    #[test]
+    fn item_on_item_rejects_views_outside_original_backpack() {
+        let mut state = State::default();
+        for outside in [28, 255] {
+            state.inventory = vec![
+                InvItemView {
+                    slot: 0,
+                    item_id: 7810,
+                    amount: 1,
+                    name: String::new(),
+                },
+                InvItemView {
+                    slot: outside,
+                    item_id: 1931,
+                    amount: 1,
+                    name: String::new(),
+                },
+            ];
+            assert!(state
+                .encode(Command::UseItem {
+                    used: 0,
+                    target: outside
+                })
+                .is_none());
+            assert!(state
+                .encode(Command::UseItem {
+                    used: outside,
+                    target: 0
+                })
+                .is_none());
+        }
     }
 
     #[test]

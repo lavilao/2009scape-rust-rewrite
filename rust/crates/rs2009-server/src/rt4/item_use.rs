@@ -8,7 +8,7 @@ pub(super) fn interact(w: &mut WorldState, name: &str, data: &[u8]) -> Result<()
         return Ok(());
     };
     let current_slot = |item: ItemRef| {
-        if item.interface_hash != INVENTORY_HASH {
+        if item.interface_hash != INVENTORY_HASH || item.slot >= 28 {
             return None;
         }
         let slot = u8::try_from(item.slot).ok()?;
@@ -134,6 +134,45 @@ mod tests {
             assert_eq!(w.players[USER].inventory, before);
         }
         command(&mut w, "absent", 27, &request().encode(), None).unwrap();
+    }
+
+    #[test]
+    fn rt4_item_use_rejects_outside_backpack_even_when_storage_has_extra_rows() {
+        for slot in [28u16, 255, 256] {
+            for used_side in [true, false] {
+                let mut w = world();
+                let mut r = request();
+                r.used.item_id = 52;
+                r.target.item_id = 314;
+                let outside = if used_side {
+                    &mut r.used
+                } else {
+                    &mut r.target
+                };
+                outside.slot = slot;
+                let filler = ItemStack { id: 995, amount: 1 };
+                let inventory = &mut w.players.get_mut(USER).unwrap().inventory;
+                *inventory = vec![
+                    ItemStack { id: 52, amount: 30 },
+                    ItemStack {
+                        id: 314,
+                        amount: 30,
+                    },
+                    ItemStack { id: 53, amount: 1 },
+                ];
+                inventory.resize(usize::from(slot) + 1, filler);
+                inventory[usize::from(slot)] = ItemStack {
+                    id: outside.item_id,
+                    amount: 30,
+                };
+                let before = inventory.clone();
+                command(&mut w, USER, 27, &r.encode(), None).unwrap();
+                assert_eq!(
+                    w.players[USER].inventory, before,
+                    "slot {slot}, used {used_side}"
+                );
+            }
+        }
     }
 
     #[test]

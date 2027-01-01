@@ -26,14 +26,15 @@ The fixed payload contains 16 bytes and has no variable-length prefix.
 
 The server supports backpack interface 149, child zero, for both references.
 It validates both currently occupied slot IDs and positive quantities before
-calling a recipe. Slots must fit the native representation without truncation.
+calling a recipe. Slots must be below the original backpack capacity of 28, even when malformed
+saved storage contains extra rows.
 A same-slot request, foreign interface or stale/forged reference cannot consume
 items. Truncated and oversized payloads are errors before any state mutation.
 Replaying a consumed recipe packet cannot consume its output items.
 Requests with remaining matching inputs can perform another normal recipe
 step. No once-per-session or once-ever crafting restriction is added.
 
-The client reads current slot IDs when encoding. Empty, absent and same-slot
+The client reads current slot IDs when encoding. Empty, absent, out-of-backpack and same-slot
 references produce no packet. Recipe eligibility and output allocation continue
 through the existing authoritative world code.
 
@@ -76,3 +77,24 @@ the added functionality and does not claim a second complete workspace run.
 Other interface containers, use-on-NPC, use-on-scenery and use-on-ground-item
 requests remain outside this adapter. The RT4 transport still has broader
 interface, mask and gameplay gaps. Issue 105 remains open.
+
+## Backpack boundary follow-up
+
+A regression added after the complete 1f01861 workspace checkpoint reproduced
+an out-of-backpack request reaching a recipe when malformed saved inventory
+contained extra matching rows. The previous absent-slot test did not cover
+that state. Opcode 27 now rejects both slot references at 28 and above before
+entering the shared recipe path. The client also rejects such references even
+when its item views contain matching positive stacks.
+
+The server regression checks each reference at 28, 255 and 256 with a populated
+oversized inventory and existing stack recipes. The client regression checks
+both reference orders at 28 and 255. Ordinary matching stack recipes remain
+repeatable while supplies remain. The original packet layout is unchanged.
+
+The corrected follow-up passed all 31 server RT4 tests and the complete
+292-test client library, with 26 optional client cases ignored. All three
+independent Java packet fixtures matched. Formatting and whitespace checks
+passed. The new oversized-storage regression failed before the server fix,
+then passed with both reference positions checked. The complete 1,214-test
+workspace checkpoint predates this small correction.
