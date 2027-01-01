@@ -124,7 +124,7 @@ all native rewards, lamp threshold65, chosen item representations or equal
 fragment probabilities. Outfits/broav grouped at completion and one-third
 fragment probabilities remain documented native choices.
 
-WGS270QP is retained. The current native dependency fixture reaches146QP before WGS after the Waterfall correction,
+WGS270QP is retained. The current native dependency fixture reaches147QP before WGS after the Waterfall and Rag and Bone Man corrections,
 leaving124 missing. New global packages may change that total; lowering270 is
 not a parity fix. Missing global packages in the audit snapshot were RFD,
 Mourning's EndsII,Swan Song,Path of Glouphrie,Summer's End,Legends' Quest,Dream
@@ -161,7 +161,7 @@ displayed and charged cannon pricing, source-shop quest and proximity gates,
 backpack-only staff consumption, bank delivery, replay and persistence. The
 client journal regression passed. The full validation history and remaining
 scope are recorded in docs/validation-family-tears-kandarin.md. WGS remains
-unreachable through the available146QP dependency fixture at its retained270QP
+unreachable through the available147QP dependency fixture at its retained270QP
 gate, and the source implementation itself is inactive and incomplete. This
 batch therefore leaves issue80 open.
 

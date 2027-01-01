@@ -464,9 +464,6 @@ fn nature_spirit_bloom_no_prayer_failed_location_bank_recovery_and_last_charge_f
     w.players.get_mut(U).unwrap().position = tile(3200, 3200);
     w.nature_spirit_tick();
     assert!(w.players[U].nature_spirit_ghast.is_none());
-    assert!(w.npcs.iter().any(|n| n.index == index && !n.alive()));
-    w.prepare_npc_impacts();
-    w.step_tick();
     assert!(!w.npcs.iter().any(|n| n.index == index));
     assert_eq!(w.players[U].inventory_count(2958), 0);
 }

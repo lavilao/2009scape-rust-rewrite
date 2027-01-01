@@ -113,6 +113,9 @@ fn lost_city_source_route_real_combat_staff_and_single_reward() {
         }
     }
     assert_eq!(w.players[U].stage(q::ID), 21);
+    assert!(w.npcs.iter().any(|n| n.index == index && !n.alive()));
+    assert!(!w.npc_death_impacts_pending(index));
+    w.step_tick();
     assert!(!w.npcs.iter().any(|n| n.index == index));
     relog(&mut w);
     assert_eq!(w.players[U].stage(q::ID), 21);
@@ -239,6 +242,9 @@ fn lost_city_guardian_logout_escape_and_poison_victory() {
     n.poison_ticks = 1;
     w.step_tick();
     assert_eq!(w.players[U].stage(q::ID), 21);
+    assert_eq!(w.players[U].lost_spirit, Some(index));
+    assert!(!w.npc_death_impacts_pending(index));
+    w.step_tick();
     assert!(w.players[U].lost_spirit.is_none());
 }
 #[test]
