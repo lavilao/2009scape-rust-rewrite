@@ -553,6 +553,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::priest_in_peril::sites(false))
         .chain(adventures::family_crest::sites(false))
         .chain(adventures::golem::sites(false))
+        .chain(adventures::curse_of_zaros::sites(false))
         .chain(adventures::nature_spirit::sites(false))
         .chain(adventures::tears_of_guthix::sites(false))
         .chain(adventures::kandarin_unlocks::sites(false))
@@ -2361,6 +2362,9 @@ impl WorldState {
                 return true;
             }
             if self.kandarin_unlock_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
+            if self.curse_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
             if self.golem_object(username, obj_id, Position { x, y, plane }) {
@@ -6109,6 +6113,9 @@ impl WorldState {
         if self.activity_talk(username, index, npc_id) {
             return true;
         }
+        if self.curse_talk(username, npc_id, npc_pos, index) {
+            return true;
+        }
         if self.golem_talk(username, npc_id, npc_pos, index) {
             return true;
         }
@@ -6472,6 +6479,10 @@ impl WorldState {
             self.kandarin_unlock_reply(username, index, node_id, option);
             return;
         }
+        if quest == 26 {
+            self.curse_reply(username, index, node_id, option);
+            return;
+        }
         if quest == 207 {
             self.golem_reply(username, index, node_id, option);
             return;
@@ -6826,6 +6837,14 @@ impl WorldState {
         };
         let views = player.journal();
         self.send_to(username, &packets::encode_quest_list(&views));
+        self.send_to(
+            username,
+            &packets::CurseOfZarosView {
+                path: player.curse_of_zaros.path,
+                spoken: player.curse_of_zaros.spoken,
+            }
+            .encode(),
+        );
         let g = &player.golem;
         let flags = u8::from(g.letter_read)
             | u8::from(g.notes_read) << 1

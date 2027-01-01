@@ -134,6 +134,7 @@ pub enum Command {
 pub enum SessionEvent {
     TearsView(rs2009_protocol::packets::TearsView),
     GolemView(rs2009_protocol::packets::GolemView),
+    CurseOfZarosView(rs2009_protocol::packets::CurseOfZarosView),
     Music(std::collections::BTreeSet<u16>),
     Options(rs2009_protocol::options::Options),
     Exchange(rs2009_protocol::exchange::Exchange),
@@ -1672,6 +1673,7 @@ struct OtherPlayer {
 pub struct GameState {
     tears_view: Option<rs2009_protocol::packets::TearsView>,
     golem_view: rs2009_protocol::packets::GolemView,
+    curse_of_zaros_view: rs2009_protocol::packets::CurseOfZarosView,
     pub options: rs2009_protocol::options::Options,
     emote_page: usize,
     pub(crate) tutorial_step: Option<u8>,
@@ -1788,6 +1790,7 @@ impl GameState {
         Self {
             tears_view: None,
             golem_view: Default::default(),
+            curse_of_zaros_view: Default::default(),
             tutorial_step: None,
             design: None,
             setup: Default::default(),
@@ -1953,6 +1956,7 @@ impl GameState {
             SessionEvent::Spellbook(book) => self.magic = magic::Panel::new(book),
             SessionEvent::CombatSettings(settings) => self.combat_settings = settings,
             SessionEvent::GolemView(view) => self.golem_view = view,
+            SessionEvent::CurseOfZarosView(view) => self.curse_of_zaros_view = view,
             SessionEvent::TearsView(view) => self.tears_view = view.active.then_some(view),
             SessionEvent::Overlay(id) => self.overlay = id,
             SessionEvent::Skill { skill, level, xp } => {
@@ -2129,6 +2133,7 @@ impl GameState {
     fn reset_npcs(&mut self) {
         self.tears_view = None;
         self.golem_view = Default::default();
+        self.curse_of_zaros_view = Default::default();
         self.npcs.clear();
         self.npc_anims.clear();
         self.npc_corpses.clear();
@@ -5012,6 +5017,25 @@ mod tests {
 
     fn state() -> GameState {
         GameState::new(None, "Test".into(), "tester".into())
+    }
+
+    #[test]
+    fn curse_of_zaros_snapshot_resets_on_session_and_items_offer_equip() {
+        let mut game = state();
+        let view = rs2009_protocol::packets::CurseOfZarosView {
+            path: 2,
+            spoken: 31,
+        };
+        game.handle_event(SessionEvent::CurseOfZarosView(view));
+        assert_eq!(game.curse_of_zaros_view, view);
+        for id in [552, 4250, 4657, 6106, 6107, 6108, 6109, 6110, 6111] {
+            assert_eq!(
+                item_action_for(id),
+                rs2009_protocol::packets::item_action::EQUIP
+            );
+        }
+        game.handle_event(SessionEvent::Disconnected("closed".into()));
+        assert_eq!(game.curse_of_zaros_view, Default::default());
     }
 
     #[test]

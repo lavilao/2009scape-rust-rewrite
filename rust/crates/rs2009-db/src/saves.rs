@@ -287,6 +287,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub nature_spirit: NatureSpiritState,
     #[serde(default)]
+    pub curse_of_zaros: CurseOfZaros,
+    #[serde(default)]
     pub recruitment_drive: RecruitmentDrive,
     #[serde(default)]
     pub troll_stronghold: TrollStronghold,
@@ -578,6 +580,7 @@ impl Default for PlayerSave {
             family_crest: FamilyCrest::default(),
             golem: Golem::default(),
             nature_spirit: NatureSpiritState::default(),
+            curse_of_zaros: CurseOfZaros::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
             heroes: Heroes::default(),
@@ -1184,4 +1187,42 @@ pub struct NatureSpiritState {
     pub fungus_placed: bool,
     pub card_placed: bool,
     pub ghasts_killed: u8,
+}
+
+/// Source miniquest attributes; bits: Valdez, Rennard, Kharrim, Lennissa, Dhalak, Viggora.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CurseOfZaros {
+    pub source_stages: bool,
+    pub path: u8,
+    pub spoken: u8,
+    pub monastery_joined: bool,
+}
+#[cfg(test)]
+mod curse_of_zaros_tests {
+    use super::*;
+    #[test]
+    fn curse_of_zaros_save_roundtrip_and_legacy_default() {
+        let mut save = PlayerSave::default();
+        save.curse_of_zaros = CurseOfZaros {
+            source_stages: true,
+            path: 3,
+            spoken: 63,
+            monastery_joined: true,
+        };
+        let mut value = serde_json::to_value(&save).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PlayerSave>(value.clone())
+                .unwrap()
+                .curse_of_zaros,
+            save.curse_of_zaros
+        );
+        value.as_object_mut().unwrap().remove("curse_of_zaros");
+        assert_eq!(
+            serde_json::from_value::<PlayerSave>(value)
+                .unwrap()
+                .curse_of_zaros,
+            CurseOfZaros::default()
+        );
+    }
 }

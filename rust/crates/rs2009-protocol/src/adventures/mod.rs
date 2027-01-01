@@ -163,6 +163,7 @@ mod items;
 pub mod routes;
 pub use items::{item_label, ITEMS};
 mod asgarnia;
+pub mod curse_of_zaros;
 pub mod death_plateau;
 mod desert;
 pub mod family_crest;
@@ -238,6 +239,12 @@ fn index(objects: bool) -> SiteIndex {
         )
         .chain([&family_crest::DEMON])
         .chain(golem::ACTORS.iter().chain(golem::OBJECTS).map(|(s, _)| s))
+        .chain(
+            curse_of_zaros::ACTORS
+                .iter()
+                .chain(curse_of_zaros::OBJECTS)
+                .map(|(s, _)| s),
+        )
         .chain(
             nature_spirit::ACTORS
                 .iter()

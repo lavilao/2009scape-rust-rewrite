@@ -99,6 +99,8 @@ pub struct Player {
     pub(crate) nature_spirit_dialogue_generation: u64,
     pub(crate) nature_spirit_ghast: Option<(u16, u64)>,
     pub(crate) family_crest: rs2009_db::saves::FamilyCrest,
+    pub(crate) curse_of_zaros: rs2009_db::saves::CurseOfZaros,
+    pub(crate) curse_menu: Option<crate::world::adventures::curse_of_zaros::Menu>,
     pub(crate) golem: rs2009_db::saves::Golem,
     pub(crate) golem_trial: crate::world::adventures::golem::Encounter,
     pub(crate) crest_trial: crate::world::adventures::family_crest::Encounter,
@@ -191,6 +193,7 @@ impl Player {
         // Condensed legacy stages do not certify any original quest objective.
         let mut save = save.clone();
         Self::migrate_nature_spirit(&mut save);
+        Self::migrate_curse_of_zaros(&mut save);
         if !save.death_plateau.source_stages {
             save.quests.retain(|&(id, stage)| id != 20 || stage == 100);
             save.death_plateau.source_stages = true;
@@ -375,6 +378,8 @@ impl Player {
             lost_city: save.lost_city.clone(),
             priest_in_peril: save.priest_in_peril.clone(),
             family_crest: save.family_crest.clone(),
+            curse_of_zaros: save.curse_of_zaros.clone(),
+            curse_menu: None,
             golem: save.golem.clone(),
             golem_trial: Default::default(),
             nature_spirit: save.nature_spirit.clone(),
@@ -487,6 +492,7 @@ impl Player {
             lost_city: self.lost_city.clone(),
             priest_in_peril: self.priest_in_peril.clone(),
             family_crest: self.family_crest.clone(),
+            curse_of_zaros: self.curse_of_zaros.clone(),
             golem: self.golem.clone(),
             nature_spirit: self.nature_spirit.clone(),
             recruitment_drive: self.recruitment_drive.clone(),

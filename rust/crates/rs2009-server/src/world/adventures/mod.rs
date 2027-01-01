@@ -1,4 +1,5 @@
 //! Regional objectives use the existing journal, NPC, object and dialogue packets.
+pub(crate) mod curse_of_zaros;
 pub(super) mod death_plateau;
 pub(crate) mod family_crest;
 pub(super) mod gertrude;
@@ -30,7 +31,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
         .filter(|q| {
             !matches!(
                 q.id,
-                19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 40 | 204 | 207
+                19 | 20 | 21 | 22 | 23 | 24 | 26 | 27 | 28 | 31 | 32 | 40 | 204 | 207
             )
         })
         .flat_map(|q| q.steps)
@@ -47,6 +48,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
         .chain(kandarin_unlocks::sites(objects))
         .chain(family_crest::sites(objects))
         .chain(golem::sites(objects))
+        .chain(curse_of_zaros::sites(objects))
         .chain(nature_spirit::sites(objects))
         .chain(tears_of_guthix::sites(objects))
         .filter(move |(id, pos)| seen_sites.insert((*id, pos.x, pos.y, pos.plane)))
@@ -61,6 +63,7 @@ pub(super) fn on_site(id: u16, pos: Position) -> bool {
         || priest_in_peril::sites(false).any(|s| s == (id, pos))
         || family_crest::sites(false).any(|s| s == (id, pos))
         || golem::sites(false).any(|s| s == (id, pos))
+        || curse_of_zaros::sites(false).any(|s| s == (id, pos))
         || nature_spirit::sites(false).any(|s| s == (id, pos))
         || tears_of_guthix::sites(false).any(|s| s == (id, pos))
         || witch_house::sites(false).any(|s| s == (id, pos))
@@ -268,7 +271,7 @@ impl WorldState {
             .filter(|q| {
                 !matches!(
                     q.id,
-                    19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 40 | 204 | 207
+                    19 | 20 | 21 | 22 | 23 | 24 | 26 | 27 | 28 | 31 | 32 | 40 | 204 | 207
                 )
             })
             .filter_map(|q| {
@@ -292,7 +295,7 @@ impl WorldState {
                 for q in adventures::all().filter(|q| {
                     !matches!(
                         q.id,
-                        19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 40 | 204 | 207
+                        19 | 20 | 21 | 22 | 23 | 24 | 26 | 27 | 28 | 31 | 32 | 40 | 204 | 207
                     )
                 }) {
                     let i = p.stage(q.id) as usize;
@@ -367,7 +370,7 @@ impl WorldState {
         choice: usize,
         select: impl FnOnce(usize) -> usize,
     ) {
-        if matches!(q.id, 19 | 22 | 31 | 32 | 40 | 204 | 207) {
+        if matches!(q.id, 19 | 22 | 26 | 31 | 32 | 40 | 204 | 207) {
             return;
         }
         let p = self.players.get_mut(user).unwrap();

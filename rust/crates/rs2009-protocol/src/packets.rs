@@ -2045,3 +2045,42 @@ mod golem_view_tests {
         }
     }
 }
+
+/// Private source miniquest journal state (path and six independently heard stories).
+pub const OPCODE_CURSE_OF_ZAROS_VIEW: u8 = 137;
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct CurseOfZarosView {
+    pub path: u8,
+    pub spoken: u8,
+}
+impl CurseOfZarosView {
+    pub fn encode(self) -> Vec<u8> {
+        vec![
+            OPCODE_CURSE_OF_ZAROS_VIEW,
+            self.path.min(3),
+            self.spoken & 63,
+        ]
+    }
+    pub fn decode(payload: &[u8]) -> Option<Self> {
+        match payload {
+            &[path, spoken] if path <= 3 && spoken <= 63 => Some(Self { path, spoken }),
+            _ => None,
+        }
+    }
+}
+#[cfg(test)]
+mod curse_of_zaros_view_tests {
+    use super::*;
+    #[test]
+    fn curse_of_zaros_view_strict_roundtrip() {
+        for path in 0..=3 {
+            for spoken in 0..=63 {
+                let view = CurseOfZarosView { path, spoken };
+                assert_eq!(CurseOfZarosView::decode(&view.encode()[1..]), Some(view));
+            }
+        }
+        for payload in [&[][..], &[0][..], &[4, 0][..], &[0, 64][..], &[0, 0, 0][..]] {
+            assert!(CurseOfZarosView::decode(payload).is_none());
+        }
+    }
+}
