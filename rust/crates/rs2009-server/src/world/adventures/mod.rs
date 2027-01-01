@@ -13,6 +13,7 @@ pub(super) mod links;
 pub(super) mod lost_city;
 pub(crate) mod nature_spirit;
 pub(super) mod priest_in_peril;
+pub(crate) mod rag_and_bone_man;
 pub(crate) mod recruitment_drive;
 pub(crate) mod tears_of_guthix;
 pub(crate) mod tribal_totem;
@@ -46,6 +47,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
                     | 29
                     | 31
                     | 32
+                    | 36
                     | 38
                     | 39
                     | 40
@@ -71,6 +73,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
         .chain(golem::sites(objects))
         .chain(digsite::sites(objects))
         .chain(tribal_totem::sites(objects))
+        .chain(rag_and_bone_man::sites(objects))
         .chain(barbarian_training::sites(objects))
         .chain(curse_of_zaros::sites(objects))
         .chain(nature_spirit::sites(objects))
@@ -88,6 +91,7 @@ pub(super) fn on_site(id: u16, pos: Position) -> bool {
         || family_crest::sites(false).any(|s| s == (id, pos))
         || golem::sites(false).any(|s| s == (id, pos))
         || digsite::sites(false).any(|s| s == (id, pos))
+        || rag_and_bone_man::sites(false).any(|s| s == (id, pos))
         || tribal_totem::sites(false).any(|s| s == (id, pos))
         || barbarian_training::sites(false).any(|s| s == (id, pos))
         || curse_of_zaros::sites(false).any(|s| s == (id, pos))
@@ -310,6 +314,7 @@ impl WorldState {
                         | 29
                         | 31
                         | 32
+                        | 36
                         | 38
                         | 39
                         | 40
@@ -350,6 +355,7 @@ impl WorldState {
                             | 29
                             | 31
                             | 32
+                            | 36
                             | 38
                             | 39
                             | 40
@@ -432,7 +438,7 @@ impl WorldState {
     ) {
         if matches!(
             q.id,
-            19 | 22 | 26 | 29 | 31 | 32 | 38 | 39 | 40 | 68 | 204 | 207
+            19 | 22 | 26 | 29 | 31 | 32 | 36 | 38 | 39 | 40 | 68 | 204 | 207
         ) {
             return;
         }

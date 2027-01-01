@@ -70,19 +70,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         talk(2581, "Queen Ellamaria", 3228, 3478, "Return the trolley and hear what the king thought."),
     ]).gates(0, &[], &[(FARMING, 25)]),
 
-    quest(36, "Rag and Bone Man", 1, &[(COOKING, 500), (PRAYER, 500)], &[], &[
-        talk(3670, "Odd Old Man", 3360, 3505, "Ask the collector which bones are missing from his sack."),
-        defeat(100, "Goblin", 3247, 3234, "Keep the skull of a goblin from east of Lumbridge."),
-        defeat(5168, "Ram", 3207, 3260, "Collect a ram skull from the sheep pen."),
-        defeat(87, "Giant rat", 3241, 3531, "Take a giant rat bone north of Varrock."),
-        defeat(89, "Unicorn", 3289, 3349, "Find a unicorn bone south of Varrock."),
-        defeat(106, "Black bear", 2968, 3480, "Collect bear ribs from the woods near Ice Mountain."),
-        defeat(1828, "Giant frog", 3216, 3176, "Collect a big frog leg in Lumbridge Swamp."),
-        defeat(78, "Giant bat", 3401, 3491, "Collect a giant bat wing on the road to the temple."),
-        defeat(132, "Monkey", 2867, 3163, "Collect a monkey paw on Karamja."),
-        inspect(61625, "Bone boiler", 3359, 3505, "Boil all eight specimens in vinegar at the collector's hut."),
-        talk(3670, "Odd Old Man", 3360, 3505, "Deliver the clean specimens and listen to the sack."),
-    ]),
+    super::rag_and_bone_man::QUEST,
 
     quest(37, "A Tail of Two Cats", 2, &[], &[(6543, 1), (6543, 1), (6544, 1)], &[
         talk(2655, "Unferth", 2916, 3558, "Help Unferth find Bob, his wandering cat."),
@@ -138,7 +126,7 @@ mod tests {
                     assert!((2..=4).contains(&s.answers.len()));
                     assert!(s.correct < s.answers.len());
                 }
-                if s.kind == Kind::Inspect && !matches!(q.id, 27 | 28 | 31 | 32 | 204) {
+                if s.kind == Kind::Inspect && !matches!(q.id, 27 | 28 | 31 | 32 | 36 | 204) {
                     assert!((61600..61660).contains(&s.id));
                 }
             }

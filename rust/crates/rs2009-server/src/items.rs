@@ -150,6 +150,21 @@ impl ItemDefs {
         ] {
             defs.defs.insert(def.id, def);
         }
+        for id in (7810..=7829).chain([7854, 7855, 7856, 7908, 7909, 7910]) {
+            if let Some(name) = rs2009_protocol::adventures::rag_and_bone_man::item_name(id) {
+                let mut def = ItemDef::plain(id, name);
+                if id == 7810 {
+                    def.shop_price = 1;
+                }
+                defs.defs.insert(id, def);
+            }
+        }
+        for (id, name, price) in [(1931, "Empty pot", 1), (1935, "Jug", 1)] {
+            defs.defs.entry(id).or_insert_with(|| ItemDef {
+                shop_price: price,
+                ..ItemDef::plain(id, name)
+            });
+        }
         defs.add_cape_defs();
         for &(id, label, slot) in rs2009_protocol::adventures::ITEMS {
             defs.defs.entry(id).or_insert_with(|| ItemDef {
@@ -286,6 +301,21 @@ impl ItemDefs {
                 }
                 defs.defs.insert(def.id, def);
             }
+        }
+        for id in (7810..=7829).chain([7854, 7855, 7856, 7908, 7909, 7910]) {
+            if let Some(name) = rs2009_protocol::adventures::rag_and_bone_man::item_name(id) {
+                let mut def = ItemDef::plain(id, name);
+                if id == 7810 {
+                    def.shop_price = 1;
+                }
+                defs.defs.insert(id, def);
+            }
+        }
+        for (id, name, price) in [(1931, "Empty pot", 1), (1935, "Jug", 1)] {
+            defs.defs.entry(id).or_insert_with(|| ItemDef {
+                shop_price: price,
+                ..ItemDef::plain(id, name)
+            });
         }
         defs.add_cape_defs();
         defs.insert(ItemDef::plain(62250, "Guthix experience lamp"));

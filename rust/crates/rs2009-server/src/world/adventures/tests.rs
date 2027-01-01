@@ -120,6 +120,7 @@ fn every_route_uses_world_actions_and_pays_once() {
                 | 29
                 | 31
                 | 32
+                | 36
                 | 38
                 | 39
                 | 40

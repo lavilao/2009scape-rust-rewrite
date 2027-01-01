@@ -39,6 +39,22 @@ pub fn spawns() -> &'static [SpawnPoint] {
 
 /// Stats for one NPC id, when the upstream config has it.
 pub fn stats(npc_id: u16) -> Option<NpcStats> {
+    // Rag and Bone Man: these two normal species have stale stats in the
+    // bundled extract. Pinned 88f3482 npc_configs.json supplies the values.
+    if matches!(npc_id, 106 | 5168) {
+        let (name, hp, strength, defence) = if npc_id == 106 {
+            ("Black bear", 25, 16u32, 13)
+        } else {
+            ("Ram", 8, 1, 1)
+        };
+        return Some(NpcStats {
+            name,
+            max_hp: hp,
+            max_hit: ((strength + 9) / 10).clamp(1, 10),
+            defence,
+            xp: f64::from(hp) * 1.5,
+        });
+    }
     // Quest-only Chronozon is absent from the spawn-based extract. Pinned
     // 88f3482 npc configs:60HP,173Defence,172Strength (native max-hit cap10).
     if npc_id == 667 {

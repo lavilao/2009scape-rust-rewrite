@@ -30,6 +30,18 @@ pub struct BarbarianTraining {
     pub whirlpool_warned: bool,
 }
 
+/// Independent main-quest submissions and personal boiler, paused while offline.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RagAndBoneMan {
+    pub source_stages: bool,
+    pub submitted: u8,
+    pub logs: bool,
+    pub pot: Option<u8>,
+    pub remaining: u8,
+    pub ready: bool,
+}
+
 /// Original Tribal Totem progression. Absence identifies the condensed legacy route.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -311,6 +323,8 @@ pub struct PlayerSave {
     pub digsite: Digsite,
     #[serde(default)]
     pub tribal_totem: TribalTotem,
+    #[serde(default)]
+    pub rag_and_bone_man: RagAndBoneMan,
     #[serde(default)]
     pub barbarian_training: BarbarianTraining,
     #[serde(default)]
@@ -619,6 +633,7 @@ impl Default for PlayerSave {
             golem: Golem::default(),
             digsite: Digsite::default(),
             tribal_totem: TribalTotem::default(),
+            rag_and_bone_man: RagAndBoneMan::default(),
             barbarian_training: BarbarianTraining::default(),
             nature_spirit: NatureSpiritState::default(),
 
@@ -1372,5 +1387,28 @@ mod barbarian_training_tests {
         value.as_object_mut().unwrap().remove("barbarian_training");
         let legacy: PlayerSave = serde_json::from_value(value).unwrap();
         assert_eq!(legacy.barbarian_training, BarbarianTraining::default());
+    }
+}
+
+#[cfg(test)]
+mod rag_bones_tests {
+    use super::*;
+    #[test]
+    fn rag_bones_save_independent_handins_and_loaded_timer_roundtrip() {
+        let mut s = PlayerSave::default();
+        s.rag_and_bone_man = RagAndBoneMan {
+            source_stages: true,
+            submitted: 0b10100101,
+            logs: true,
+            pot: Some(2),
+            remaining: 17,
+            ready: false,
+        };
+        let mut value = serde_json::to_value(&s).unwrap();
+        let decoded: PlayerSave = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(s.rag_and_bone_man, decoded.rag_and_bone_man);
+        value.as_object_mut().unwrap().remove("rag_and_bone_man");
+        let legacy: PlayerSave = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.rag_and_bone_man, RagAndBoneMan::default());
     }
 }
