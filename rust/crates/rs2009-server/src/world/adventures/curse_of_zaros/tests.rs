@@ -382,3 +382,38 @@ fn curse_of_zaros_trade_and_replaced_menu_invalidate_pending_reward() {
     w.curse_reply(U, index, 0, 0);
     assert_eq!(mask(&w), 0);
 }
+
+#[test]
+fn curse_of_zaros_distant_stair_clicks_walk_then_climb_all_six_controls() {
+    let mut w = world();
+    w.players
+        .get_mut(U)
+        .unwrap()
+        .curse_of_zaros
+        .monastery_joined = true;
+    let dir = std::env::temp_dir().join(format!("rs2009-curse-stairs-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("main_file_cache.dat2"), []).unwrap();
+    for (s, z) in q::OBJECTS {
+        let from = Position {
+            x: s.x - 3,
+            y: s.y,
+            plane: *z,
+        };
+        w.terrain = Some(crate::movement::TerrainMap::open_test_region(&dir, from));
+        w.players.get_mut(U).unwrap().position = from;
+        assert!(w.object_action(U, s.x, s.y));
+        assert_eq!(w.players[U].position, from, "premature teleport {}", s.id);
+        assert!(
+            !w.players[U].walk_path.is_empty(),
+            "no approach for {}",
+            s.id
+        );
+        for _ in 0..5 {
+            w.step_tick();
+        }
+        assert_eq!(w.players[U].position.plane, 1 - z, "stairs {}", s.id);
+        assert_eq!(w.players[U].position.x, s.x - 1);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

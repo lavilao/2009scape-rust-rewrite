@@ -333,6 +333,17 @@ impl WorldState {
         if !sites(true).any(|s| s == (id, pos)) {
             return false;
         }
+        if self.trade_index(user).is_some() {
+            return true;
+        }
+        if self.approach_interaction(
+            user,
+            pos,
+            crate::player::Interaction::Object(pos.x, pos.y),
+            None,
+        ) {
+            return true;
+        }
         let Some(p) = self.players.get(user) else {
             return true;
         };

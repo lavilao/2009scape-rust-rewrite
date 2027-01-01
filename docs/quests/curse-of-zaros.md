@@ -97,3 +97,7 @@ wrong paths, equipment at both phases, inventory rollback, replacement rules,
 stale/invalid replies, generations, death/range/plane, trade/menu replacement,
 relogs, migration, membership/floors and unique source spawns. DB roundtrip,
 packet validation and client journal/reset checks exercise the wiring.
+
+### Integration review
+
+Independent review found that all six native stair controls consumed distant clicks before route planning. The integration invokes the shared approach handler before the proximity gate and adds a public click-to-walk-then-climb regression for every control using a synthetic collision region. Integrated execution is pending.

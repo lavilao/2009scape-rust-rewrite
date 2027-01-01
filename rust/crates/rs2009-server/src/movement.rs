@@ -263,6 +263,20 @@ impl ChunkCollisions {
 }
 
 impl TerrainMap {
+    #[cfg(test)]
+    pub(crate) fn open_test_region(dir: &std::path::Path, center: Position) -> Self {
+        let mut map = Self::open(dir).unwrap();
+        for x in i32::from(center.x / 64) - 1..=i32::from(center.x / 64) + 1 {
+            for y in i32::from(center.y / 64) - 1..=i32::from(center.y / 64) + 1 {
+                map.chunks.insert(
+                    (x, y),
+                    Some(ChunkCollisions::build(None, &[], |_| None, |_, _, _| {})),
+                );
+            }
+        }
+        map
+    }
+
     pub fn open(dir: &std::path::Path) -> Option<Self> {
         let cache = rs2009_protocol::cache::DiskCache::open_optional(dir)?;
         tracing::info!(dir = %dir.display(), "terrain + loc collisions enabled from cache");
