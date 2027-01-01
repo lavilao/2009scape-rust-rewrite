@@ -88,6 +88,18 @@ fn every_service_has_an_unambiguous_tile_and_every_town_trades() {
         assert!(w.players[USER].count_item(ITEM_COINS) < 1_000_000);
     }
 }
+
+#[test]
+fn draynor_merchant_matches_fortunatos_source_quest_spawn() {
+    let town = towns().find(|t| t.name == "Draynor").unwrap();
+    let (merchant, x, y) = town.merchant;
+    let actor = rs2009_protocol::adventures::rag_and_bone_man::ACTORS
+        .iter()
+        .find(|(actor, _)| actor.id == merchant)
+        .unwrap();
+    assert_eq!((merchant, x, y), (3671, 3085, 3251));
+    assert_eq!((x, y, 0), (actor.0.x, actor.0.y, actor.1));
+}
 #[test]
 fn wilderness_boundaries_and_jewellery_charges() {
     for (y, lvl) in [

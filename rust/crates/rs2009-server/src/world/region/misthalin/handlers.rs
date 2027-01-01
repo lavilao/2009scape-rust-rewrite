@@ -17,7 +17,7 @@ pub(super) const TOWNS: &[Town] = &[
     },
     Town {
         name: "Draynor",
-        merchant: (3671, 3084, 3250),
+        merchant: (3671, 3085, 3251),
         services: &[
             (Range, 3097, 3268),
             (Tree, 3102, 3245),
