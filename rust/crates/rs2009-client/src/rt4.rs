@@ -233,32 +233,31 @@ impl State {
                 (OPCODE, request.encode())
             }
             Command::ItemAction { slot, action } => {
-                let id = self.inventory.iter().find(|i| i.slot == slot)?.item_id;
-                let slot = u16::from(slot);
-                let hash: u32 = 149 << 16;
-                let mut w = PacketWriter::new();
-                let op = match action {
-                    item_action::EQUIP => {
-                        w.write_u16_le(id);
-                        w.write_u16(slot ^ 128);
-                        w.write_u32(hash.rotate_left(16));
-                        55
-                    }
-                    item_action::DROP => {
-                        w.write_u16(id ^ 128);
-                        w.write_u16(slot ^ 128);
-                        w.write_u32_me(hash);
-                        135
-                    }
-                    item_action::EAT | item_action::BURY | item_action::CLEAN => {
-                        w.write_u16_le(slot ^ 128);
-                        w.write_u16(id ^ 128);
-                        w.write_u32_le(hash);
-                        156
-                    }
+                if slot >= 28 {
+                    return None;
+                }
+                use rt4::inventory::{Action, OptionIndex};
+                use rt4::item_use::{ItemRef, INVENTORY_HASH};
+                let item_id = self
+                    .inventory
+                    .iter()
+                    .find(|i| i.slot == slot && i.amount > 0)?
+                    .item_id;
+                let option = match action {
+                    item_action::EQUIP => OptionIndex::Second,
+                    item_action::DROP => OptionIndex::Fifth,
+                    item_action::EAT | item_action::BURY | item_action::CLEAN => OptionIndex::First,
                     _ => return None,
                 };
-                (op, w.into_bytes())
+                Action {
+                    option,
+                    item: ItemRef {
+                        slot: slot.into(),
+                        interface_hash: INVENTORY_HASH,
+                        item_id,
+                    },
+                }
+                .encode()
             }
             Command::Logout => (10, vec![0, 182, 0, 6]),
             _ => return None,
@@ -561,6 +560,73 @@ mod tests {
         state.inventory.clear();
         assert!(state
             .encode(Command::UseItem { used: 0, target: 1 })
+            .is_none());
+    }
+
+    #[test]
+    fn inventory_action_encoder_uses_current_positive_stacks_for_original_options() {
+        use rt4::{
+            inventory::{Action, OptionIndex},
+            item_use::{ItemRef, INVENTORY_HASH},
+        };
+        let mut state = State::default();
+        state.inventory = vec![InvItemView {
+            slot: 4,
+            item_id: 1277,
+            amount: 1,
+            name: String::new(),
+        }];
+        for (action, option) in [
+            (item_action::EQUIP, OptionIndex::Second),
+            (item_action::DROP, OptionIndex::Fifth),
+            (item_action::EAT, OptionIndex::First),
+            (item_action::BURY, OptionIndex::First),
+            (item_action::CLEAN, OptionIndex::First),
+        ] {
+            let expected = Action {
+                option,
+                item: ItemRef {
+                    slot: 4,
+                    item_id: 1277,
+                    interface_hash: INVENTORY_HASH,
+                },
+            };
+            assert_eq!(
+                state.encode(Command::ItemAction { slot: 4, action }),
+                Some(expected.encode())
+            );
+            assert!(state
+                .encode(Command::ItemAction { slot: 3, action })
+                .is_none());
+        }
+        state.inventory[0].amount = 0;
+        assert!(state
+            .encode(Command::ItemAction {
+                slot: 4,
+                action: item_action::DROP
+            })
+            .is_none());
+        state.inventory[0].amount = 1;
+        state.inventory[0].item_id = 995;
+        let (op, data) = state
+            .encode(Command::ItemAction {
+                slot: 4,
+                action: item_action::DROP,
+            })
+            .unwrap();
+        assert_eq!(Action::decode(op, &data).unwrap().item.item_id, 995);
+        assert!(state
+            .encode(Command::ItemAction {
+                slot: 4,
+                action: item_action::READ
+            })
+            .is_none());
+        state.inventory[0].slot = 28;
+        assert!(state
+            .encode(Command::ItemAction {
+                slot: 28,
+                action: item_action::DROP
+            })
             .is_none());
     }
 

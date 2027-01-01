@@ -1,5 +1,6 @@
 //! Loopback RT4 transport. Authentication, gameplay, ticks and persistence
 //! belong to the same WorldState as the native sessions.
+mod inventory;
 mod item_use;
 mod npcs;
 mod zones;
@@ -433,35 +434,7 @@ fn command(
             w.attack_npc(name, r.read_u16_le()? ^ 128);
         }
         10 | 155 => return Ok(r.read_u32()? == (182 << 16 | 6)),
-        156 | 55 | 135 => {
-            let (id, slot, hash) = match op {
-                156 => {
-                    let slot = r.read_u16_le()? ^ 128;
-                    (r.read_u16()? ^ 128, slot, r.read_u32_le()?)
-                }
-                55 => (
-                    r.read_u16_le()?,
-                    r.read_u16()? ^ 128,
-                    r.read_u32()?.rotate_left(16),
-                ),
-                _ => (r.read_u16()? ^ 128, r.read_u16()? ^ 128, r.read_u32_me()?),
-            };
-            if hash == 149 << 16
-                && w.players
-                    .get(name)
-                    .and_then(|p| p.inventory.get(slot as usize))
-                    .is_some_and(|i| i.id == id)
-            {
-                let action = match op {
-                    55 => item_action::EQUIP,
-                    135 => item_action::DROP,
-                    _ if crate::herblore::herb_by_grimy(id).is_some() => item_action::CLEAN,
-                    _ if matches!(id, 526 | 528 | 530 | 532 | 534 | 536) => item_action::BURY,
-                    _ => item_action::EAT,
-                };
-                w.item_action(name, slot as u8, action);
-            }
-        }
+        156 | 55 | 153 | 161 | 135 => inventory::interact(w, name, op, data)?,
         _ => (),
     }
     Ok(false)

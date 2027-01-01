@@ -5,6 +5,12 @@ adapters. Both item identities, slots and interface hashes are checked before
 the shared recipe operation. The focused reference and validation scope is
 documented in [the item-use checkpoint](validation-rt4-item-use.md).
 
+The five original inventory-option layouts share an eight-byte codec. Existing
+backpack actions require a current positive stack, the original inventory
+interface and a slot below 28 before dispatch. Third and fourth options have
+verified layouts with gameplay behavior still pending. See
+[the inventory-option checkpoint](validation-rt4-inventory-options.md).
+
 The native client and server use port 43594 by default. The RT4 listener runs
 alongside them on loopback. It shares the save database. For experiments use a
 separate game directory and a new account with `GameSettings.tutorial_island`
