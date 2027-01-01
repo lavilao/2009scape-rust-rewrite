@@ -136,6 +136,7 @@ pub enum SessionEvent {
     GolemView(rs2009_protocol::packets::GolemView),
     DigsiteView(rs2009_protocol::packets::DigsiteView),
     BarbarianTrainingView(rs2009_protocol::adventures::barbarian_training::View),
+    RagAndBoneManView(rs2009_protocol::adventures::rag_and_bone_man::View),
     TribalTotemView(rs2009_protocol::adventures::tribal_totem::View),
     CurseOfZarosView(rs2009_protocol::packets::CurseOfZarosView),
     Music(std::collections::BTreeSet<u16>),
@@ -369,6 +370,9 @@ pub fn npc_name(npc_id: u16) -> &'static str {
 
 /// Classic item id → label (client-side mirror of the server names).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(name) = rs2009_protocol::adventures::rag_and_bone_man::item_name(id) {
+        return name;
+    }
     if let Some(label) = rs2009_protocol::activities::item(id) {
         return label;
     }
@@ -1692,6 +1696,7 @@ pub struct GameState {
     golem_view: rs2009_protocol::packets::GolemView,
     digsite_view: rs2009_protocol::packets::DigsiteView,
     barbarian_training_view: rs2009_protocol::adventures::barbarian_training::View,
+    rag_and_bone_man_view: rs2009_protocol::adventures::rag_and_bone_man::View,
     tribal_totem_view: rs2009_protocol::adventures::tribal_totem::View,
     curse_of_zaros_view: rs2009_protocol::packets::CurseOfZarosView,
     pub options: rs2009_protocol::options::Options,
@@ -1814,6 +1819,7 @@ impl GameState {
             golem_view: Default::default(),
             digsite_view: Default::default(),
             barbarian_training_view: Default::default(),
+            rag_and_bone_man_view: Default::default(),
             tribal_totem_view: Default::default(),
             curse_of_zaros_view: Default::default(),
             tutorial_step: None,
@@ -1985,6 +1991,7 @@ impl GameState {
             SessionEvent::GolemView(view) => self.golem_view = view,
             SessionEvent::DigsiteView(view) => self.digsite_view = view,
             SessionEvent::BarbarianTrainingView(view) => self.barbarian_training_view = view,
+            SessionEvent::RagAndBoneManView(view) => self.rag_and_bone_man_view = view,
             SessionEvent::TribalTotemView(view) => self.tribal_totem_view = view,
             SessionEvent::CurseOfZarosView(view) => self.curse_of_zaros_view = view,
             SessionEvent::TearsView(view) => self.tears_view = view.active.then_some(view),
@@ -2206,6 +2213,7 @@ impl GameState {
         self.digsite_view = Default::default();
         self.barbarian_training_view = Default::default();
         self.tribal_totem_view = Default::default();
+        self.rag_and_bone_man_view = Default::default();
         self.curse_of_zaros_view = Default::default();
         self.npc_hits.clear();
         self.npc_hit_serials.clear();

@@ -142,6 +142,39 @@ impl GameState {
             }
             return Some(&adventures::digsite::ACTORS[0].0);
         }
+        if id == adventures::rag_and_bone_man::ID {
+            use adventures::rag_and_bone_man as r;
+            if view.stage == 100 {
+                return None;
+            }
+            if view.stage == 0 {
+                return Some(&r::ACTORS[0].0);
+            }
+            let have = |id| {
+                self.inventory
+                    .iter()
+                    .any(|s| s.item_id == id && s.amount > 0)
+            };
+            if self.rag_and_bone_man_view.submitted == 255
+                || r::BONES.iter().enumerate().any(|(i, b)| {
+                    self.rag_and_bone_man_view.submitted & (1 << i) == 0 && have(b.clean())
+                })
+            {
+                return Some(&r::ACTORS[0].0);
+            }
+            if self.rag_and_bone_man_view.boiler > 0 || r::BONES.iter().any(|b| have(b.wet())) {
+                return Some(&r::OBJECTS[0].0);
+            }
+            for (i, b) in r::BONES.iter().enumerate() {
+                if self.rag_and_bone_man_view.submitted & (1 << i) == 0 {
+                    return Some(if have(b.raw) {
+                        &r::ACTORS[1].0
+                    } else {
+                        &r::MONSTERS[i]
+                    });
+                }
+            }
+        }
         let step = if id == adventures::tribal_totem::ID {
             match view.stage {
                 0 => 0,
@@ -215,6 +248,85 @@ impl GameState {
                 ));
             }
             return notes;
+        }
+        if view.quest == adventures::rag_and_bone_man::ID {
+            use adventures::rag_and_bone_man as r;
+            let v = self.rag_and_bone_man_view;
+            let have = |id| {
+                self.inventory
+                    .iter()
+                    .any(|s| s.item_id == id && s.amount > 0)
+            };
+            let mut rows = vec![(
+                CYAN,
+                "Odd Old Man (3361,3505): eight independent specimens".into(),
+            )];
+            if view.stage == 100 {
+                rows.push((
+                    GREEN,
+                    "Collection complete. Previously earned rewards are preserved.".into(),
+                ));
+                return rows;
+            }
+            if view.stage == 0 {
+                rows.push((
+                    WHITE,
+                    "Speak to the Odd Old Man to start collecting whole bones.".into(),
+                ));
+            }
+            let state = |i: usize| {
+                let b = r::BONES[i];
+                if v.submitted & (1 << i) != 0 {
+                    "delivered"
+                } else if have(b.clean()) {
+                    "polished"
+                } else if v.pot == Some(i as u8) {
+                    if v.boiler == 4 {
+                        "ready"
+                    } else {
+                        "in boiler"
+                    }
+                } else if have(b.wet()) {
+                    "vinegar"
+                } else if have(b.raw) {
+                    "raw"
+                } else {
+                    "needed"
+                }
+            };
+            for i in (0..8).step_by(2) {
+                rows.push((
+                    if v.submitted & (3 << i) == 3 << i {
+                        GREEN
+                    } else {
+                        WHITE
+                    },
+                    format!(
+                        "{}: {} | {}: {}",
+                        r::BONES[i].name,
+                        state(i),
+                        r::BONES[i + 1].name,
+                        state(i + 1)
+                    ),
+                ));
+            }
+            rows.push((
+                WHITE,
+                "Vinegar: Fortunato (3085,3251). Pots: general stores.".into(),
+            ));
+            rows.push((
+                WHITE,
+                "Jug + empty pot -> vinegar pot; bone + vinegar pot.".into(),
+            ));
+            rows.push((
+                WHITE,
+                "Boiler: logs, pot, tinderbox, wait, remove-bone.".into(),
+            ));
+            rows.push((
+                GOLD,
+                "Reward: 2 QP, 500 Cooking XP and 500 Prayer XP.".into(),
+            ));
+            return rows;
         }
         if view.quest == adventures::heroes::ID && view.stage != 100 {
             let have = |id| {
@@ -1420,6 +1532,8 @@ mod tribal_objective_tests {
         assert_eq!(game.objective().unwrap().id, 2709);
         game.quests[0].stage = 100;
         assert!(game.objective().is_none());
+        game.handle_event(SessionEvent::Disconnected("test".into()));
+        assert_eq!(game.rag_and_bone_man_view, Default::default());
     }
 }
 
@@ -1540,5 +1654,55 @@ mod barbarian_pagination_tests {
         g.quests_diary.open = true;
         g.quest_scroll(765, pt(30, 40), false);
         assert_eq!(g.quests_diary.detail_page, before);
+    }
+}
+
+#[cfg(test)]
+mod rag_bones_tests {
+    use super::*;
+    use crate::game::SessionEvent;
+    use adventures::rag_and_bone_man as r;
+    #[test]
+    fn rag_bones_journal_independent_submissions_preparation_objectives_and_reset() {
+        let mut game = GameState::new(None, "World".into(), "player".into());
+        game.quests = vec![QuestView {
+            quest: r::ID,
+            stage: 1,
+            name: r::QUEST.name.into(),
+        }];
+        game.quests_diary.selection = Some(r::ID);
+        assert_eq!(game.objective().unwrap().id, r::MONSTERS[0].id);
+        let v = r::View {
+            submitted: 1,
+            boiler: 3,
+            pot: Some(2),
+            remaining: 17,
+        };
+        game.handle_event(SessionEvent::RagAndBoneManView(v));
+        assert_eq!(game.rag_and_bone_man_view, v);
+        assert_eq!(game.objective().unwrap().id, 14006);
+        let text = game
+            .notes(&game.quests[0])
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert!(text.contains("Goblin skull: delivered"));
+        assert!(text.contains("Big frog leg: in boiler"));
+        assert!(text.contains("2 QP"));
+        game.rag_and_bone_man_view.boiler = 0;
+        game.rag_and_bone_man_view.pot = None;
+        assert_eq!(game.objective().unwrap().id, r::MONSTERS[1].id);
+        game.inventory = vec![rs2009_protocol::packets::InvItemView {
+            slot: 0,
+            item_id: r::BONES[1].clean(),
+            amount: 1,
+            name: "Bear ribs".into(),
+        }];
+        assert_eq!(game.objective().unwrap().id, 3670);
+        game.quests[0].stage = 100;
+        assert!(game.objective().is_none());
+        game.handle_event(SessionEvent::Disconnected("test".into()));
+        assert_eq!(game.rag_and_bone_man_view, Default::default());
     }
 }

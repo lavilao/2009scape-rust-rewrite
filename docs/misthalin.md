@@ -16,7 +16,7 @@ Gertrude's Cat, Lost City and Priest in Peril use dedicated source quest stages.
 | A Soul's Bane | Launa, 3309, 3452 | Combat supplies | 1 | 500 Hitpoints XP, 500 Defence XP and 500 coins |
 | What Lies Below | Rat Burgiss, 3267, 3334 | Rune Mysteries, 35 Runecrafting and 15 chaos runes | 1 | Beacon ring, 8,000 Runecrafting XP and 2,000 Defence XP |
 | Garden of Tranquility | Queen Ellamaria, 3228, 3478 | 25 Farming | 2 | Activated ring of Charos, compost potion, fruit tree and herb seeds, and 5,000 Farming XP |
-| Rag and Bone Man | Odd Old Man, 3360, 3505 | Combat supplies and passage to Karamja | 1 | 500 Prayer XP and 500 Cooking XP |
+| Rag and Bone Man | Odd Old Man, 3361, 3505 | Combat supplies, vinegar, pots, logs, tinderbox and passage to Karamja | 2 | 500 Prayer XP and 500 Cooking XP |
 | A Tail of Two Cats | Unferth, 2916, 3558 | Gertrude's Cat and Icthlarin's Little Helper | 2 | Two antique lamps and an enchanted catspeak amulet |
 
 ## First route
@@ -25,7 +25,7 @@ Ask Gertrude to help find Fluffs, then pay Shilop or Wilough 100 coins in Varroc
 
 ## Native content
 
-The supplied files contain actor locations and item data. Gertrude's Cat, Lost City and Priest in Peril have dedicated source state machines. Fluffs is upstairs in the lumber yard, and the dramen tree is in Entrana Dungeon at 2861,9734. The remaining quests retain condensed objectives and routes, including surface rift encounters. Narrative props such as the brooch and crest pieces are recorded as stages, so they cannot be lost. Supplies listed above are removed at their respective hand-ins. Rag and Bone Man covers the initial eight specimens. Optional follow-up collections and gauntlet enchantments are outside these routes.
+The supplied files contain actor locations and item data. Gertrude's Cat, Lost City, Priest in Peril and Rag and Bone Man have dedicated source state machines. Fluffs is upstairs in the lumber yard, and the dramen tree is in Entrana Dungeon at 2861,9734. The remaining quests retain condensed objectives and routes, including surface rift encounters. Narrative props such as the brooch and crest pieces are recorded as stages, so they cannot be lost. Supplies listed above are removed at their respective hand-ins. Rag and Bone Man tracks and prepares the initial eight specimens independently, using owner-only normal monster drops and a saved personal boiler. See [source coverage and limits](quests/rag-and-bone-man.md). Optional follow-up collections remain unsupported.
 
 ## Actor definitions
 

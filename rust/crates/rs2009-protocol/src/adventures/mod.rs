@@ -179,6 +179,7 @@ pub mod lost_city;
 mod misthalin;
 pub mod nature_spirit;
 pub mod priest_in_peril;
+pub mod rag_and_bone_man;
 pub mod recruitment_drive;
 pub mod tears_of_guthix;
 pub mod tribal_totem;
@@ -251,6 +252,12 @@ fn index(objects: bool) -> SiteIndex {
             barbarian_training::ACTORS
                 .iter()
                 .chain(barbarian_training::OBJECTS)
+                .map(|(s, _)| s),
+        )
+        .chain(
+            rag_and_bone_man::ACTORS
+                .iter()
+                .chain(rag_and_bone_man::OBJECTS)
                 .map(|(s, _)| s),
         )
         .chain([&family_crest::DEMON])

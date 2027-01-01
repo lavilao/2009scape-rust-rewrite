@@ -556,6 +556,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::golem::sites(false))
         .chain(adventures::digsite::sites(false))
         .chain(adventures::tribal_totem::sites(false))
+        .chain(adventures::rag_and_bone_man::sites(false))
         .chain(adventures::barbarian_training::sites(false))
         .chain(adventures::curse_of_zaros::sites(false))
         .chain(adventures::nature_spirit::sites(false))
@@ -592,6 +593,22 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
             position: sp.position,
             wander_radius: sp.wander_radius,
         });
+    }
+    // Supplement the older bundled spawn extract with the pinned quest's
+    // example normal spawns. Keep every existing member of each species.
+    for s in rs2009_protocol::adventures::rag_and_bone_man::MONSTERS {
+        let position = Position {
+            x: s.x,
+            y: s.y,
+            plane: 0,
+        };
+        if seen.insert((s.id, s.x, s.y, 0)) {
+            out.push(NpcSpawn {
+                npc_id: s.id,
+                position,
+                wander_radius: 3,
+            });
+        }
     }
     // authoritative curated actors (quest + shop keepers)
     for (npc_id, position) in curated
@@ -739,6 +756,9 @@ pub fn roll_npc_drops(npc_id: u16) -> Vec<(u16, u32)> {
 
 /// Classic item names for server messages (mirrored client-side for labels).
 pub fn item_name(id: u16) -> &'static str {
+    if let Some(name) = rs2009_protocol::adventures::rag_and_bone_man::item_name(id) {
+        return name;
+    }
     if let Some(label) = rs2009_protocol::activities::item(id) {
         return label;
     }
@@ -1406,6 +1426,7 @@ impl WorldState {
         self.family_tick();
         self.golem_tick();
         self.digsite_tick();
+        self.rag_tick();
         self.jungle_tick();
         self.tribal_tick();
         self.barbarian_tick();
@@ -1732,6 +1753,7 @@ impl WorldState {
         self.tears_moved(username);
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
 
@@ -1854,6 +1876,7 @@ impl WorldState {
         self.family_cleanup(username);
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         self.spell_hits.retain(|hit| hit.caster != username);
@@ -1935,6 +1958,10 @@ impl WorldState {
         player.teleblock_ticks = 0;
         player.active_prayers = 0;
         for (item_id, amount) in drops.iter() {
+            if rs2009_protocol::adventures::rag_and_bone_man::bone_item(*item_id).is_some() {
+                self.rag_ground(username, *item_id, *amount, death_pos);
+                continue;
+            }
             self.ground_items.push(GroundItem {
                 item_id: *item_id,
                 amount: *amount,
@@ -2331,6 +2358,7 @@ impl WorldState {
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         if let Some(p) = self
@@ -2424,6 +2452,9 @@ impl WorldState {
             if self.barbarian_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
+            if self.rag_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if self.tribal_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -2438,6 +2469,7 @@ impl WorldState {
             }
             self.golem_cleanup(username);
             self.digsite_cleanup(username);
+            self.rag_cleanup(username);
             self.tribal_cleanup(username);
             self.barbarian_cleanup(username);
             if self.nature_spirit_object(username, obj_id, Position { x, y, plane }) {
@@ -3196,6 +3228,7 @@ impl WorldState {
                     self.adventure_event(&name, Kind::Defeat, npc_id, pos, index);
                 }
                 self.family_defeat(&name, npc_id, pos, index);
+                self.rag_defeat(&name, npc_id, pos);
             }
             if matches!(npc_id, 667 | 1052 | 1053) {
                 continue;
@@ -3734,6 +3767,7 @@ impl WorldState {
                 npc.target = None;
                 self.emit_npc_events(&mut npc_events);
                 self.slayer_kill(&name, npc_id);
+                self.rag_defeat(&name, npc_id, npc_pos);
                 let nature_kill =
                     self.nature_spirit_defeat(&name, npc_id, npc_pos, target_idx, generation);
                 if !nature_kill {
@@ -3961,6 +3995,7 @@ impl WorldState {
         self.tears_moved(username);
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
 
@@ -4048,6 +4083,7 @@ impl WorldState {
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         if self
@@ -4173,6 +4209,7 @@ impl WorldState {
     pub fn pickup_item(&mut self, username: &str, x: u16, y: u16, item_id: u16) -> bool {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         if self
@@ -4183,6 +4220,9 @@ impl WorldState {
             return false;
         }
 
+        if let Some(result) = self.rag_pickup(username, x, y, item_id) {
+            return result;
+        }
         if let Some(result) = self.family_pickup(username, x, y, item_id) {
             return result;
         }
@@ -4573,14 +4613,19 @@ impl WorldState {
     /// Returns true when something changed.
     pub fn item_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
         self.digsite_cleanup(username);
+        if self.rag_item(username, slot, action) {
+            return true;
+        }
         if self.digsite_item(username, slot, action) {
             self.golem_cleanup(username);
+            self.rag_cleanup(username);
             self.tribal_cleanup(username);
             return true;
         }
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         if matches!(
@@ -4611,6 +4656,7 @@ impl WorldState {
         }
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         if self
@@ -4975,6 +5021,7 @@ impl WorldState {
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         if self
@@ -5008,8 +5055,12 @@ impl WorldState {
                 player.skills.levels()[skill_id::HERBLORE],
             )
         };
+        if self.rag_items(username, a, b) {
+            return true;
+        }
         if self.digsite_items(username, a, b) {
             self.golem_cleanup(username);
+            self.rag_cleanup(username);
             self.tribal_cleanup(username);
             self.barbarian_cleanup(username);
             return true;
@@ -5017,6 +5068,7 @@ impl WorldState {
         if self.barbarian_items(username, a, b) {
             self.digsite_cleanup(username);
             self.golem_cleanup(username);
+            self.rag_cleanup(username);
             self.tribal_cleanup(username);
             return true;
         }
@@ -5025,6 +5077,7 @@ impl WorldState {
         }
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         if self.tears_items(username, a, b) {
@@ -6267,6 +6320,7 @@ impl WorldState {
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         if self
@@ -6342,6 +6396,9 @@ impl WorldState {
         if self.barbarian_talk(username, npc_id, npc_pos, index) {
             return true;
         }
+        if self.rag_talk(username, npc_id, npc_pos, index) {
+            return true;
+        }
         if self.tribal_talk(username, npc_id, npc_pos, index) {
             return true;
         }
@@ -6356,6 +6413,7 @@ impl WorldState {
         }
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         if self.family_talk(username, npc_id, npc_pos, index) {
@@ -6719,6 +6777,10 @@ impl WorldState {
         }
         if quest == 68 {
             self.barbarian_reply(username, index, node_id, option);
+            return;
+        }
+        if quest == 36 {
+            self.rag_reply(username, index, node_id, option);
             return;
         }
         if quest == 39 {
@@ -7089,6 +7151,7 @@ impl WorldState {
         let Some(player) = self.players.get(username) else {
             return;
         };
+        self.send_to(username, &player.rag_view().encode());
         let views = player.journal();
         self.send_to(username, &packets::encode_quest_list(&views));
         self.send_to(
@@ -7318,10 +7381,12 @@ impl WorldState {
         }
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         self.golem_cleanup(&requester);
         self.digsite_cleanup(&requester);
+        self.rag_cleanup(&requester);
         self.tribal_cleanup(&requester);
         self.barbarian_cleanup(&requester);
         self.trades.push(TradeSession {
@@ -7382,6 +7447,12 @@ impl WorldState {
                     username,
                     "Capes of accomplishment and their hoods cannot be traded.",
                 );
+                return false;
+            }
+            if rs2009_protocol::adventures::rag_and_bone_man::bone_item(player.inventory[slot].id)
+                .is_some()
+            {
+                self.message(username, "These specimens belong with the Odd Old Man.");
                 return false;
             }
             let take = amount.max(1).min(player.inventory[slot].amount);
@@ -7738,6 +7809,28 @@ impl WorldState {
             return false;
         }
 
+        if rs2009_protocol::adventures::rag_and_bone_man::bone_item(item).is_some() {
+            self.message(
+                username,
+                "The shopkeeper does not trade these quest specimens.",
+            );
+            return false;
+        }
+        if item == 7810
+            && !self.npcs.iter().any(|n| {
+                n.index == npc_index
+                    && n.npc_id == 3671
+                    && n.alive()
+                    && self.players.get(username).is_some_and(|p| {
+                        p.current_hp > 0
+                            && p.tutorial_step.is_none()
+                            && p.position.plane == n.position.plane
+                            && chebyshev(&p.position, &n.position) <= 3
+                    })
+            })
+        {
+            return false;
+        }
         let shop = {
             let Some(player) = self.players.get(username) else {
                 return false;
@@ -8044,6 +8137,7 @@ impl WorldState {
     fn move_player_between_floors(&mut self, username: &str, pos: Position, flavor: &str) {
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         self.nature_spirit_cleanup(username);
@@ -8056,6 +8150,7 @@ impl WorldState {
             self.family_cleanup(username);
             self.golem_cleanup(username);
             self.digsite_cleanup(username);
+            self.rag_cleanup(username);
             self.tribal_cleanup(username);
             self.barbarian_cleanup(username);
         }
@@ -8523,6 +8618,7 @@ impl WorldState {
         self.family_cleanup(username);
         self.golem_cleanup(username);
         self.digsite_cleanup(username);
+        self.rag_cleanup(username);
         self.tribal_cleanup(username);
         self.barbarian_cleanup(username);
         self.leave_competition(username);

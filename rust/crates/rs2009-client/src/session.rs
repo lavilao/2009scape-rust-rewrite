@@ -355,6 +355,10 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             let xp = r.read_i32().ok()?;
             Some(SessionEvent::Skill { skill, level, xp })
         }
+        rs2009_protocol::adventures::rag_and_bone_man::OPCODE_VIEW => {
+            rs2009_protocol::adventures::rag_and_bone_man::View::decode(payload)
+                .map(SessionEvent::RagAndBoneManView)
+        }
         rs2009_protocol::adventures::tribal_totem::OPCODE_VIEW => {
             rs2009_protocol::adventures::tribal_totem::View::decode(payload)
                 .map(SessionEvent::TribalTotemView)
