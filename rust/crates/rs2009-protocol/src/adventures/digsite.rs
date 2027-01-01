@@ -55,7 +55,7 @@ const STEPS: &[Step] = &[
     talk(615,"Students / first exam",3363,3397,"Recover the skull, teddy and cup. Learn all three notes and answer the first exam."),
     talk(618,"Second Earth Sciences exam",3364,3342,"Ask all three students for new notes, then answer the second exam."),
     talk(617,"Final Earth Sciences exam",3348,3424,"Learn the green and orange notes; give the purple student an opal. Take the final exam."),
-    OBJECTS[4].0,
+    inspect(2376,"Level 3 soil",3354,3408,"Excavate an ancient talisman with a trowel and brush, then show it to the archaeological expert."),
     talk(613,"Digsite workman",3370,3387,"Give the workman the expert's invitation letter."),
     OBJECTS[8].0,
     talk(614,"Doug Deeping",3351,9820,"Ask Doug for the chest key. Identify the powder and liquid; make and apply the explosive."),

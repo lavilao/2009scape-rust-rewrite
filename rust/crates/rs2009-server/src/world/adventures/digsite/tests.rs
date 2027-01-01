@@ -535,3 +535,35 @@ fn digsite_inventory_actions_cancel_pending_golem_gathering() {
         assert_eq!(w.players[U].inventory_count(4621), 0);
     }
 }
+
+#[test]
+fn digsite_post_blast_and_migrated_completion_allow_ropeless_physical_shafts() {
+    let mut w = world();
+    {
+        let p = w.players.get_mut(U).unwrap();
+        p.quests.insert(29, 100);
+        p.digsite.source_stages = false;
+    }
+    relog(&mut w);
+    assert_eq!(w.players[U].stage(29), 100);
+    assert_eq!(w.players[U].digsite.ropes, [false, false]);
+    for stage in [100, 11] {
+        w.players.get_mut(U).unwrap().quests.insert(29, stage);
+        for (winch, dest, rope, surface) in [
+            (2350, tile(3369, 9763), 2352, tile(3370, 3427)),
+            (2351, tile(3352, 9753), 2353, tile(3354, 3417)),
+        ] {
+            w.players.get_mut(U).unwrap().teleblock_ticks = 10;
+            object(&mut w, winch, 1);
+            assert_eq!(w.players[U].position, dest);
+            assert_eq!(w.players[U].teleblock_ticks, 10);
+            // Choose the lower rope at the actual post-blast destination.
+            assert!(w.object_action(U, dest.x, dest.y));
+            w.dialogue_choice(U, 0);
+            assert_eq!(w.players[U].position, surface, "climb {rope}");
+            assert_eq!(w.players[U].teleblock_ticks, 10);
+            assert_eq!(w.players[U].inventory_count(954), 0);
+            assert_eq!(w.players[U].digsite.ropes, [false, false]);
+        }
+    }
+}

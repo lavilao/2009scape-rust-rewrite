@@ -70,6 +70,20 @@ impl GameState {
                 self.curse_of_zaros_view.spoken,
             ));
         }
+        if id == adventures::digsite::ID {
+            let hand_in = match view.stage {
+                6 => Some(681),
+                11 => Some(699),
+                _ => None,
+            };
+            if hand_in.is_some_and(|id| {
+                self.inventory
+                    .iter()
+                    .any(|s| s.item_id == id && s.amount > 0)
+            }) {
+                return Some(&adventures::digsite::ACTORS[10].0);
+            }
+        }
         if id == adventures::digsite::ID && (3..=5).contains(&view.stage) {
             let flags = self.digsite_view.answers[(view.stage - 3) as usize];
             for (bit, actor) in [(1, 4), (2, 5), (4, 6)] {
@@ -1146,6 +1160,21 @@ mod tests {
         assert_eq!(game.objective().unwrap().id, 617);
         game.digsite_view.answers[2] = 7;
         assert_eq!(game.objective().unwrap().id, 618);
+        for (stage, item, object) in [(6, 681, 2376), (11, 699, 17367)] {
+            game.quests[0].stage = stage;
+            assert_eq!(game.objective().unwrap().id, object);
+            game.inventory.push(rs2009_protocol::packets::InvItemView {
+                slot: 0,
+                item_id: item,
+                amount: 0,
+                name: "Find".into(),
+            });
+            assert_eq!(game.objective().unwrap().id, object);
+            game.inventory[0].amount = 1;
+            assert_eq!(game.objective().unwrap().id, 619);
+            game.inventory.clear();
+            assert_eq!(game.objective().unwrap().id, object);
+        }
     }
     #[test]
     fn golem_journal_tracks_source_stages_and_saved_flags() {

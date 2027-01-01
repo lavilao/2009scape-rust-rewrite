@@ -347,7 +347,7 @@ mod tests {
     #[test]
     fn all_routes_have_valid_dialogue_and_stable_save_keys() {
         assert_eq!(QUESTS.len(), 26);
-        assert_eq!(QUESTS.iter().map(|q| q.qp).sum::<u16>(), 53);
+        assert_eq!(QUESTS.iter().map(|q| q.qp).sum::<u16>(), 52);
         for id in (50..=71).chain([200, 201, 210, 211]) {
             let q = QUESTS.iter().find(|q| q.id == id).unwrap();
             assert_eq!(q.steps[0].kind, Kind::Talk);

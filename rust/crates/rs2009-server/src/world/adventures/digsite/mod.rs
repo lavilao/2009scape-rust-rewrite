@@ -591,7 +591,7 @@ impl WorldState {
             }
             (2350 | 2351, 1) if stage >= 8 => {
                 let i = usize::from(id == 2351);
-                if !p.digsite.ropes[i] {
+                if stage < 11 && !p.digsite.ropes[i] {
                     self.message(user, "Tie a rope to this winch first.");
                     return;
                 }
@@ -601,13 +601,7 @@ impl WorldState {
                     (0, true) => tile(3369, 9763),
                     _ => tile(3352, 9753),
                 };
-                self.teleport_player_plane(
-                    user,
-                    dest.x,
-                    dest.y,
-                    0,
-                    "You lower yourself down the shaft.",
-                );
+                self.move_player_between_floors(user, dest, "You lower yourself down the shaft.");
             }
             (2352 | 2353, 0) => {
                 let (x, y) = if id == 2352 {
@@ -615,7 +609,7 @@ impl WorldState {
                 } else {
                     (3354, 3417)
                 };
-                self.teleport_player_plane(user, x, y, 0, "You climb the shaft rope.");
+                self.move_player_between_floors(user, tile(x, y), "You climb the shaft rope.");
             }
             (2362, 0) if stage == 8 => {
                 self.digsite_stage(user, 9);
@@ -779,11 +773,9 @@ impl WorldState {
                 continue;
             }
             self.digsite_stage(&u, 11);
-            self.teleport_player_plane(
+            self.move_player_between_floors(
                 &u,
-                3366,
-                9766,
-                0,
+                tile(3366, 9766),
                 "The explosion exposes a hidden Zaros altar.",
             );
         }
