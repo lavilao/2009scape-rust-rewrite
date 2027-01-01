@@ -123,4 +123,4 @@ Durable logs:
 
 ## Integration review
 
-Independent review found that the native client overwrote earlier unexpired hits when multiple packets arrived before drawing. The integration retains each packet during its 1,200 ms presentation window, flattens primary and secondary hits for both drawing paths, and clears old presentations on actor generation changes. The regression covers poison followed by a double strike, duplicate serials, expiration and actor reuse. Integrated execution is pending.
+Independent review found that the native client overwrote earlier unexpired hits when multiple packets arrived before drawing. The integration retains each packet during its 1,200 ms presentation window, flattens primary and secondary hits for both drawing paths, and clears old presentations on actor generation changes. The regression covers poison followed by a double strike, duplicate serials, expiration and actor reuse. The final-head client suite passed all 283 tests, including these retention regressions, with 26 ignored. The complete workspace run was interrupted during TCP tests. See docs/validation-tribal-curse-hits.md for the integration checkpoint.
