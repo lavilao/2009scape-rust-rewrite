@@ -90,6 +90,9 @@ fn kill(w: &mut WorldState, id: u16) -> Position {
         w.tick_count += 1;
         w.tick_players();
         w.tick_combat();
+        // Production prepares the persistent impact FIFO after combat each tick.
+        // A killed life cannot respawn until its final frame has been prepared.
+        w.prepare_npc_impacts();
         if w.npcs.iter().find(|n| n.index == idx).unwrap().hp <= 0 {
             return pos;
         }
