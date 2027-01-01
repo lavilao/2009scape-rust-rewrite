@@ -542,3 +542,19 @@ fn opening_trade_cancels_both_players_delayed_golem_gathering() {
     assert_eq!(w.players[U].inventory_count(4621), 0);
     assert_eq!(w.players[peer].inventory_count(4621), 0);
 }
+
+#[test]
+fn curator_keeps_digsite_reference_before_and_after_golem() {
+    let mut w = world();
+    let index = w.npcs.iter().find(|n| n.npc_id == 646).unwrap().index;
+    let pos = w.npcs.iter().find(|n| n.index == index).unwrap().position;
+    for golem_stage in [0, 3, 100] {
+        let p = w.players.get_mut(U).unwrap();
+        p.quests.insert(207, golem_stage);
+        p.quests.insert(29, 1);
+        p.position = pos;
+        assert!(w.talk_to(U, index));
+        assert_eq!(w.players[U].stage(29), 2);
+        assert_eq!(w.players[U].stage(207), golem_stage);
+    }
+}

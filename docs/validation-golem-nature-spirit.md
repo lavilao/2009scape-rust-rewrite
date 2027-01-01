@@ -51,3 +51,19 @@ performed for these quests. Their source ledgers and specific map, scene and
 control adaptations are recorded in quests/golem.md and quests/nature-spirit.md.
 The wider desert and other-regions issues remain open because their acceptance
 covers additional routes and original-map fidelity.
+
+## Whole-workspace findings
+
+The first combined workspace run passed the client library, all 26 TCP tests,
+database and configuration suites, but failed two protocol tests and four
+server tests. The protocol failures exposed an unsorted quest item catalog,
+which is searched by binary search. The server failures exposed the shared
+furnace ID being intercepted by the quest-scenery fallback, a duplicate furnace
+spawn, and Golem's curator dialogue intercepting The Digsite reference.
+
+The integration correction sorts the existing catalog, preserves furnace
+service dispatch, avoids the duplicate seeded furnace, and limits Golem's
+curator interaction to the portal investigation stages. The existing public
+routes exercise the furnace and scenery regressions. A dedicated curator
+regression covers The Digsite before and after Golem completion. The first run
+is retained as a failed diagnostic run until a later complete rerun succeeds.

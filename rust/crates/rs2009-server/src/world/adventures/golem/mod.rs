@@ -142,6 +142,16 @@ impl WorldState {
         if !q::ACTORS.iter().any(|(s, _)| s.id == id) {
             return false;
         }
+        // The museum curator also supplies The Digsite's reference.
+        // Offer Golem's key only while the portal investigation needs it.
+        if id == 646
+            && !self
+                .players
+                .get(user)
+                .is_some_and(|p| (3..=8).contains(&p.stage(q::ID)) && p.stage(29) != 1)
+        {
+            return false;
+        }
         if !self.npcs.iter().any(|n| {
             n.index == index
                 && n.npc_id == id

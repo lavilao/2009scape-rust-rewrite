@@ -1119,6 +1119,12 @@ impl WorldState {
                     // Mudskipper Point (the Imcando dwarf's private seam)
                     (crate::skilling::OBJECT_BLURITE_ROCK, 3000, 3130),
                 ] {
+                    if objects
+                        .iter()
+                        .any(|o| o.obj_id == obj_id && o.position == (Position { x, y, plane: 0 }))
+                    {
+                        continue;
+                    }
                     objects.push(LiveObject {
                         obj_id,
                         position: Position { x, y, plane: 0 },
@@ -2456,7 +2462,7 @@ impl WorldState {
             if self.adventure_event(username, Kind::Inspect, obj_id, pos, 0) {
                 return true;
             }
-            if rs2009_protocol::adventures::scenery(obj_id).is_some() {
+            if obj_id != OBJECT_FURNACE && rs2009_protocol::adventures::scenery(obj_id).is_some() {
                 self.message(username, "Nothing here relates to your current objectives.");
                 return true;
             }
