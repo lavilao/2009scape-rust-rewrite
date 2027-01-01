@@ -104,3 +104,13 @@ WORKSPACE_EXIT=0, 1,182 passing tests and 43 optional cases ignored. It includes
 one native-anchor test. All documentation targets passed. The repository
 remained unchanged throughout this run. This supersedes the earlier aggregate
 coverage for that source commit without claiming full regional acceptance.
+
+## Complete inventory and Digsite follow-up
+
+The complete workspace at 6006f158177df499b303f3b8ae204059498fb2a3 passed with
+WORKSPACE_EXIT=0, 1,200 passing tests and 45 optional cases ignored. It includes
+all previously inventoried author integrations, the original Digsite anchors,
+opcode 27 recipes and the five original inventory-option layouts. The source
+remained unchanged throughout this run. See
+[the complete checkpoint](validation-integrated-inventory.md). Later equipment
+adapter work is separate from this source commit.

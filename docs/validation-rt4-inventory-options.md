@@ -73,7 +73,8 @@ request replay, all validation guards and mutation-free unimplemented options.
 Client regressions cover the five supported native action commands, current
 item IDs and missing or empty stacks.
 
-The complete workspace checkpoint remains the earlier ff3b42b run with 1,182
-passing tests and 43 ignored cases. It predates this adapter batch and the
-Digsite anchor follow-up. Original-client capture/replay, remaining interface
+The subsequent complete workspace run at
+6006f158177df499b303f3b8ae204059498fb2a3 includes this adapter batch and the
+Digsite anchor follow-up. It passed 1,200 tests with 45 optional cases ignored
+and no failures. See [the complete checkpoint](validation-integrated-inventory.md). Original-client capture/replay, remaining interface
 and item-specific actions, and broader mask behavior still keep issue 105 open.
