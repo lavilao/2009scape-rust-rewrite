@@ -4,6 +4,7 @@ pub mod actions;
 pub mod broadcast;
 pub mod cache;
 pub mod chat;
+pub mod equipment;
 pub mod inventory;
 pub mod item_use;
 pub mod login;
@@ -112,7 +113,7 @@ pub fn skill(id: u8, level: u8, xp: u32) -> Vec<u8> {
 pub fn container(id: u16, len: u16, items: &[crate::packets::InvItemView]) -> Vec<u8> {
     let mut w = PacketWriter::new();
     w.write_u16(if id == 93 { 149 } else { 387 });
-    w.write_u16(0);
+    w.write_u16(if id == 94 { 28 } else { 0 });
     w.write_u16(id);
     w.write_u16(len);
     for slot in 0..len {

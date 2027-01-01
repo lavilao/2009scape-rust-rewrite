@@ -11,6 +11,12 @@ interface and a slot below 28 before dispatch. Third and fourth options have
 verified layouts with gameplay behavior still pending. See
 [the inventory-option checkpoint](validation-rt4-inventory-options.md).
 
+Worn equipment uses original component 387 child 28 and its fourteen source
+positions. Opcode 81 validates the current equipped item before shared removal.
+The item-config loader also normalizes original equipment classifications into
+the native constants. See [the equipment checkpoint](validation-rt4-equipment.md).
+Equipment appearance masks and the original statistics screen remain pending.
+
 The native client and server use port 43594 by default. The RT4 listener runs
 alongside them on loopback. It shares the save database. For experiments use a
 separate game directory and a new account with `GameSettings.tutorial_island`

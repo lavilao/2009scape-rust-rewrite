@@ -1,5 +1,6 @@
 //! Loopback RT4 transport. Authentication, gameplay, ticks and persistence
 //! belong to the same WorldState as the native sessions.
+mod equipment;
 mod inventory;
 mod item_use;
 mod npcs;
@@ -386,7 +387,7 @@ impl View {
         send(
             &mut panels,
             105,
-            &rt4::container(94, 14, &WorldState::equipment_views(p, &w.item_defs)),
+            &rt4::container(94, 14, &equipment::views(p, &w.item_defs)),
         )?;
         if self.panels != panels {
             out.extend(&panels);
@@ -406,6 +407,7 @@ fn command(
     match op {
         254 | 194 | 84 | 247 | 170 | 66 => zones::interact(w, name, op, data)?,
         rt4::item_use::OPCODE => item_use::interact(w, name, data)?,
+        rt4::equipment::REMOVE_OPCODE => equipment::interact(w, name, data)?,
         215 | 39 | 77 => {
             let (x, y, run) = rt4::decode_walk(data, op == 39)?;
             w.set_walk_target(name, x, y, run);

@@ -98,7 +98,17 @@ impl State {
         items.sort_by_key(|i| i.slot);
         Ok(Some(match id {
             93 => SessionEvent::Inventory(items.clone()),
-            94 => SessionEvent::Equipment(items.clone()),
+            94 => SessionEvent::Equipment(
+                items
+                    .iter()
+                    .filter(|i| i.amount > 0)
+                    .enumerate()
+                    .map(|(slot, i)| InvItemView {
+                        slot: slot as u8,
+                        ..i.clone()
+                    })
+                    .collect(),
+            ),
             _ => SessionEvent::Bank(items.clone()),
         }))
     }
@@ -231,6 +241,22 @@ impl State {
                     },
                 };
                 (OPCODE, request.encode())
+            }
+            Command::ItemAction {
+                slot,
+                action: item_action::UNEQUIP,
+            } => {
+                let item = self
+                    .equipment
+                    .iter()
+                    .filter(|i| i.amount > 0)
+                    .nth(usize::from(slot))?;
+                rt4::equipment::Remove {
+                    slot: u16::from(item.slot),
+                    item_id: item.item_id,
+                    interface_hash: rt4::equipment::WORN_HASH,
+                }
+                .encode()
             }
             Command::ItemAction { slot, action } => {
                 if slot >= 28 {
@@ -626,6 +652,89 @@ mod tests {
             .encode(Command::ItemAction {
                 slot: 28,
                 action: item_action::DROP
+            })
+            .is_none());
+    }
+
+    #[test]
+    fn equipment_physical_slots_present_native_rows_and_encode_original_remove() {
+        let mut state = State::default();
+        let items = [
+            InvItemView {
+                slot: 5,
+                item_id: 1171,
+                amount: 1,
+                name: String::new(),
+            },
+            InvItemView {
+                slot: 3,
+                item_id: 1277,
+                amount: 1,
+                name: String::new(),
+            },
+            InvItemView {
+                slot: 9,
+                item_id: 775,
+                amount: 1,
+                name: String::new(),
+            },
+        ];
+        let data = rt4::container(94, 14, &items);
+        let Some(SessionEvent::Equipment(rows)) = state.receive(105, &data).unwrap() else {
+            panic!("equipment rows")
+        };
+        assert_eq!(
+            rows.iter().map(|i| (i.slot, i.item_id)).collect::<Vec<_>>(),
+            [(0, 1277), (1, 1171), (2, 775)]
+        );
+        assert_eq!(
+            state.equipment.iter().map(|i| i.slot).collect::<Vec<_>>(),
+            [3, 5, 9]
+        );
+        let (op, bytes) = state
+            .encode(Command::ItemAction {
+                slot: 0,
+                action: item_action::UNEQUIP,
+            })
+            .unwrap();
+        assert_eq!(op, 81);
+        assert_eq!(bytes, [0, 131, 4, 253, 0, 28, 1, 131]);
+        assert!(state
+            .encode(Command::ItemAction {
+                slot: 3,
+                action: item_action::UNEQUIP
+            })
+            .is_none());
+        let Some(SessionEvent::Equipment(rows)) =
+            state.receive(22, &[1, 131, 0, 28, 0, 94, 3, 0, 0]).unwrap()
+        else {
+            panic!("updated equipment")
+        };
+        assert_eq!(
+            rows.iter().map(|i| (i.slot, i.item_id)).collect::<Vec<_>>(),
+            [(0, 1171), (1, 775)]
+        );
+        let (_, bytes) = state
+            .encode(Command::ItemAction {
+                slot: 0,
+                action: item_action::UNEQUIP,
+            })
+            .unwrap();
+        let request = rt4::equipment::Remove::decode(&bytes).unwrap();
+        assert_eq!((request.slot, request.item_id), (5, 1171));
+        state.equipment[0].amount = 0;
+        let (_, bytes) = state
+            .encode(Command::ItemAction {
+                slot: 0,
+                action: item_action::UNEQUIP,
+            })
+            .unwrap();
+        assert_eq!(rt4::equipment::Remove::decode(&bytes).unwrap().slot, 9);
+        state.equipment.clear();
+        assert!(state
+            .encode(Command::ItemAction {
+                slot: 0,
+                action: item_action::UNEQUIP
             })
             .is_none());
     }

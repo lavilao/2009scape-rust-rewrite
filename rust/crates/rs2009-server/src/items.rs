@@ -370,6 +370,23 @@ impl ItemDefs {
         self.defs.is_empty()
     }
 
+    /// Original 14-slot equipment position for a native item definition.
+    pub(crate) fn rt4_equipment_slot(&self, id: u16) -> Option<u8> {
+        let def = self.get(id)?;
+        if !def.equipable {
+            return None;
+        }
+        Some(match def.equipment_slot {
+            0..=5 => def.equipment_slot,
+            slot::LEGS => 7,
+            slot::HANDS => 9,
+            slot::FEET => 10,
+            slot::RING => 12,
+            slot::AMMO => 13,
+            _ => return None,
+        })
+    }
+
     /// Display name for any id ("Item" when unknown).
     pub fn name(&self, id: u16) -> &str {
         if let Some(label) = rs2009_protocol::activities::item(id) {
@@ -402,22 +419,28 @@ pub enum LoadError {
     Json(#[from] serde_json::Error),
 }
 
+/// Map source EquipmentContainer positions into the native slot constants.
+fn native_equipment_slot(source: u8) -> Option<u8> {
+    Some(match source {
+        0..=5 => source,
+        7 => slot::LEGS,
+        9 => slot::HANDS,
+        10 => slot::FEET,
+        12 => slot::RING,
+        13 => slot::AMMO,
+        _ => return None,
+    })
+}
+
 /// Parses one upstream JSON entry (all fields are strings or null).
 fn parse_entry(entry: &Value) -> Option<ItemDef> {
     let id: u16 = str_field(entry, "id")?.parse().ok()?;
     let name = str_field(entry, "name")?.to_string();
     let examine = str_field(entry, "examine").unwrap_or_default().to_string();
-    let equipment_slot = match str_field(entry, "equipment_slot") {
-        Some(raw) => raw.parse::<u8>().unwrap_or(SLOT_NONE),
-        None => SLOT_NONE,
-    };
-    // Native equipment arrays use slot7 for gloves. The revision530 data
-    // uses9; ensure all four Family Crest variants share the native hand slot.
-    let equipment_slot = if (775..=778).contains(&id) {
-        slot::HANDS
-    } else {
-        equipment_slot
-    };
+    let equipment_slot = str_field(entry, "equipment_slot")
+        .and_then(|raw| raw.parse::<u8>().ok())
+        .and_then(native_equipment_slot)
+        .unwrap_or(SLOT_NONE);
     let equipable = equipment_slot != SLOT_NONE;
     // bonus index 11 = melee strength (validated against known items)
     let melee_strength = str_field(entry, "bonuses")
@@ -587,5 +610,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(parsed.equipment_slot, slot::HANDS);
+    }
+    #[test]
+    fn rt4_equipment_all_source_positions_round_trip_through_native_aliases() {
+        let native = [
+            0, 1, 2, 3, 4, 5, SLOT_NONE, 6, SLOT_NONE, 7, 8, SLOT_NONE, 9, 13,
+        ];
+        let mut defs = ItemDefs::empty();
+        for source in 0..14u8 {
+            let id = 60_000 + u16::from(source);
+            let entry = serde_json::json!({"id":id.to_string(), "name":"Reference", "equipment_slot":source.to_string()});
+            let item = parse_entry(&entry).unwrap();
+            assert_eq!(item.equipment_slot, native[usize::from(source)]);
+            assert_eq!(item.equipable, ![6, 8, 11].contains(&source));
+            defs.insert(item);
+            assert_eq!(
+                defs.rt4_equipment_slot(id),
+                (!matches!(source, 6 | 8 | 11)).then_some(source)
+            );
+        }
+        assert_eq!(native_equipment_slot(255), None);
+        assert_eq!(native_equipment_slot(14), None);
+    }
+    #[test]
+    fn rt4_fallback_equipment_positions_include_family_gloves_and_ammunition() {
+        let defs = ItemDefs::fallback();
+        assert_eq!(defs.rt4_equipment_slot(1277), Some(3));
+        assert_eq!(defs.rt4_equipment_slot(1171), Some(5));
+        assert_eq!(defs.rt4_equipment_slot(882), Some(13));
+        for id in 775..=778 {
+            assert_eq!(defs.rt4_equipment_slot(id), Some(9));
+        }
+        assert_eq!(defs.rt4_equipment_slot(526), None);
+        assert_eq!(defs.rt4_equipment_slot(60000), None);
     }
 }
