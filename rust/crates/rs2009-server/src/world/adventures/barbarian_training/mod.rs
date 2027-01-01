@@ -190,6 +190,33 @@ impl WorldState {
             self.message(user, "Bring the required items in your backpack.");
             return false;
         }
+        // add_item saturates existing stacks. Reject an unrepresentable result
+        // before taking materials, including repeated output IDs.
+        let mut outputs = std::collections::BTreeMap::<u16, u32>::new();
+        for &(id, n) in give {
+            let entry = outputs.entry(id).or_default();
+            let Some(sum) = entry.checked_add(n) else {
+                return false;
+            };
+            *entry = sum;
+        }
+        for (&id, &n) in &outputs {
+            if Player::stackable(id) {
+                let carried = p
+                    .inventory
+                    .iter()
+                    .filter(|s| s.id == id)
+                    .try_fold(0u32, |total, s| total.checked_add(s.amount));
+                if carried
+                    .and_then(|v| v.checked_sub(totals.get(&id).copied().unwrap_or(0)))
+                    .and_then(|v| v.checked_add(n))
+                    .is_none()
+                {
+                    self.message(user, "Your backpack cannot hold that item quantity.");
+                    return false;
+                }
+            }
+        }
         let before = p.inventory.clone();
         for &(id, n) in take {
             remove_items(p, id, n);
@@ -481,7 +508,11 @@ impl WorldState {
                     let p = self.players.get_mut(user).unwrap();
                     let damage = (f64::from(p.current_hp) * 0.12).ceil() as i32;
                     p.current_hp = p.current_hp.saturating_sub(damage);
-                    self.barbarian_move(user, tile(2531, 3446));
+                    if p.current_hp == 0 {
+                        self.kill_player(user);
+                    } else {
+                        self.barbarian_move(user, tile(2531, 3446));
+                    }
                 }
             }
             _ => {}
@@ -836,7 +867,7 @@ impl WorldState {
                 Work::Pyre(i, bones) => {
                     let l = LOGS[i];
                     let give = if bones == 11338 {
-                        vec![pyre_reward(&mut rand::thread_rng())]
+                        vec![roll_pyre_reward()]
                     } else {
                         vec![]
                     };
@@ -1076,6 +1107,15 @@ fn has_harpoon(p: &Player) -> bool {
 }
 #[cfg(test)]
 thread_local! {static SUCCESS_ROLL: std::cell::Cell<Option<f64>> = const {std::cell::Cell::new(None)};}
+#[cfg(test)]
+thread_local! {static PYRE_REWARD: std::cell::Cell<Option<(u16,u32)>> = const {std::cell::Cell::new(None)};}
+fn roll_pyre_reward() -> (u16, u32) {
+    #[cfg(test)]
+    if let Some(reward) = PYRE_REWARD.with(|r| r.take()) {
+        return reward;
+    }
+    pyre_reward(&mut rand::thread_rng())
+}
 fn success(chance: f64) -> bool {
     #[cfg(test)]
     if let Some(roll) = SUCCESS_ROLL.with(|r| r.get()) {

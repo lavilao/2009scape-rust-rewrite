@@ -742,3 +742,76 @@ fn barbarian_all_seven_source_lessons_complete_through_public_actions_without_fi
     assert_eq!(w.players[U].skills.xp, xp);
     assert_eq!(w.players[U].quest_points, 6);
 }
+
+#[test]
+fn barbarian_whirlpool_lethal_damage_uses_real_death_and_nonlethal_washes_downstream() {
+    let mut w = world();
+    for id in [1965, 1963, 1942, 1982] {
+        give(&mut w, id, 1);
+    }
+    let p = w.players.get_mut(U).unwrap();
+    p.current_hp = 1;
+    p.poison_severity = 6;
+    p.active_prayers = 1;
+    object(&mut w, 25274);
+    let origin = w.players[U].position;
+    w.dialogue_choice(U, 0);
+    let p = &w.players[U];
+    assert_eq!(p.position, crate::world::SPAWN);
+    assert_eq!(p.current_hp, p.max_hp());
+    assert_eq!(p.poison_severity, 0);
+    assert_eq!(p.active_prayers, 0);
+    assert_eq!(p.inventory.len(), 3);
+    assert!(w.ground_items.iter().any(|i| i.position == origin));
+    w.players.get_mut(U).unwrap().current_hp = 9;
+    object(&mut w, 25274);
+    w.dialogue_choice(U, 0);
+    assert_eq!(w.players[U].position, tile(2531, 3446));
+    assert_eq!(w.players[U].current_hp, 7);
+}
+#[test]
+fn barbarian_exchange_rejects_overflow_before_materials_rewards_xp_or_progress_change() {
+    let mut w = world();
+    let p = w.players.get_mut(U).unwrap();
+    p.barbarian_training.stages[q::PYRE] = 1;
+    p.add_item(554, u32::MAX);
+    for id in [1511, 11338] {
+        give(&mut w, id, 1);
+    }
+    let before = pack(&w);
+    let xp = w.players[U].skills.xp;
+    let flags = progress(&w);
+    assert!(!w.barbarian_exchange(U, &[(1511, 1), (11338, 1)], &[(995, 100), (554, 20)]));
+    assert_eq!(pack(&w), before);
+    assert_eq!(w.players[U].skills.xp, xp);
+    assert_eq!(progress(&w), flags);
+    assert_eq!(w.players[U].barbarian_training.prayer_bonus, 0);
+    // Repeated outputs must also be checked as a combined total, not one at a time.
+    assert!(!w.barbarian_exchange(U, &[(1511, 1)], &[(555, u32::MAX), (555, 1)]));
+    assert_eq!(pack(&w), before);
+    // Consumed quantities are accounted for before checking the resulting stack.
+    assert!(w.barbarian_exchange(U, &[(554, 1)], &[(554, 1)]));
+    assert_eq!(pack(&w), before);
+}
+
+#[test]
+fn barbarian_public_pyre_overflow_rolls_back_materials_xp_prayer_and_stage() {
+    let mut w = world();
+    let p = w.players.get_mut(U).unwrap();
+    p.barbarian_training.stages[q::PYRE] = 1;
+    p.add_item(560, u32::MAX);
+    for id in [1351, 590, 1511, 11338] {
+        give(&mut w, id, 1);
+    }
+    object(&mut w, 25286);
+    w.dialogue_choice(U, 0);
+    let before = pack(&w);
+    let xp = w.players[U].skills.xp;
+    let flags = progress(&w);
+    PYRE_REWARD.with(|r| r.set(Some((560, 8))));
+    ticks(&mut w, 24);
+    assert_eq!(pack(&w), before);
+    assert_eq!(w.players[U].skills.xp, xp);
+    assert_eq!(progress(&w), flags);
+    assert_eq!(w.players[U].barbarian_training.prayer_bonus, 0);
+}
