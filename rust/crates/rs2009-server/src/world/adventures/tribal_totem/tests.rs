@@ -430,3 +430,33 @@ fn tribal_totem_chest_capacity_and_banked_totem_do_not_advance_or_duplicate() {
     assert_eq!(w.players[U].inventory_count(1857), 0);
     assert_eq!(w.players[U].stage(q::ID), 35);
 }
+
+#[test]
+fn tribal_totem_guide_respawns_on_connected_clients_without_expiring() {
+    let mut w = world();
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    assert!(w.attach_session(U, tx));
+    w.players.get_mut(U).unwrap().position = tile(2638, 3292);
+    assert!(w.pickup_item(U, 2638, 3292, 1856));
+    while rx.try_recv().is_ok() {}
+    w.tick_count = 149;
+    w.step_tick();
+    let expected = packets::encode_ground_item_spawn(&GroundItemView {
+        x: 2638,
+        y: 3292,
+        plane: 0,
+        item_id: 1856,
+        amount: 1,
+    });
+    let frames: Vec<_> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
+    assert_eq!(frames.iter().filter(|f| **f == expected).count(), 1);
+    let book = w.ground_items.iter().find(|g| g.item_id == 1856).unwrap();
+    assert_eq!(book.despawn_at, u64::MAX);
+    w.tick_count = 299;
+    w.step_tick();
+    assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|f| f == expected));
+    assert_eq!(
+        w.ground_items.iter().filter(|g| g.item_id == 1856).count(),
+        1
+    );
+}

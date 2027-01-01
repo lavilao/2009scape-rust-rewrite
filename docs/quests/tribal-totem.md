@@ -92,3 +92,7 @@ protocol catalog/snapshot and client journal/session state (14 total). The exact
 command and acceptance coverage are recorded in the acceptance audit. The parent
 integration owns final full workspace validation. No browser/visual runtime
 verification or source cache geometry comparison is claimed.
+
+### Integration review
+
+Independent review found that guide respawns were absent from connected clients and source stage numbers hid the journal map control. The integration broadcasts each permanent guide respawn and maps active source stages to their current objectives. Added connected-session and client map-control regressions. Integrated test execution is pending.

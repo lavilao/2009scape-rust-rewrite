@@ -64,7 +64,22 @@ impl GameState {
     pub(super) fn objective(&self) -> Option<&'static adventures::Step> {
         let id = self.quests_diary.selection?;
         let view = self.quests.iter().find(|q| q.quest == id)?;
-        adventures::find(id)?.steps.get(view.stage as usize)
+        let step = if id == adventures::tribal_totem::ID {
+            match view.stage {
+                0 => 0,
+                10 => 1,
+                20 => 3,
+                25 => 4,
+                30 if !self.tribal_totem_view.door_unlocked => 5,
+                30 if !self.tribal_totem_view.stairs_checked => 6,
+                30 => 7,
+                35 => 8,
+                _ => return None,
+            }
+        } else {
+            view.stage as usize
+        };
+        adventures::find(id)?.steps.get(step)
     }
     pub(super) fn quest_press(&mut self, dx: i32, dy: i32) {
         if self.quests_diary.selection.is_some() {
@@ -1047,5 +1062,40 @@ mod tribal_totem_tests {
             crate::game::item_action_for(1856),
             rs2009_protocol::packets::item_action::READ
         );
+    }
+}
+
+#[cfg(test)]
+mod tribal_objective_tests {
+    use super::*;
+    #[test]
+    fn tribal_totem_source_stages_keep_map_objectives() {
+        let mut game = GameState::new(None, "World".into(), "player".into());
+        game.quests_diary.selection = Some(adventures::tribal_totem::ID);
+        game.quests = vec![QuestView {
+            quest: 39,
+            stage: 0,
+            name: "Tribal Totem".into(),
+        }];
+        for (stage, object) in [
+            (0, 846),
+            (10, 2708),
+            (20, 843),
+            (25, 844),
+            (30, 2705),
+            (35, 846),
+        ] {
+            game.quests[0].stage = stage;
+            assert_eq!(game.objective().unwrap().id, object);
+            game.quest_press(300, 280);
+            assert!(game.atlas.take().is_some());
+        }
+        game.quests[0].stage = 30;
+        game.tribal_totem_view.door_unlocked = true;
+        assert_eq!(game.objective().unwrap().id, 2711);
+        game.tribal_totem_view.stairs_checked = true;
+        assert_eq!(game.objective().unwrap().id, 2709);
+        game.quests[0].stage = 100;
+        assert!(game.objective().is_none());
     }
 }
