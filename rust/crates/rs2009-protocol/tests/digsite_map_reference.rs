@@ -117,3 +117,55 @@ fn original_digsite_bases_and_source_variants_match_thirteen_native_anchors() {
         }
     }
 }
+
+// Original IDs and positions. Script destinations belong to their IDs even
+// when surface and underground east/west ordering differs.
+const TRANSPORTS: &[(u16, u16, u16)] = &[
+    (2350, 3352, 3417),
+    (2351, 3370, 3428),
+    (2352, 3352, 9816),
+    (2353, 3369, 9826),
+    (2352, 3352, 9752),
+    (2353, 3369, 9762),
+];
+#[test]
+fn digsite_six_transports_share_original_map_anchors() {
+    for &(id, x, y) in TRANSPORTS {
+        assert_eq!(
+            quest::OBJECTS
+                .iter()
+                .filter(|(s, z)| s.id == id && s.x == x && s.y == y && *z == 0)
+                .count(),
+            1,
+            "{id} at {x},{y}"
+        );
+    }
+    assert_eq!(quest::QUEST.steps[8].id, 2350);
+    assert_eq!(
+        (quest::QUEST.steps[8].x, quest::QUEST.steps[8].y),
+        (3352, 3417)
+    );
+}
+#[test]
+#[ignore = "requires RS2009_DIGSITE_MAPS selected maps and scenery definitions"]
+fn original_digsite_six_winch_and_rope_placements_match_native_sites() {
+    let path =
+        std::path::PathBuf::from(std::env::var_os("RS2009_DIGSITE_MAPS").expect("selected maps"));
+    let cache = DiskCache::open(path).unwrap();
+    for &(id, x, y) in TRANSPORTS {
+        let locs = cache
+            .locs_chunk(i32::from(x / 64), i32::from(y / 64))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            locs.iter()
+                .filter(|l| l.obj_id == id
+                    && l.x == (x % 64) as u8
+                    && l.y == (y % 64) as u8
+                    && l.plane == 0)
+                .count(),
+            1,
+            "{id} at {x},{y}"
+        );
+    }
+}

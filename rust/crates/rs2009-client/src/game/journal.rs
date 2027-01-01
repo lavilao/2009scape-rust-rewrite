@@ -499,7 +499,7 @@ impl GameState {
             rows.push((
                 WHITE,
                 format!(
-                    "Panning permission: {}. Ropes northeast / west: {} / {}. Chest unlocked: {}.",
+                    "Panning permission: {}. Ropes west winch / northeast winch: {} / {}. Chest unlocked: {}.",
                     d.flags & 1 != 0,
                     d.flags & 2 != 0,
                     d.flags & 4 != 0,
@@ -1366,6 +1366,7 @@ mod tests {
                 .collect::<Vec<_>>()
                 .join(" ");
             assert!(text.contains("Panning permission: true"));
+            assert!(text.contains("Ropes west winch / northeast winch"));
             assert!(text.contains("learned exams: true / true / false"));
             assert!(text.contains("15,300 Mining"));
             assert!(text.contains("3364, 3342"));
@@ -1383,6 +1384,9 @@ mod tests {
         assert_eq!(game.objective().unwrap().id, 617);
         game.digsite_view.answers[2] = 7;
         assert_eq!(game.objective().unwrap().id, 618);
+        game.quests[0].stage = 8;
+        let winch = game.objective().unwrap();
+        assert_eq!((winch.id, winch.x, winch.y), (2350, 3352, 3417));
         for (stage, item, object) in [(6, 681, 2376), (11, 699, 17367)] {
             game.quests[0].stage = stage;
             assert_eq!(game.objective().unwrap().id, object);

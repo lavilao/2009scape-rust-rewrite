@@ -118,12 +118,14 @@ original-map anchors. Closed/open cupboard aliases and the barrel/tablet
 varbit relationships are checked independently. See
 [the selected-map checkpoint](../validation-digsite-map-anchors.md).
 
-The native winch/rope sites retain their existing adaptation. Original cache
-placements conflict with the pinned listeners' per-ID transport destinations.
-The checkpoint records both sides without claiming a complete original-map
-walking route. Sealed cavern boundaries remain native rectangles that prevent
-walking/pursuit from bypassing the shafts or blast. They are not claims about
-original collision tiles.
+The six native winch/rope sites now also use original cache placements while
+retaining the pinned scripts' destinations by ID. Surface and underground
+ordering differ, and the corresponding source return ropes lead back beside
+the original surface winches. Both phases and all six local landing approaches
+are checked in [the transport follow-up](../validation-digsite-transports.md).
+The earlier geographic conflict assumption has been superseded by these checks.
+Sealed cavern boundaries remain native rectangles that prevent walking/pursuit
+from bypassing the shafts or blast. They do not reproduce original collision.
 
 ## Persistence, journal and interaction guards
 

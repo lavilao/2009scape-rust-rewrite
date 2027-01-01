@@ -17,8 +17,8 @@ pub const ACTORS: &[(Step,u8)] = &[
     (talk(614,"Doug Deeping",3351,9820,"Ask how to move the blocked passage; obtain his chest key."),0),
     (talk(614,"Doug Deeping",3351,9756,"Doug remains in the excavated cavern."),0),
 ];
-// Non-transport anchors are verified against selected original map placements.
-// Winches/ropes retain the script-endpoint adaptation pending a source/cache conflict.
+// Interaction anchors are verified against selected original map placements.
+// Winch/rope operations retain the pinned script destinations by source ID.
 // See docs/validation-digsite-map-anchors.md for aliases and remaining geometry limits.
 #[rustfmt::skip]
 pub const OBJECTS: &[(Step,u8)] = &[
@@ -30,17 +30,17 @@ pub const OBJECTS: &[(Step,u8)] = &[
     (inspect(2377,"Level 1 soil",3361,3406,"Level 1 training excavation."),0),
     (inspect(2378,"Level 2 soil",3356,3426,"Level 2 excavation."),0),
     (inspect(2375,"Specimen tray",3353,3386,"A specimen jar is required to sift for charcoal."),0),
-    (inspect(2350,"Northeast winch",3370,3427,"Tie a rope, then descend with the workman's permission."),0),
-    (inspect(2351,"West winch",3354,3417,"Tie a second rope, then descend with permission."),0),
-    (inspect(2352,"Northeast shaft rope",3369,9827,"Climb to the surface."),0),
-    (inspect(2353,"West shaft rope",3352,9818,"Climb to the surface."),0),
+    (inspect(2350,"West surface winch",3352,3417,"Tie a rope, then descend with the workman's permission."),0),
+    (inspect(2351,"Northeast surface winch",3370,3428,"Tie a second rope, then descend with permission."),0),
+    (inspect(2352,"West cavern rope",3352,9816,"Climb to the surface."),0),
+    (inspect(2353,"East cavern rope",3369,9826,"Climb to the surface."),0),
     (inspect(2362,"Blocked brickwork",3378,9824,"Investigate, apply chemical compound, then ignite with a tinderbox."),0),
     (inspect(2361,"Locked chemical chest",3374,3378,"Unlock with Doug's chest key and search for chemical powder."),0),
     (inspect(17296,"Sealed barrel",3364,3378,"Lever the lid with a trowel, then fill an empty vial."),0),
     (inspect(35224,"Chemistry bookcase",3366,3334,"Read how nitrate, nitroglycerin, charcoal and arcenia root form an explosive."),0),
     (inspect(17367,"Stone tablet",3373,9746,"Recover the tablet from the exposed Zaros altar."),0),
-    (inspect(2352,"Northeast shaft rope",3369,9763,"Climb to the surface."),0),
-    (inspect(2353,"West shaft rope",3352,9753,"Climb to the surface."),0),
+    (inspect(2352,"West cavern rope",3352,9752,"Climb to the surface."),0),
+    (inspect(2353,"East cavern rope",3369,9762,"Climb to the surface."),0),
 ];
 pub const GROUND: &[(u16, u16, u16)] = &[
     (677, 3369, 3378),

@@ -7,8 +7,10 @@ collision and rendering still do not resolve personal quest state.
 
 The [Digsite anchor checkpoint](validation-digsite-map-anchors.md) adds four
 explicit surface/underground squares, thirteen verified non-transport anchors
-and six local approach checks. It records the pinned source/cache winch
-discrepancy and leaves that transport adaptation unchanged.
+and six local approach checks. The subsequent
+[transport follow-up](validation-digsite-transports.md) verifies all six original
+winch/rope anchors and demonstrates coherent returns while preserving the
+original scripts' per-ID destinations.
 
 The maps-only tool supports regional reference work without a complete cache.
 It preserves the existing HUD/effects fetcher's CLI and never selects music,

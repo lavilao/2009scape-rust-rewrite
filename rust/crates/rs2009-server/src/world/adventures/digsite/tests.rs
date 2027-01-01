@@ -579,20 +579,88 @@ fn digsite_post_blast_and_migrated_completion_allow_ropeless_physical_shafts() {
     for stage in [100, 11] {
         w.players.get_mut(U).unwrap().quests.insert(29, stage);
         for (winch, dest, rope, surface) in [
-            (2350, tile(3369, 9763), 2352, tile(3370, 3427)),
-            (2351, tile(3352, 9753), 2353, tile(3354, 3417)),
+            (2350, tile(3369, 9763), 2353, tile(3354, 3417)),
+            (2351, tile(3352, 9753), 2352, tile(3370, 3427)),
         ] {
             w.players.get_mut(U).unwrap().teleblock_ticks = 10;
             object(&mut w, winch, 1);
             assert_eq!(w.players[U].position, dest);
             assert_eq!(w.players[U].teleblock_ticks, 10);
-            // Choose the lower rope at the actual post-blast destination.
-            assert!(w.object_action(U, dest.x, dest.y));
+            // Use the actual original rope beside this landing, with its source ID.
+            let (_, rope_pos) = sites(true)
+                .find(|(id, pos)| *id == rope && pos.y < 9800)
+                .unwrap();
+            assert!(w.object_action(U, rope_pos.x, rope_pos.y));
             w.dialogue_choice(U, 0);
             assert_eq!(w.players[U].position, surface, "climb {rope}");
             assert_eq!(w.players[U].teleblock_ticks, 10);
             assert_eq!(w.players[U].inventory_count(954), 0);
             assert_eq!(w.players[U].digsite.ropes, [false, false]);
+        }
+    }
+}
+
+#[test]
+fn digsite_original_surface_and_cavern_pairs_keep_source_round_trip_destinations() {
+    let mut w = world();
+    for stage in [8, 11] {
+        w.players.get_mut(U).unwrap().quests.insert(29, stage);
+        w.players.get_mut(U).unwrap().digsite.ropes = [true, true];
+        let cases = if stage == 8 {
+            [
+                (
+                    2350,
+                    tile(3369, 9827),
+                    2353,
+                    tile(3369, 9826),
+                    tile(3354, 3417),
+                ),
+                (
+                    2351,
+                    tile(3352, 9818),
+                    2352,
+                    tile(3352, 9816),
+                    tile(3370, 3427),
+                ),
+            ]
+        } else {
+            [
+                (
+                    2350,
+                    tile(3369, 9763),
+                    2353,
+                    tile(3369, 9762),
+                    tile(3354, 3417),
+                ),
+                (
+                    2351,
+                    tile(3352, 9753),
+                    2352,
+                    tile(3352, 9752),
+                    tile(3370, 3427),
+                ),
+            ]
+        };
+        for (winch, landing, rope, rope_pos, surface) in cases {
+            object(&mut w, winch, 1);
+            assert_eq!(w.players[U].position, landing);
+            let adjacent = tile(rope_pos.x, rope_pos.y + 1);
+            if w.players[U].position != adjacent {
+                assert!(w.set_walk_target(U, adjacent.x, adjacent.y, false));
+                ticks(&mut w, 3);
+            }
+            assert_eq!(w.players[U].position, adjacent);
+            assert!(w.object_action(U, rope_pos.x, rope_pos.y));
+            assert_eq!(
+                w.players[U]
+                    .digsite_trial
+                    .menu
+                    .as_ref()
+                    .and_then(|m| m.object),
+                Some((rope, rope_pos))
+            );
+            w.dialogue_choice(U, 0);
+            assert_eq!(w.players[U].position, surface);
         }
     }
 }

@@ -54,20 +54,15 @@ Base 17369 uses varbit 2548 and selects tablet 17367 at state zero. The native
 menu retains saved quest-state guards and its fixed interaction models.
 Personal transformed rendering and clipping remain separate work.
 
-## Transport discrepancy retained explicitly
+## Transport follow-up
 
-The pinned source/cache combination has conflicting winch identities and
-transport locations. The original map places winch 2350 at 3352,3417 and
-winch 2351 at 3370,3428. The source listeners send 2350 to the eastern shaft
-at 3369,9827 or 3369,9763, and 2351 to the western shaft at 3352,9818 or
-3352,9753. The corresponding return scripts send rope 2352 to 3370,3427 and
-2353 to 3354,3417, while the cache places 2352 in the western shaft and 2353
-in the eastern shaft. Both underground phases were decoded and checked.
-
-This batch leaves the six native winch/rope interaction sites and their
-existing source-endpoint adaptation unchanged. It does not silently select
-one side of that discrepancy or claim a cache-accurate full transport route.
-That conflict remains part of the open regional acceptance work.
+This original checkpoint retained six curated transport sites because the
+pinned surface and underground east/west ordering differed. Later movement
+checks demonstrated coherent return routes while preserving both original
+map anchors and original per-ID script destinations. The subsequent
+[winch and rope checkpoint](validation-digsite-transports.md) corrects those
+six sites, the stage-eight objective and journal labels. It supersedes the
+transport deferral in this checkpoint.
 
 ## Validation
 
@@ -93,6 +88,6 @@ do not constitute a complete quest playthrough.
     cargo test --manifest-path rust/Cargo.toml -p rs2009-server \
       --test digsite_reference -- --include-ignored --nocapture
 
-The complete regional walking route, transport discrepancy, original dialogue
+The complete regional walking route, original dialogue
 and journal wording, random gathering tables, full animation/interface behavior
 and graphical playthrough remain outside this checkpoint. Issue 87 stays open.

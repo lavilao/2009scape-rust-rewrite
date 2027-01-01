@@ -72,3 +72,44 @@ fn original_digsite_selected_base_collision_and_six_local_approaches() {
         );
     }
 }
+
+#[test]
+#[ignore = "requires RS2009_DIGSITE_MAPS selected maps and scenery definitions"]
+fn original_digsite_landings_can_reach_their_source_return_ropes() {
+    let path =
+        std::path::PathBuf::from(std::env::var_os("RS2009_DIGSITE_MAPS").expect("selected maps"));
+    let mut map = TerrainMap::open(&path).unwrap();
+    for ry in [52, 53, 152, 153] {
+        map.ensure_chunk(52, ry);
+    }
+    for ((x, y), (tx, ty)) in [
+        ((3369, 9827), (3369, 9826)),
+        ((3352, 9818), (3352, 9816)),
+        ((3369, 9763), (3369, 9762)),
+        ((3352, 9753), (3352, 9752)),
+        ((3354, 3417), (3352, 3417)),
+        ((3370, 3427), (3370, 3428)),
+    ] {
+        let from = Position { x, y, plane: 0 };
+        let target = Position {
+            x: tx,
+            y: ty,
+            plane: 0,
+        };
+        assert!(
+            !map.flags(x, y, 0).blocked,
+            "blocked source landing {x},{y}"
+        );
+        let route = approach(&map, from, target)
+            .unwrap_or_else(|| panic!("no source approach {x},{y} to {tx},{ty}"));
+        let mut previous = from;
+        for next in route {
+            assert!(step_allowed(&map, previous, next));
+            assert_eq!(next.x / 64, 52);
+            assert!([52, 53, 152, 153].contains(&(next.y / 64)));
+            previous = next;
+        }
+        assert!(previous.x.abs_diff(tx).max(previous.y.abs_diff(ty)) <= 1);
+        assert_ne!(previous, target);
+    }
+}
