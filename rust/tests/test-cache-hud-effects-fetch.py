@@ -14,6 +14,21 @@ SPEC.loader.exec_module(FETCH)
 
 
 class SelectionTests(unittest.TestCase):
+    def test_targeted_npcs_fetch_only_definitions_and_their_reference_table(self):
+        self.assertEqual(FETCH.selection(npc_ids=[1, 9, 613, 1880, 8368, 1]),
+                         ([18, 255], [(255, 18), (18, 0), (18, 4), (18, 14), (18, 65)]))
+        self.assertEqual(FETCH.selection(npc_ids=[0, 65535]),
+                         ([18, 255], [(255, 18), (18, 0), (18, 511)]))
+
+    def test_invalid_or_mixed_npc_metadata_selection_is_rejected(self):
+        for ids in ([], [-1], [65536]):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                FETCH.selection(npc_ids=ids)
+        for other in ({'sprite_groups': [494]}, {'effect_groups': [511]},
+                      {'sequence_ids': [8754]}):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                FETCH.selection(npc_ids=[1], **other)
+
     def test_targeted_sequences_fetch_metadata_and_no_audio_indexes(self):
         self.assertEqual(FETCH.selection(sequence_ids=[8754, 8756, 422]),
                          ([20, 255], [(255, 20), (20, 68), (20, 3)]))
@@ -113,6 +128,15 @@ class RangeTests(unittest.TestCase):
                     self.read(response)
                 self.assertTrue(response.closed)
 
+
+
+class BasSelectionTests(unittest.TestCase):
+    def test_bas_selection_is_metadata_only(self):
+        self.assertEqual(FETCH.selection(bas=True), ([2, 255], [(255, 2), (2, 32)]))
+
+    def test_bas_selection_is_exclusive(self):
+        with self.assertRaises(ValueError):
+            FETCH.selection(npc_ids=[1], bas=True)
 
 if __name__ == '__main__':
     unittest.main()

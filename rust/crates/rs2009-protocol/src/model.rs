@@ -18,7 +18,9 @@
 //! * **Frame application** — upstream `Model.method825`/`method811`: pivot,
 //!   translate, rotate (2048-unit angles) and scale per label.
 
+mod bas;
 mod projection;
+pub use bas::{decode_bas_def, BasDef};
 
 use self::projection::{Projection, Projector};
 use crate::cache::{CacheError, DiskCache};
@@ -1232,6 +1234,8 @@ pub struct NpcDef {
     pub stance_animation: Option<u16>,
     pub walk_animation: Option<u16>,
     pub combat_level: i16,
+    /// Render animation set in config index 2, group 32.
+    pub base_animation_set: Option<u16>,
 }
 
 /// Decodes a revision-530 NPC definition from index 18 (packed /128).
@@ -1345,7 +1349,11 @@ pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
                     }
                 }
             }
-            122 | 123 | 126 | 127 => {
+            127 => {
+                let id = d.u16()? as u16;
+                def.base_animation_set = (id != u16::MAX).then_some(id);
+            }
+            122 | 123 | 126 => {
                 let _ = d.u16()?;
             }
             128 => {
@@ -1675,6 +1683,14 @@ impl DiskCache {
     pub fn npc_def(&self, id: u16) -> Result<Option<NpcDef>, CacheError> {
         match self.group_file(NPC_DEF_INDEX, id >> 7, id & 0x7F)? {
             Some(data) => decode_npc_def(&data).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Render animation set from config index 2, group 32.
+    pub fn bas_def(&self, id: u16) -> Result<Option<BasDef>, CacheError> {
+        match self.group_file(CONFIG_INDEX, 32, id)? {
+            Some(data) => decode_bas_def(&data).map(Some),
             None => Ok(None),
         }
     }
@@ -2067,6 +2083,16 @@ mod tests {
             for end in 0..data.len() {
                 assert!(decode_npc_def(&data[..end]).is_err(), "{name} prefix {end}");
             }
+        }
+    }
+
+    #[test]
+    fn npc_bas_reference_uses_original_id_and_missing_sentinel() {
+        for (id, expected) in [(1u16, Some(1)), (513, Some(513)), (u16::MAX, None)] {
+            let [hi, lo] = id.to_be_bytes();
+            let def = decode_npc_def(&[127, hi, lo, 95, 0, 42, 0]).unwrap();
+            assert_eq!(def.base_animation_set, expected);
+            assert_eq!(def.combat_level, 42);
         }
     }
 

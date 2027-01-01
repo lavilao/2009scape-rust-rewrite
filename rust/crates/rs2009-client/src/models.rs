@@ -7,7 +7,7 @@
 use crate::mesh::MeshBuilder;
 use rs2009_protocol::buffer::PacketReader;
 use rs2009_protocol::cache::{hsl_to_rgb, DiskCache, TextureColors};
-use rs2009_protocol::model::{FaceMaterial, LocDef, ModelData, NpcDef, SeqDef, Skeleton};
+use rs2009_protocol::model::{BasDef, FaceMaterial, LocDef, ModelData, NpcDef, SeqDef, Skeleton};
 use rs2009_protocol::packets::CharacterDesign;
 use std::collections::HashMap;
 use std::path::Path;
@@ -227,6 +227,7 @@ pub struct ModelCache {
     loc_defs: HashMap<u16, Option<Arc<LocDef>>>,
     loc_models: HashMap<(u16, u8, u8), Option<Arc<ModelMesh>>>,
     npc_defs: HashMap<u16, Option<NpcDef>>,
+    bas_defs: HashMap<u16, Option<BasDef>>,
     npcs: HashMap<u16, Arc<CompositeMesh>>,
     seqs: HashMap<u16, Option<Arc<SeqDef>>>,
     skeletons: HashMap<u16, Option<Arc<Skeleton>>>,
@@ -259,6 +260,7 @@ impl ModelCache {
             loc_defs: HashMap::new(),
             loc_models: HashMap::new(),
             npc_defs: HashMap::new(),
+            bas_defs: HashMap::new(),
             npcs: HashMap::new(),
             seqs: HashMap::new(),
             skeletons: HashMap::new(),
@@ -375,6 +377,24 @@ impl ModelCache {
         let def = self.disk().and_then(|c| c.npc_def(id).ok().flatten());
         self.npc_defs.insert(id, def.clone());
         def
+    }
+
+    /// Source movement poses, preserving explicit empty sets and legacy fallbacks.
+    pub(crate) fn npc_movement(&mut self, id: u16) -> Option<(Option<u16>, Option<u16>)> {
+        let def = self.npc_def(id)?;
+        if let Some(bas_id) = def.base_animation_set {
+            if !self.bas_defs.contains_key(&bas_id) {
+                let bas = self
+                    .disk()
+                    .and_then(|cache| cache.bas_def(bas_id).ok().flatten());
+                self.bas_defs.insert(bas_id, bas);
+            }
+            if let Some(Some(bas)) = self.bas_defs.get(&bas_id) {
+                return Some((bas.idle, bas.walk));
+            }
+        }
+        (def.stance_animation.is_some() || def.walk_animation.is_some())
+            .then_some((def.stance_animation, def.walk_animation))
     }
 
     /// The composite mesh of NPC `id` (all parts + recolours).
@@ -653,6 +673,70 @@ pub fn animate_mesh(mesh: &CompositeMesh, skeleton: &Skeleton, frame_idx: u16) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn npc_movement_prefers_source_bas_and_preserves_empty_and_legacy_poses() {
+        let mut cache = ModelCache::default();
+        cache.npc_defs.insert(
+            42,
+            Some(NpcDef {
+                base_animation_set: Some(7),
+                stance_animation: Some(2),
+                walk_animation: Some(3),
+                ..NpcDef::default()
+            }),
+        );
+        cache.bas_defs.insert(
+            7,
+            Some(BasDef {
+                idle: Some(808),
+                walk: Some(819),
+            }),
+        );
+        assert_eq!(cache.npc_movement(42), Some((Some(808), Some(819))));
+        cache.bas_defs.insert(7, Some(BasDef::default()));
+        assert_eq!(cache.npc_movement(42), Some((None, None)));
+        cache.bas_defs.insert(
+            7,
+            Some(BasDef {
+                idle: Some(0),
+                walk: None,
+            }),
+        );
+        assert_eq!(cache.npc_movement(42), Some((Some(0), None)));
+        cache.bas_defs.insert(7, None);
+        assert_eq!(cache.npc_movement(42), Some((Some(2), Some(3))));
+        cache.npc_defs.insert(43, Some(NpcDef::default()));
+        assert_eq!(cache.npc_movement(43), None);
+        assert_eq!(cache.npc_movement(65535), None);
+    }
+
+    #[test]
+    #[ignore = "requires selected original NPC and BAS metadata caches"]
+    fn npc_movement_reads_original_metadata_and_reuses_bas_cache() {
+        let npcs = DiskCache::open(std::env::var("RS2009_NPC_DEFINITION_CACHE").unwrap()).unwrap();
+        let bas = DiskCache::open(std::env::var("RS2009_NPC_BAS_CACHE").unwrap()).unwrap();
+        let mut models = ModelCache::default();
+        models.cache = Some(bas);
+        for id in [1, 9, 41, 81, 83, 613, 618] {
+            models.npc_defs.insert(id, npcs.npc_def(id).unwrap());
+        }
+        for (id, idle, walk) in [
+            (1, 808, 819),
+            (9, 808, 819),
+            (41, 5386, 5385),
+            (81, 5852, 5848),
+            (83, 66, 63),
+            (613, 808, 819),
+            (618, 808, 819),
+        ] {
+            assert_eq!(models.npc_movement(id), Some((Some(idle), Some(walk))));
+        }
+        assert_eq!(models.bas_defs.len(), 4);
+        assert!(models.models.is_empty());
+        assert!(models.seqs.is_empty());
+        assert!(models.skeletons.is_empty());
+    }
 
     #[test]
     fn identity_kit_uses_playable_models_not_head_only_models() {

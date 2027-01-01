@@ -2,7 +2,7 @@
 """Fetch selected original HUD sprites and action effects using HTTP Range.
 
 Requires a trusted local Git checkout of 2009Scape, including its LFS pointers.
-Only indexes 3, 4, 8, 13, 20 and 255 and their selected sectors are requested. The sparse
+Only indexes 3, 4, 8, 2, 13, 18, 20 and 255 and their selected sectors are requested. The sparse
 dat2 output contains holes for all other sectors. No full dat2 is downloaded.
 """
 
@@ -72,9 +72,16 @@ def decompress(data):
     return result
 
 
-def selection(sprite_groups=None, effect_groups=None, sequence_ids=None):
-    if sum(value is not None for value in (sprite_groups, effect_groups, sequence_ids)) > 1:
-        raise ValueError('Select sprites, non-musical effects or sequence metadata in one request')
+def selection(sprite_groups=None, effect_groups=None, sequence_ids=None, npc_ids=None, bas=False):
+    if sum(value is not None for value in (sprite_groups, effect_groups, sequence_ids, npc_ids)) + bool(bas) > 1:
+        raise ValueError('Select one of sprites, non-musical effects, sequences, NPC definitions or BAS metadata')
+    if bas:
+        return [2, 255], [(255, 2), (2, 32)]
+    if npc_ids is not None:
+        if not npc_ids or any(not 0 <= npc <= 65535 for npc in npc_ids):
+            raise ValueError('NPC ID must fit an unsigned short')
+        groups = dict.fromkeys(npc >> 7 for npc in npc_ids)
+        return [18, 255], [(255, 18)] + [(18, group) for group in groups]
     if sequence_ids is not None:
         if not sequence_ids or any(not 0 <= sequence <= 65535 for sequence in sequence_ids):
             raise ValueError('Sequence ID must fit an unsigned short')
@@ -105,8 +112,12 @@ def main():
                           help='fetch only these non-musical index-4 effects and their reference table')
     specific.add_argument('--sequences', type=int, nargs='+',
                           help='fetch index-20 metadata groups containing these animation IDs')
+    specific.add_argument('--npc-definitions', type=int, nargs='+',
+                        help='fetch only index-18 metadata groups containing these NPC IDs')
+    specific.add_argument('--base-animation-sets', action='store_true',
+                          help='fetch only index-2 group-32 BAS metadata and its reference table')
     args = parser.parse_args()
-    indexes, selected = selection(args.sprites, args.effects, args.sequences)
+    indexes, selected = selection(args.sprites, args.effects, args.sequences, args.npc_definitions, args.base_animation_sets)
     args.output.mkdir(parents=True, exist_ok=True)
     files = ['main_file_cache.dat2'] + [f'main_file_cache.idx{i}' for i in indexes]
     pointers = {name: pointer(args.checkout, name) for name in files}

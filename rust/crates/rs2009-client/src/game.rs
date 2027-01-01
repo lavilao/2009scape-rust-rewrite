@@ -1268,8 +1268,9 @@ impl EntityAnim {
         anim
     }
 
-    fn for_npc(npc_id: u16) -> Self {
+    fn for_npc(npc_id: u16, models: &mut ModelCache) -> Self {
         let (idle, walk, attack, death) = movement_anims(npc_id);
+        let (idle, walk) = models.npc_movement(npc_id).unwrap_or((idle, walk));
         Self::new(idle, walk, attack, death)
     }
 
@@ -2104,7 +2105,7 @@ impl GameState {
                     let anim = self
                         .npc_anims
                         .entry(packet.index)
-                        .or_insert_with(|| EntityAnim::for_npc(packet.npc_id));
+                        .or_insert_with(|| EntityAnim::for_npc(packet.npc_id, &mut self.models));
                     anim.record_position(packet.x, packet.y, packet.plane, false);
                     if anim.play_action_with_cache(packet.sequence, packet.delay, &mut self.models)
                     {
@@ -2255,7 +2256,7 @@ impl GameState {
         if !self.npc_corpses.contains_key(&npc.index) {
             self.npc_anims
                 .entry(npc.index)
-                .or_insert_with(|| EntityAnim::for_npc(npc.npc_id))
+                .or_insert_with(|| EntityAnim::for_npc(npc.npc_id, &mut self.models))
                 .record_position(npc.x, npc.y, npc.plane, false);
         }
         self.npcs.insert(npc.index, npc);
@@ -3894,7 +3895,7 @@ impl GameState {
             let anim = self
                 .npc_anims
                 .entry(npc.index)
-                .or_insert_with(|| EntityAnim::for_npc(npc.npc_id));
+                .or_insert_with(|| EntityAnim::for_npc(npc.npc_id, &mut self.models));
             let moved = anim.observe_position(npc.x, npc.y, npc.plane, delta);
             let keyframe = anim.update(moved, delta, &mut self.models);
             if self.npc_corpses.contains_key(&npc.index) && anim.action.id().is_none() {
