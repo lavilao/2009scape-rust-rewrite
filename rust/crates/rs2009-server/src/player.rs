@@ -87,12 +87,16 @@ pub struct Player {
     /// Learned by reading scroll 1505; independent of the quest stage.
     pub ardougne_teleport: bool,
     pub tears_at: u64,
+    pub(crate) tears_of_guthix: rs2009_db::saves::TearsOfGuthix,
+    pub(crate) tears_session: Option<crate::world::adventures::tears_of_guthix::Session>,
     pub(crate) death_plateau: rs2009_db::saves::DeathPlateau,
     pub(crate) heroes: rs2009_db::saves::Heroes,
     pub(crate) witch_house: rs2009_db::saves::WitchHouse,
     pub(crate) gertrude: rs2009_db::saves::GertrudeCat,
     pub(crate) lost_city: rs2009_db::saves::LostCity,
     pub(crate) priest_in_peril: rs2009_db::saves::PriestInPeril,
+    pub(crate) family_crest: rs2009_db::saves::FamilyCrest,
+    pub(crate) crest_trial: crate::world::adventures::family_crest::Encounter,
     pub(crate) priest_dialogue_generation: u64,
     pub(crate) lost_spirit: Option<u16>,
     pub(crate) lost_shamus_until: u64,
@@ -202,6 +206,47 @@ impl Player {
             .retain(|&(id, stage)| id != 204 || matches!(stage, 0 | 10..=18 | 100));
         save.priest_in_peril.essence_remaining = save.priest_in_peril.essence_remaining.min(50);
         save.priest_in_peril.monuments &= 0x3f;
+        if !save.tears_of_guthix.source_stages {
+            save.quests.retain(|&(id, stage)| id != 31 || stage == 100);
+            save.tears_of_guthix.source_stages = true;
+            if save.tears_at > 0 {
+                // Translate the legacy next-use instant to the six-day rule,
+                // preserving its remaining wait rather than shortening it.
+                save.tears_of_guthix.last_played = Some(save.tears_at.saturating_sub(6 * 86400));
+                save.tears_of_guthix.previous_xp = xp.iter().map(|&v| u64::from(v)).sum();
+                save.tears_of_guthix.previous_qp = save.quest_points;
+            }
+        }
+        save.quests
+            .retain(|&(id, stage)| id != 31 || matches!(stage, 0 | 1 | 100));
+        if save.position.plane == 2
+            && (3253..=3262).contains(&save.position.x)
+            && (9513..=9522).contains(&save.position.y)
+        {
+            save.position = Position {
+                x: 3251,
+                y: 9516,
+                plane: 2,
+            };
+        }
+        if !save.family_crest.source_stages {
+            save.quests.retain(|&(id, stage)| id != 32 || stage == 100);
+            save.family_crest.source_stages = true;
+            if let Some(item) = save
+                .inventory
+                .iter()
+                .chain(&save.equipment)
+                .chain(&save.bank)
+                .find(|item| (775..=778).contains(&item.id) && item.amount > 0)
+            {
+                save.family_crest.gauntlets = item.id;
+            }
+        }
+        save.quests
+            .retain(|&(id, stage)| id != 32 || matches!(stage, 0 | 10..=20 | 100));
+        if !(775..=778).contains(&save.family_crest.gauntlets) {
+            save.family_crest.gauntlets = 778;
+        }
         if !save.gertrude.source_stages {
             save.quests.retain(|&(id, stage)| id != 27 || stage == 100);
             save.gertrude.source_stages = true;
@@ -303,11 +348,15 @@ impl Player {
                 ))
             }),
             tears_at: save.tears_at,
+            tears_of_guthix: save.tears_of_guthix.clone(),
+            tears_session: None,
             death_plateau: save.death_plateau.clone(),
             witch_house: save.witch_house.clone(),
             gertrude: save.gertrude.clone(),
             lost_city: save.lost_city.clone(),
             priest_in_peril: save.priest_in_peril.clone(),
+            family_crest: save.family_crest.clone(),
+            crest_trial: Default::default(),
             priest_dialogue_generation: 0,
             lost_spirit: None,
             lost_shamus_until: 0,
@@ -407,11 +456,13 @@ impl Player {
             quest_points: self.quest_points,
             ardougne_teleport: Some(self.ardougne_teleport),
             tears_at: self.tears_at,
+            tears_of_guthix: self.tears_of_guthix.clone(),
             death_plateau: self.death_plateau.clone(),
             witch_house: self.witch_house.clone(),
             gertrude: self.gertrude.clone(),
             lost_city: self.lost_city.clone(),
             priest_in_peril: self.priest_in_peril.clone(),
+            family_crest: self.family_crest.clone(),
             recruitment_drive: self.recruitment_drive.clone(),
             troll_stronghold: self.troll_stronghold.clone(),
             heroes: self.heroes.clone(),
@@ -525,6 +576,14 @@ impl Player {
         }
         self.inventory.push(ItemStack { id, amount });
         true
+    }
+
+    /// Counts backpack contents for transactions that consume inventory items.
+    pub(crate) fn inventory_count(&self, id: u16) -> u32 {
+        self.inventory
+            .iter()
+            .filter(|s| s.id == id)
+            .fold(0u32, |n, s| n.saturating_add(s.amount))
     }
 
     /// Counts how many of an item the player holds (inventory + equipment).

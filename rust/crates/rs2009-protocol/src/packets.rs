@@ -1932,3 +1932,59 @@ mod tests {
         assert!(decode_object_action(&[1, 2]).is_err());
     }
 }
+
+/// Native Tears of Guthix scoreboard. Stream values are empty, blue, green.
+pub const OPCODE_TEARS_VIEW: u8 = 134;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TearsView {
+    pub active: bool,
+    pub ticks: u16,
+    pub tears: u16,
+    pub streams: [u8; 9],
+}
+impl TearsView {
+    pub fn frame(self) -> Vec<u8> {
+        let mut out = vec![OPCODE_TEARS_VIEW, u8::from(self.active)];
+        out.extend(self.ticks.to_be_bytes());
+        out.extend(self.tears.to_be_bytes());
+        out.extend(self.streams);
+        out
+    }
+    pub fn decode(data: &[u8]) -> Option<Self> {
+        if data.len() != 14 || data[0] > 1 || data[5..].iter().any(|&s| s > 2) {
+            return None;
+        }
+        Some(Self {
+            active: data[0] != 0,
+            ticks: u16::from_be_bytes([data[1], data[2]]),
+            tears: u16::from_be_bytes([data[3], data[4]]),
+            streams: data[5..].try_into().ok()?,
+        })
+    }
+}
+#[cfg(test)]
+mod tears_view_tests {
+    use super::*;
+    #[test]
+    fn tears_view_exact_and_strict() {
+        let view = TearsView {
+            active: true,
+            ticks: 58,
+            tears: 12,
+            streams: [0, 1, 2, 0, 1, 2, 0, 1, 2],
+        };
+        let frame = view.frame();
+        assert_eq!(frame.len(), 15);
+        assert_eq!(TearsView::decode(&frame[1..]), Some(view));
+        assert!(TearsView::decode(&frame[1..14]).is_none());
+        let mut bad = frame[1..].to_vec();
+        bad.push(0);
+        assert!(TearsView::decode(&bad).is_none());
+        bad = frame[1..].to_vec();
+        bad[0] = 2;
+        assert!(TearsView::decode(&bad).is_none());
+        bad = frame[1..].to_vec();
+        bad[8] = 3;
+        assert!(TearsView::decode(&bad).is_none());
+    }
+}

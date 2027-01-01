@@ -57,9 +57,9 @@ fn rewards_send_updated_skill_levels_and_xp_immediately() {
     p.quests.insert(31, STAGE_COMPLETE);
     interact(&mut w, q.steps.last().unwrap(), 0);
     assert_eq!(updates(), [expected(&w, packets::skill_id::COOKING)]);
-    w.weekly_tears(USER, 100);
-    assert_eq!(updates(), [expected(&w, packets::skill_id::ATTACK)]);
-    w.weekly_tears(USER, 101);
+    assert!(collect_tears(&mut w));
+    assert_eq!(updates(), [expected(&w, packets::skill_id::CRAFTING)]);
+    assert!(!collect_tears(&mut w));
     assert!(updates().is_empty());
 }
 
@@ -106,8 +106,8 @@ fn every_route_uses_world_actions_and_pays_once() {
         rows.iter().map(|q| q.quest).collect::<HashSet<_>>().len(),
         rows.len()
     );
-    for q in
-        adventures::all().filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 204))
+    for q in adventures::all()
+        .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204))
     {
         let p = w.players.get_mut(USER).unwrap();
         p.inventory.clear();
@@ -249,16 +249,30 @@ fn gates_lost_items_and_weekly_reward_survive_relogin() {
         .quests
         .insert(31, STAGE_COMPLETE);
     let before = w.players[USER].skills.total_xp();
-    w.weekly_tears(USER, 100);
+    assert!(collect_tears(&mut w));
     let earned = w.players[USER].skills.total_xp();
     assert!(earned > before);
     w.logout_player(USER).unwrap();
     w.login_player(USER, "pw").unwrap();
     assert_eq!(w.players[USER].stage(207), 3);
     assert_eq!(w.players[USER].count_item(4616), 1);
-    w.weekly_tears(USER, 100 + 604799);
+    assert!(!collect_tears(&mut w));
     assert_eq!(w.players[USER].skills.total_xp(), earned);
-    w.weekly_tears(USER, 100 + 604800);
+    let last_played = w
+        .players
+        .get_mut(USER)
+        .unwrap()
+        .tears_of_guthix
+        .last_played
+        .as_mut()
+        .unwrap();
+    *last_played = last_played.saturating_sub(6 * 86400);
+    assert!(
+        !collect_tears(&mut w),
+        "time alone is insufficient without new adventures"
+    );
+    w.players.get_mut(USER).unwrap().quest_points += 1;
+    assert!(collect_tears(&mut w));
     assert!(w.players[USER].skills.total_xp() > earned);
 }
 #[test]
@@ -597,4 +611,42 @@ fn taverley_dungeon_ladders_are_shared_by_druidic_and_heroes() {
     assert_eq!(w.players[USER].position, tile(2884, 3398));
     assert_eq!(w.players[USER].stage(19), 0);
     assert_eq!(w.players[USER].stage(21), 0);
+}
+
+// Exercise real Juna entry, the timer, visible streams, and drinking. No direct
+// XP grant or manufactured tear count substitutes for the former weekly helper.
+fn collect_tears(w: &mut WorldState) -> bool {
+    use rs2009_protocol::adventures::tears_of_guthix as tq;
+    let p = w.players.get_mut(USER).unwrap();
+    p.equipment.clear();
+    p.quest_points = p.quest_points.max(43);
+    p.position = Position {
+        x: 3251,
+        y: 9516,
+        plane: 2,
+    };
+    assert!(w.object_action(USER, tq::JUNA.x, tq::JUNA.y));
+    w.dialogue_choice(USER, 0);
+    if w.players[USER].tears_session.is_none() {
+        return false;
+    }
+    for _ in 0..600 {
+        if !w.tears_locked(USER) {
+            let (_, _, states) = w.tears_view(USER).unwrap();
+            let i = states.iter().position(|&s| s == 1).unwrap();
+            let (x, y) = tq::WALLS[i];
+            w.players.get_mut(USER).unwrap().position = Position {
+                x: x - 1,
+                y,
+                plane: 2,
+            };
+            assert!(w.object_action(USER, x, y));
+        }
+        w.tick_count += 1;
+        w.tears_tick();
+        if w.players[USER].tears_session.is_none() {
+            return true;
+        }
+    }
+    panic!("timed Tears activity did not finish");
 }

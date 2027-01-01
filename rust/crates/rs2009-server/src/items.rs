@@ -173,7 +173,7 @@ impl ItemDefs {
                         .or_else(|| {
                             matches!(
                                 id,
-                                1133 | 1075 | 1379 | 1757 | 1061 | 1059 | 1077 | 1125 | 1165 | 1580
+                                1133 | 1075 | 1379 | 1757 | 1061 | 1059 | 1077 | 1125 | 1165 | 1580 | 775..=778 | 1393..=1407
                             )
                             .then_some("clue gear")
                         })?;
@@ -381,6 +381,13 @@ fn parse_entry(entry: &Value) -> Option<ItemDef> {
         Some(raw) => raw.parse::<u8>().unwrap_or(SLOT_NONE),
         None => SLOT_NONE,
     };
+    // Native equipment arrays use slot7 for gloves. The revision530 data
+    // uses9; ensure all four Family Crest variants share the native hand slot.
+    let equipment_slot = if (775..=778).contains(&id) {
+        slot::HANDS
+    } else {
+        equipment_slot
+    };
     let equipable = equipment_slot != SLOT_NONE;
     // bonus index 11 = melee strength (validated against known items)
     let melee_strength = str_field(entry, "bonuses")
@@ -535,5 +542,20 @@ mod tests {
         assert_eq!(parse_requirements("{0,40,2,40}"), vec![(0, 40), (2, 40)]);
         assert!(parse_requirements("").is_empty());
         assert!(parse_requirements("{1}").is_empty(), "odd counts drop out");
+    }
+    #[test]
+    fn family_gauntlets_keep_bonuses_and_use_native_hand_slot() {
+        let defs = ItemDefs::fallback();
+        for id in 775..=778 {
+            let item = defs.get(id).unwrap();
+            assert!(item.equipable);
+            assert_eq!(item.equipment_slot, slot::HANDS);
+            assert_eq!(item.melee_strength, 2);
+        }
+        let parsed = parse_entry(
+            &serde_json::json!({"id":"775","name":"Cooking gauntlets","equipment_slot":"9"}),
+        )
+        .unwrap();
+        assert_eq!(parsed.equipment_slot, slot::HANDS);
     }
 }

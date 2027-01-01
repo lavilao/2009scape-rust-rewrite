@@ -209,6 +209,8 @@ pub struct Arenas {
 #[serde(default)]
 pub struct Activities {
     #[serde(default)]
+    pub bert_next: u64,
+    #[serde(default)]
     pub vine_points: u32,
     pub champions: u16,
     pub cape_claimed: bool,
@@ -267,6 +269,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub tears_at: u64,
     #[serde(default)]
+    pub tears_of_guthix: TearsOfGuthix,
+    #[serde(default)]
     pub death_plateau: DeathPlateau,
     #[serde(default)]
     pub witch_house: WitchHouse,
@@ -276,6 +280,8 @@ pub struct PlayerSave {
     pub lost_city: LostCity,
     #[serde(default)]
     pub priest_in_peril: PriestInPeril,
+    #[serde(default)]
+    pub family_crest: FamilyCrest,
     #[serde(default)]
     pub recruitment_drive: RecruitmentDrive,
     #[serde(default)]
@@ -407,6 +413,34 @@ impl Default for PriestInPeril {
     }
 }
 
+/// Original quest progress and snapshots taken after a completed Tears session.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TearsOfGuthix {
+    pub source_stages: bool,
+    pub rope_attached: bool,
+    pub oil_ready: bool,
+    pub last_played: Option<u64>,
+    pub previous_xp: u64,
+    pub previous_qp: u16,
+}
+
+/// Original Family Crest stages and the remembered gauntlet conversion.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FamilyCrest {
+    pub source_stages: bool,
+    pub gauntlets: u16,
+}
+impl Default for FamilyCrest {
+    fn default() -> Self {
+        Self {
+            source_stages: false,
+            gauntlets: 778,
+        }
+    }
+}
+
 /// Source quest stage stays 10 while its independent security/combat flags advance.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -531,11 +565,13 @@ impl Default for PlayerSave {
             quest_points: 0,
             ardougne_teleport: Some(false),
             tears_at: 0,
+            tears_of_guthix: TearsOfGuthix::default(),
             death_plateau: DeathPlateau::default(),
             witch_house: WitchHouse::default(),
             gertrude: GertrudeCat::default(),
             lost_city: LostCity::default(),
             priest_in_peril: PriestInPeril::default(),
+            family_crest: FamilyCrest::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
             heroes: Heroes::default(),
@@ -1041,5 +1077,54 @@ mod priest_in_peril_tests {
         value.as_object_mut().unwrap().remove("priest_in_peril");
         let old: PlayerSave = serde_json::from_value(value).unwrap();
         assert_eq!(old.priest_in_peril, PriestInPeril::default());
+    }
+}
+
+#[cfg(test)]
+mod family_crest_tests {
+    use super::*;
+    #[test]
+    fn family_crest_defaults_and_remembered_conversion_roundtrip() {
+        let mut save = PlayerSave::default();
+        save.family_crest = FamilyCrest {
+            source_stages: true,
+            gauntlets: 776,
+        };
+        let mut value = serde_json::to_value(&save).unwrap();
+        let loaded: PlayerSave = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.family_crest, save.family_crest);
+        value.as_object_mut().unwrap().remove("family_crest");
+        let legacy: PlayerSave = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.family_crest, FamilyCrest::default());
+    }
+}
+
+#[cfg(test)]
+mod tears_tests {
+    use super::*;
+    #[test]
+    fn tears_snapshots_and_preparation_roundtrip_legacy_default() {
+        let mut save = PlayerSave::default();
+        save.tears_of_guthix = TearsOfGuthix {
+            source_stages: true,
+            rope_attached: true,
+            oil_ready: true,
+            last_played: Some(123),
+            previous_xp: 456,
+            previous_qp: 44,
+        };
+        save.activities.bert_next = 789;
+        let mut value = serde_json::to_value(&save).unwrap();
+        let loaded: PlayerSave = serde_json::from_value(value.clone()).unwrap();
+        assert_eq!(loaded.tears_of_guthix, save.tears_of_guthix);
+        assert_eq!(loaded.activities.bert_next, 789);
+        value.as_object_mut().unwrap().remove("tears_of_guthix");
+        value["activities"]
+            .as_object_mut()
+            .unwrap()
+            .remove("bert_next");
+        let legacy: PlayerSave = serde_json::from_value(value).unwrap();
+        assert_eq!(legacy.tears_of_guthix, TearsOfGuthix::default());
+        assert_eq!(legacy.activities.bert_next, 0);
     }
 }

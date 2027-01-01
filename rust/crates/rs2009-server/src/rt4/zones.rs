@@ -66,6 +66,7 @@ impl Zones {
     pub(super) fn update(
         &mut self,
         w: &WorldState,
+        name: &str,
         scene: Scene,
         out: &mut Vec<u8>,
     ) -> io::Result<()> {
@@ -114,6 +115,18 @@ impl Zones {
             let [lo, hi] = item.item_id.to_le_bytes();
             let [a, b] = ((item.amount.min(65535) as u16) ^ 128).to_be_bytes();
             add(p.x, p.y, p.plane, [33, lo, hi, 0, a, b], 6);
+        }
+        // Personal quest loot must only enter the authenticated owner's snapshot.
+        if let Some((pos, until)) = w.players.get(name).and_then(|p| {
+            (p.quests.get(&32) == Some(&20))
+                .then_some(p.crest_trial.drop)
+                .flatten()
+        }) {
+            if until > w.tick_count {
+                let [lo, hi] = 781u16.to_le_bytes();
+                let [a, b] = (1u16 ^ 128).to_be_bytes();
+                add(pos.x, pos.y, pos.plane, [33, lo, hi, 0, a, b], 6);
+            }
         }
         for &(x, y) in self.snapshot.keys() {
             if !chunks.contains_key(&(x, y)) {
@@ -265,6 +278,49 @@ mod tests {
     }
 
     #[test]
+    fn personal_crest_is_visible_only_to_owner_and_clears_after_pickup() {
+        let mut w = WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
+        w.login_player("crestowner", "pw").unwrap();
+        w.login_player("crestother", "pw").unwrap();
+        w.objects.clear();
+        w.ground_items.clear();
+        let pos = crate::world::p(3200, 3200);
+        for name in ["crestowner", "crestother"] {
+            w.players.get_mut(name).unwrap().position = pos;
+        }
+        let p = w.players.get_mut("crestowner").unwrap();
+        p.quests.insert(32, 20);
+        p.crest_trial.drop = Some((pos, 500));
+        let scene = Scene::new(Tile {
+            x: pos.x,
+            y: pos.y,
+            plane: pos.plane,
+        });
+        let mut own = Zones::default();
+        let mut other = Zones::default();
+        let mut out = Vec::new();
+        own.update(&w, "crestowner", scene, &mut out).unwrap();
+        assert!(!out.is_empty());
+        out.clear();
+        other.update(&w, "crestother", scene, &mut out).unwrap();
+        assert!(out.is_empty());
+        let (op, data) = Target {
+            x: pos.x,
+            y: pos.y,
+            id: 781,
+        }
+        .encode(actions::TAKE)
+        .unwrap();
+        interact(&mut w, "crestother", op, &data).unwrap();
+        assert_eq!(w.players["crestother"].count_item(781), 0);
+        interact(&mut w, "crestowner", op, &data).unwrap();
+        assert_eq!(w.players["crestowner"].count_item(781), 1);
+        own.update(&w, "crestowner", scene, &mut out).unwrap();
+        assert_eq!(out[0], actions::FULL);
+        assert_eq!(out.len(), 3);
+    }
+
+    #[test]
     fn zone_refresh_and_authenticated_interactions() {
         let mut w = WorldState::new(
             rs2009_config::WorldProps::default(),
@@ -280,10 +336,10 @@ mod tests {
         });
         let mut zones = Zones::default();
         let mut out = Vec::new();
-        zones.update(&w, scene, &mut out).unwrap();
+        zones.update(&w, "farmer", scene, &mut out).unwrap();
         assert_eq!(out[0], actions::FULL);
         out.clear();
-        zones.update(&w, scene, &mut out).unwrap();
+        zones.update(&w, "farmer", scene, &mut out).unwrap();
         assert!(out.is_empty());
         let grain = crate::world::ITEM_GRAIN;
         let before = w.players["farmer"].count_item(grain);
@@ -293,7 +349,7 @@ mod tests {
         interact(&mut w, "farmer", 254, &[143, 12, 1, 185, 12, 164]).unwrap();
         assert_eq!(w.players["farmer"].count_item(grain), before + 1);
         w.spawn_ground_item(grain, 1, tile);
-        zones.update(&w, scene, &mut out).unwrap();
+        zones.update(&w, "farmer", scene, &mut out).unwrap();
         assert!(!out.is_empty());
         let target = Target {
             x: tile.x,

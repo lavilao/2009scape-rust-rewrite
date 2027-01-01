@@ -129,7 +129,9 @@ fn superheat(p: &mut Player, item: u16) -> Result<f64> {
         take(p, ore, 1)?;
         take(p, second, count)?;
         give(p, bar, 1)?;
-        return Ok(xp);
+        return Ok(super::adventures::family_crest::supplies::gold_xp(
+            p, bar, xp,
+        ));
     }
     Err("Select ore and carry all the ingredients for a bar.")
 }
@@ -292,6 +294,9 @@ impl WorldState {
     }
     fn try_cast(&mut self, name: &str, args: &str) -> Result<()> {
         let p = self.players.get(name).ok_or("Not logged in.")?;
+        if p.tears_session.is_some() {
+            return Err("Finish collecting the Tears of Guthix before casting spells.");
+        }
         if args.eq_ignore_ascii_case("off") {
             let p = self.players.get_mut(name).unwrap();
             if p.spell != u8::MAX {
@@ -633,7 +638,9 @@ impl WorldState {
             }) else {
                 continue;
             };
-            if !self.troll_combat_allowed(&hit.caster, hit.target) {
+            if !self.family_can_attack(&hit.caster, hit.target)
+                || !self.troll_combat_allowed(&hit.caster, hit.target)
+            {
                 continue;
             }
             if target.npc_id == 7711

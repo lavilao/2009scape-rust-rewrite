@@ -225,6 +225,14 @@ impl WorldState {
         }
     }
     pub fn bank_action(&mut self, name: &str, slot: u8, action: u8) -> bool {
+        if self
+            .players
+            .get(name)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         let Some(p) = self.players.get_mut(name) else {
             return false;
         };
@@ -251,6 +259,14 @@ impl WorldState {
         moved
     }
     pub fn bank_control(&mut self, name: &str, action: Control) {
+        if self
+            .players
+            .get(name)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return;
+        }
+
         if !self.players.contains_key(name) {
             return;
         }

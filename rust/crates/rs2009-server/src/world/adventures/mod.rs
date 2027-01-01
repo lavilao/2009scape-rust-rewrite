@@ -1,11 +1,14 @@
 //! Regional objectives use the existing journal, NPC, object and dialogue packets.
 pub(super) mod death_plateau;
+pub(crate) mod family_crest;
 pub(super) mod gertrude;
 pub(super) mod heroes;
+pub(crate) mod kandarin_unlocks;
 pub(super) mod links;
 pub(super) mod lost_city;
 pub(super) mod priest_in_peril;
 pub(crate) mod recruitment_drive;
+pub(crate) mod tears_of_guthix;
 pub(super) mod troll_stronghold;
 pub(super) mod witch_house;
 use super::{chebyshev, packets, remove_items, Player, Position, WorldState};
@@ -22,7 +25,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
     let mut seen = HashSet::new();
     let mut seen_sites = HashSet::new();
     adventures::all()
-        .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 204))
+        .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204))
         .flat_map(|q| q.steps)
         .filter(move |s| (s.kind == Kind::Inspect) == objects && seen.insert((s.id, s.x, s.y)))
         .map(|s| (s.id, tile(s.x, s.y)))
@@ -34,6 +37,9 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
         .chain(heroes::sites(objects))
         .chain(lost_city::sites(objects))
         .chain(priest_in_peril::sites(objects))
+        .chain(kandarin_unlocks::sites(objects))
+        .chain(family_crest::sites(objects))
+        .chain(tears_of_guthix::sites(objects))
         .filter(move |(id, pos)| seen_sites.insert((*id, pos.x, pos.y, pos.plane)))
 }
 pub(super) fn on_site(id: u16, pos: Position) -> bool {
@@ -44,6 +50,8 @@ pub(super) fn on_site(id: u16, pos: Position) -> bool {
         || heroes::sites(false).any(|s| s == (id, pos))
         || lost_city::sites(false).any(|s| s == (id, pos))
         || priest_in_peril::sites(false).any(|s| s == (id, pos))
+        || family_crest::sites(false).any(|s| s == (id, pos))
+        || tears_of_guthix::sites(false).any(|s| s == (id, pos))
         || witch_house::sites(false).any(|s| s == (id, pos))
         || gertrude::sites(false).any(|s| s == (id, pos))
         || death_plateau::on_site(id, pos)
@@ -180,6 +188,13 @@ impl WorldState {
         if kind == Kind::Defeat && self.heroes_defeat(user, id, pos) {
             return true;
         }
+        if kind == Kind::Talk
+            && (self.kandarin_unlock_talk(user, id, pos, index)
+                || self.family_talk(user, id, pos, index)
+                || self.tears_talk(user, id, pos, index))
+        {
+            return true;
+        }
         if kind == Kind::Talk && self.priest_talk(user, id, pos, index) {
             return true;
         }
@@ -236,7 +251,7 @@ impl WorldState {
             return true;
         }
         let matches = adventures::all()
-            .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 204))
+            .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204))
             .filter_map(|q| {
                 let i = p.stage(q.id) as usize;
                 q.steps
@@ -253,21 +268,11 @@ impl WorldState {
             }
             return false;
         }
-        if kind == Kind::Talk && id == 2023 && p.stage(31) == STAGE_COMPLETE && matches.is_none() {
-            self.weekly_tears(
-                user,
-                SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_secs(),
-            );
-            return true;
-        }
         let Some((q, i)) = matches else {
             if kind != Kind::Defeat {
-                for q in adventures::all()
-                    .filter(|q| !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 204))
-                {
+                for q in adventures::all().filter(|q| {
+                    !matches!(q.id, 19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 204)
+                }) {
                     let i = p.stage(q.id) as usize;
                     if !(1..q.steps.len()).contains(&i) {
                         continue;
@@ -340,7 +345,7 @@ impl WorldState {
         choice: usize,
         select: impl FnOnce(usize) -> usize,
     ) {
-        if matches!(q.id, 19 | 22 | 204) {
+        if matches!(q.id, 19 | 22 | 31 | 32 | 204) {
             return;
         }
         let p = self.players.get_mut(user).unwrap();
@@ -471,26 +476,6 @@ impl WorldState {
         }
         self.send_item_panels(user);
         self.send_quest_list(user);
-    }
-    fn weekly_tears(&mut self, user: &str, now: u64) {
-        let p = self.players.get_mut(user).unwrap();
-        if p.tears_at > now {
-            self.message(user, "Juna asks you to return in a week.");
-            return;
-        }
-        let (skill, _) = p
-            .skills
-            .xp
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, xp)| *xp)
-            .unwrap();
-        p.tears_at = now.saturating_add(7 * 86400);
-        self.award_xp(user, skill, 1000.);
-        self.message(
-            user,
-            &format!("The tears strengthen your {}.", crate::SKILL_NAMES[skill]),
-        );
     }
 }
 #[cfg(test)]

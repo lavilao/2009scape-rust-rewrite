@@ -149,6 +149,22 @@ impl GameState {
             ));
             return notes;
         }
+        if view.quest == adventures::tears_of_guthix::ID {
+            return vec![
+                (CYAN, "Tears of Guthix — Juna guards the cavern on plane 2.".into()),
+                (WHITE, if view.stage == 100 { "Quest complete. Return with both hands free after six days and either one new QP or 100,000 new total XP. Collect blue tears and avoid green streams." } else if view.stage == 0 { "Tell Juna a story. Requirements: 43 QP, 49 Firemaking, 20 Crafting, 20 Mining. Enter the swamp caves with a rope at 3169,3173." } else { "Prepare a lit sapphire lantern, attract a light creature to cross the chasm, mine magic stone and carve it with a chisel. Give the bowl to Juna." }.into()),
+                (GOLD, "Quest reward: 1 QP, 1,000 Crafting XP and access to the timed Tears activity. Juna keeps the bowl.".into()),
+            ];
+        }
+        if view.quest == adventures::family_crest::ID {
+            let step = &q.steps[usize::from(view.stage).min(q.steps.len() - 1)];
+            return vec![
+                (if view.stage == 100 { GREEN } else { CYAN }, if view.stage == 100 { "Quest complete".into() } else { format!("{} ({}, {})", step.label, step.x, step.y) }),
+                (WHITE, if view.stage == 100 { "The brothers can enchant your gauntlets. The first conversion is free, later changes cost 25,000 coins. Dimintheis replaces lost gauntlets.".into() } else {step.text.into()}),
+                (WHITE, "Caleb needs all five cooked fish. Avan needs perfect ruby ring and necklace from Witchaven gold. Cure Johnathon upstairs with regular antipoison. Land all four Blast spells on Chronozon before the finishing hit. Combine the three crest parts.".into()),
+                (GOLD, "Reward: 1 QP and family gauntlets. No completion XP.".into()),
+            ];
+        }
         if view.quest == adventures::priest_in_peril::ID {
             let mut notes = if view.stage == 100 {
                 vec![(GREEN, "Quest complete. The Salve is protected; the holy barrier and route to Canifis are open.".into())]
@@ -318,6 +334,19 @@ impl GameState {
             }
         } else if i == 100 {
             notes.push((GREEN, "Quest complete".into()));
+        }
+        if view.stage == 100 {
+            let service = match q.id {
+                53 => Some("Tunnel: White Wolf Mountain entrances at2818,3485 and2876,3479."),
+                50 => Some("West Ardougne gates are open at2558,3301 and2557,3301."),
+                60 => Some("Thormac at2704,3405 enchants an elemental battlestaff for40,000 coins. Bring the staff."),
+                62 => Some("Bert at2549,3101 delivers84 buckets of sand to your bank each day."),
+                64 => Some("Nulodion at3012,3451 sells cannon parts and the complete set for750,000 coins. Cannon deployment is not available yet."),
+                _ => None,
+            };
+            if let Some(text) = service {
+                notes.push((CYAN, text.into()));
+            }
         }
         let mut rewards = vec![format!("{} QP", q.qp)];
         rewards.extend(q.xp.iter().map(|&(id, n)| {
@@ -771,6 +800,28 @@ mod tests {
                 .join(" ");
             for text in expected {
                 assert!(notes.contains(text), "stage {stage} missing {text}");
+            }
+        }
+    }
+    #[test]
+    fn completed_family_and_kandarin_journals_show_postquest_services() {
+        let game = GameState::new(None, "World".into(), "player".into());
+        for (id, expected) in [
+            (32, "25,000 coins"),
+            (62, "84 buckets"),
+            (60, "40,000 coins"),
+            (64, "750,000 coins"),
+            (53, "Tunnel"),
+            (50, "West Ardougne"),
+        ] {
+            let rows = game.notes(&QuestView {
+                quest: id,
+                stage: 100,
+                name: adventures::find(id).unwrap().name.into(),
+            });
+            assert!(rows.iter().any(|(_, s)| s.contains(expected)), "quest{id}");
+            if id == 32 {
+                assert_eq!(rows[0].1, "Quest complete");
             }
         }
     }

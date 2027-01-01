@@ -355,6 +355,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             let xp = r.read_i32().ok()?;
             Some(SessionEvent::Skill { skill, level, xp })
         }
+        packets::OPCODE_TEARS_VIEW => {
+            packets::TearsView::decode(payload).map(SessionEvent::TearsView)
+        }
         packets::OPCODE_POSITIONAL_EFFECT => {
             packets::PositionalEffect::decode(payload).map(SessionEvent::PositionalEffect)
         }

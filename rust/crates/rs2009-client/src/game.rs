@@ -132,6 +132,7 @@ pub enum Command {
 /// Events produced by the network session.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SessionEvent {
+    TearsView(rs2009_protocol::packets::TearsView),
     Music(std::collections::BTreeSet<u16>),
     Options(rs2009_protocol::options::Options),
     Exchange(rs2009_protocol::exchange::Exchange),
@@ -1659,6 +1660,7 @@ struct OtherPlayer {
 
 /// Everything the playing screen needs.
 pub struct GameState {
+    tears_view: Option<rs2009_protocol::packets::TearsView>,
     pub options: rs2009_protocol::options::Options,
     emote_page: usize,
     pub(crate) tutorial_step: Option<u8>,
@@ -1773,6 +1775,7 @@ impl GameState {
         camera.center_y = 3218.0;
         let ifaces = crate::ifaces::InterfaceStore::open(cache_dir);
         Self {
+            tears_view: None,
             tutorial_step: None,
             design: None,
             setup: Default::default(),
@@ -1937,6 +1940,7 @@ impl GameState {
             SessionEvent::RunEnergy(e) => self.run_energy = e,
             SessionEvent::Spellbook(book) => self.magic = magic::Panel::new(book),
             SessionEvent::CombatSettings(settings) => self.combat_settings = settings,
+            SessionEvent::TearsView(view) => self.tears_view = view.active.then_some(view),
             SessionEvent::Overlay(id) => self.overlay = id,
             SessionEvent::Skill { skill, level, xp } => {
                 let milestone = self.level_gain(&event);
@@ -2110,6 +2114,7 @@ impl GameState {
     }
 
     fn reset_npcs(&mut self) {
+        self.tears_view = None;
         self.npcs.clear();
         self.npc_anims.clear();
         self.npc_corpses.clear();
@@ -4858,6 +4863,40 @@ impl GameState {
     }
 
     fn draw_hud(&mut self, screen: &mut Screen, font: &mut Font) {
+        if let Some(view) = self.tears_view {
+            screen.blend_rect(10, 35, 255, 90, BLACK, 220);
+            font.draw(screen, 20, 42, 15, GOLD, false, "Tears of Guthix");
+            font.draw(
+                screen,
+                20,
+                64,
+                13,
+                WHITE,
+                false,
+                &format!(
+                    "Time {:.1}s    Tears {}",
+                    f32::from(view.ticks) * 0.6,
+                    view.tears
+                ),
+            );
+            font.draw(
+                screen,
+                20,
+                84,
+                12,
+                CYAN,
+                false,
+                "Blue adds tears. Green removes tears.",
+            );
+            for (i, state) in view.streams.iter().enumerate() {
+                let color = match state {
+                    1 => CYAN,
+                    2 => GREEN,
+                    _ => GRAY,
+                };
+                screen.blend_rect(20 + i as i32 * 25, 106, 16, 8, color, 255);
+            }
+        }
         let w = screen.width as i32;
         let h = screen.height as i32;
 
@@ -4959,6 +4998,40 @@ mod tests {
 
     fn state() -> GameState {
         GameState::new(None, "Test".into(), "tester".into())
+    }
+
+    #[test]
+    fn tears_scoreboard_tracks_server_and_clears_across_sessions() {
+        let mut game = state();
+        let view = rs2009_protocol::packets::TearsView {
+            active: true,
+            ticks: 58,
+            tears: 12,
+            streams: [0, 1, 2, 0, 1, 2, 0, 1, 2],
+        };
+        game.handle_event(SessionEvent::TearsView(view));
+        assert_eq!(game.tears_view, Some(view));
+        let mut screen = Screen::new(765, 503);
+        let mut font = Font::embedded();
+        game.draw_hud(&mut screen, &mut font);
+        game.handle_event(SessionEvent::TearsView(
+            rs2009_protocol::packets::TearsView {
+                active: false,
+                ..view
+            },
+        ));
+        assert!(game.tears_view.is_none());
+        for event in [
+            SessionEvent::Disconnected("closed".into()),
+            SessionEvent::LoginOk {
+                message: String::new(),
+                rights: 0,
+            },
+        ] {
+            game.handle_event(SessionEvent::TearsView(view));
+            game.handle_event(event);
+            assert!(game.tears_view.is_none());
+        }
     }
 
     #[test]

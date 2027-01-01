@@ -165,6 +165,7 @@ pub use items::{item_label, ITEMS};
 mod asgarnia;
 pub mod death_plateau;
 mod desert;
+pub mod family_crest;
 pub mod gertrude;
 pub mod heroes;
 mod islands;
@@ -173,6 +174,7 @@ pub mod lost_city;
 mod misthalin;
 pub mod priest_in_peril;
 pub mod recruitment_drive;
+pub mod tears_of_guthix;
 pub mod troll_stronghold;
 pub mod witch_house;
 pub fn all() -> impl Iterator<Item = &'static Adventure> {
@@ -226,6 +228,19 @@ fn index(objects: bool) -> SiteIndex {
                 .map(|(s, _)| s),
         )
         .chain([&lost_city::SPIRIT])
+        .chain(
+            family_crest::ACTORS
+                .iter()
+                .chain(family_crest::OBJECTS)
+                .map(|(s, _)| s),
+        )
+        .chain([&family_crest::DEMON])
+        .chain(
+            tears_of_guthix::ACTORS
+                .iter()
+                .chain(tears_of_guthix::OBJECTS)
+                .map(|(s, _)| s),
+        )
         .chain(
             priest_in_peril::ACTORS
                 .iter()

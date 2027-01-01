@@ -359,7 +359,7 @@ impl View {
             send(out, 32, &snapshot)?;
             self.npcs = snapshot;
         }
-        self.zones.update(w, self.scene, out)?;
+        self.zones.update(w, name, self.scene, out)?;
         let mut panels = Vec::new();
         for id in 0..p.skills.levels().len() {
             let level = p.visible_skill_level(id);

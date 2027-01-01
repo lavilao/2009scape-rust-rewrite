@@ -41,26 +41,9 @@ pub(super) const QUESTS: &[Adventure] = &[
         talk(741, "Duke Horacio", 3213, 3221, "Expose the theft to the Duke and witness the treaty."),
     ]).gates(0, &[RUNE_MYSTERIES, GOBLIN_DIPLOMACY], &[(AGILITY, 13), (THIEVING, 13), (MINING, 17)]),
 
-    quest(31, "Tears of Guthix", 1, &[(CRAFTING, 1000)], &[(4704, 1)], &[
-        talk(2023, "Juna", 3251, 9518, "Offer Juna a story of my travels beneath the swamp."),
-        inspect(61613, "Light shaft", 3253, 9517, "Angle the light from a lit bullseye lantern over the gap."),
-        inspect(61614, "Magic stone seam", 3254, 9519, "Mine a blue stone and hollow out a smooth bowl."),
-        talk(2023, "Juna", 3251, 9518, "Blue adds tears and green drains them. Which do I catch?")
-            .puzzle(&["Green", "Both", "Blue"], 2),
-        talk(2023, "Juna", 3251, 9518, "Show Juna the bowl and learn when I may return."),
-    ]).gates(43, &[], &[(FIREMAKING, 49), (CRAFTING, 20), (MINING, 20)]),
+    super::tears_of_guthix::QUEST,
 
-    quest(32, "Family Crest", 1, &[], &[(778, 1)], &[
-        talk(8171, "Dimintheis", 3280, 3403, "Ask why the shield in the Varrock house is bare."),
-        talk(666, "Caleb", 2812, 3451, "Bring Caleb a cooked shrimp to sample for his feast.").trade(&[(315, 1)], &[]),
-        talk(663, "Avan", 3290, 3290, "Avan wants a flawless setting. Which metal is needed?")
-            .puzzle(&["Perfect gold", "Silver", "Bronze"], 0),
-        inspect(61615, "Jeweller's bench", 3276, 3187, "Shape a perfect ring and necklace from Avan's ingot."),
-        talk(663, "Avan", 3290, 3290, "Exchange the jewellery for the second piece of the crest."),
-        talk(668, "Johnathon", 3279, 3490, "Hear where Johnathon lost his share to a demon."),
-        defeat(667, "Chronozon", 3161, 3515, "Defeat Chronozon for the final piece of the crest."),
-        talk(8171, "Dimintheis", 3280, 3403, "Restore the family crest and collect the gauntlets."),
-    ]).gates(0, &[], &[(MINING, 40), (SMITHING, 40), (CRAFTING, 40), (MAGIC, 59)]),
+    super::family_crest::QUEST,
 
     quest(33, "A Soul's Bane", 1, &[(HITPOINTS, 500), (DEFENCE, 500)], &[(995, 500)], &[
         talk(3638, "Launa", 3309, 3452, "Ask Launa about her son Tolna at the edge of the rift."),
@@ -143,10 +126,17 @@ mod tests {
         for id in (27..=37).chain([204]) {
             let q = get(id);
             assert!(starts.insert(q.steps[0].id), "{}", q.name);
-            assert_eq!(q.steps[0].kind, Kind::Talk);
+            assert_eq!(
+                q.steps[0].kind,
+                if q.id == 31 {
+                    Kind::Inspect
+                } else {
+                    Kind::Talk
+                }
+            );
             assert_eq!(
                 q.steps.last().unwrap().kind,
-                if q.id == super::super::lost_city::ID {
+                if matches!(q.id, 28 | 31) {
                     Kind::Inspect
                 } else {
                     Kind::Talk
@@ -162,7 +152,7 @@ mod tests {
                     assert!((2..=4).contains(&s.answers.len()));
                     assert!(s.correct < s.answers.len());
                 }
-                if s.kind == Kind::Inspect && !matches!(q.id, 27 | 28 | 204) {
+                if s.kind == Kind::Inspect && !matches!(q.id, 27 | 28 | 31 | 32 | 204) {
                     assert!((61600..61660).contains(&s.id));
                 }
             }
@@ -179,7 +169,12 @@ mod tests {
         assert_eq!(get(28).qp, 3);
         assert_eq!(get(29).xp, [(MINING, 15300), (HERBLORE, 2000)]);
         assert_eq!(get(30).requires, [5, 7]);
-        assert_eq!(get(31).steps.last().unwrap().id, 2023);
+        assert_eq!(get(31).steps.last().unwrap().id, 6669);
+        assert_eq!(get(31).min_qp, 43);
+        assert_eq!(get(31).xp, [(CRAFTING, 1000)]);
+        assert!(get(31).items.is_empty(), "Juna consumes the crafted bowl");
+        assert_eq!(get(32).qp, 1);
+        assert!(get(32).xp.is_empty());
         assert_eq!(get(32).items, [(778, 1)]);
         assert!(get(33).xp.contains(&(HITPOINTS, 500)));
         assert!(get(34).xp.contains(&(RUNECRAFTING, 8000)));

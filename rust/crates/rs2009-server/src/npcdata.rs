@@ -39,6 +39,18 @@ pub fn spawns() -> &'static [SpawnPoint] {
 
 /// Stats for one NPC id, when the upstream config has it.
 pub fn stats(npc_id: u16) -> Option<NpcStats> {
+    // Quest-only Chronozon is absent from the spawn-based extract. Pinned
+    // 88f3482 npc configs:60HP,173Defence,172Strength (native max-hit cap10).
+    if npc_id == 667 {
+        return Some(NpcStats {
+            name: "Chronozon",
+            max_hp: 60,
+            max_hit: 10,
+            defence: 173,
+            xp: 90.0,
+        });
+    }
+
     // Priest in Peril: pinned 88f3482 npc_configs.json. Retain the native
     // Strength-to-max-hit conversion for these real combatants.
     if matches!(npc_id, 7711 | 1046) {
@@ -269,5 +281,11 @@ mod tests {
         assert!(spawns().iter().any(|s| {
             (3180..=3260).contains(&s.position.x) && (3380..=3460).contains(&s.position.y)
         }));
+    }
+    #[test]
+    fn chronozon_uses_source_quest_stats_without_spawn_extract() {
+        let s = stats(667).unwrap();
+        assert_eq!(s.name, "Chronozon");
+        assert_eq!((s.max_hp, s.defence, s.max_hit), (60, 173, 10));
     }
 }

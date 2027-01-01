@@ -237,6 +237,13 @@ pub fn npc_def(npc_id: u16) -> NpcDef {
         };
     }
     match npc_id {
+        667 => NpcDef {
+            name: "Chronozon",
+            max_hp: 60,
+            max_hit: 10,
+            xp: 60.0,
+            retaliates: true,
+        },
         0 => NpcDef {
             name: "Hans",
             max_hp: 0,
@@ -541,6 +548,9 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::lost_city::sites(false))
         .chain(adventures::gertrude::sites(false))
         .chain(adventures::priest_in_peril::sites(false))
+        .chain(adventures::family_crest::sites(false))
+        .chain(adventures::tears_of_guthix::sites(false))
+        .chain(adventures::kandarin_unlocks::sites(false))
         .collect();
     // curated actors (quest/shop/farm) are authoritative: drop every
     // upstream spawn that shares one of their ids, so tests and players
@@ -928,6 +938,7 @@ pub struct WorldState {
     rt4_sessions: std::collections::HashSet<String>,
     /// Items lying on the ground (NPC drops, player drops).
     pub ground_items: Vec<GroundItem>,
+    tears_tar_respawn: Vec<Option<u64>>,
     /// Item definitions (upstream JSON data file or the classic fallback).
     pub item_defs: ItemDefs,
     /// Interactive skilling objects (trees, rocks, fishing spots).
@@ -1002,6 +1013,7 @@ impl WorldState {
             social: Default::default(),
             competitions: Vec::new(),
             rt4_sessions: Default::default(),
+            tears_tar_respawn: vec![None; rs2009_protocol::adventures::tears_of_guthix::TAR.len()],
             item_defs: ItemDefs::fallback(),
             shop_sold: HashMap::new(),
             shop_player_stock: HashMap::new(),
@@ -1040,6 +1052,7 @@ impl WorldState {
                     });
                 }
                 items.extend(adventures::death_plateau::ground_items());
+                items.extend(adventures::tears_of_guthix::ground_items());
                 items.extend(adventures::witch_house::ground());
                 // condition slice (#75): antipoison + weapon poison on the
                 // Lumbridge Castle kitchen table so the feature is reachable
@@ -1322,6 +1335,29 @@ impl WorldState {
     pub fn step_tick(&mut self) {
         self.tick_count = self.tick_count.wrapping_add(1);
         self.tick_players();
+        self.tears_tick();
+        for user in self
+            .sessions
+            .keys()
+            .filter(|user| !self.rt4_sessions.contains(*user))
+        {
+            let (active, ticks, tears, streams) = self
+                .tears_view(user)
+                .map(|(ticks, tears, streams)| (true, ticks, tears, streams))
+                .unwrap_or((false, 0, 0, [0; 9]));
+            self.send_to(
+                user,
+                &packets::TearsView {
+                    active,
+                    ticks,
+                    tears,
+                    streams,
+                }
+                .frame(),
+            );
+        }
+
+        self.tears_tar_tick();
         self.tick_npcs();
         self.tick_houses();
         self.tick_followers();
@@ -1335,6 +1371,7 @@ impl WorldState {
         self.tick_skilling();
         self.tick_farming();
         self.tick_trails();
+        self.family_tick();
         self.witch_tick();
         self.lost_tick();
         self.recruitment_tick();
@@ -1468,6 +1505,7 @@ impl WorldState {
     fn tick_skilling(&mut self) {
         let tick = self.tick_count;
         let usernames: Vec<String> = self.players.keys().cloned().collect();
+        let mut gem_yields = Vec::new();
         let mut chat: Vec<(String, String)> = Vec::new();
         let mut xp_gains: Vec<(String, usize, f64)> = Vec::new();
         let mut inventory_full: Vec<String> = Vec::new();
@@ -1551,6 +1589,9 @@ impl WorldState {
                 tutorial_gather.push((name.clone(), def.product));
             }
             xp_gains.push((name.clone(), def.skill, def.xp));
+            if def.skill == skill_id::MINING {
+                gem_yields.push((name.clone(), def.product));
+            }
             panel_updates.push(name.clone());
             if def.respawn_ticks > 0 {
                 depletions.push(LiveObject {
@@ -1564,6 +1605,9 @@ impl WorldState {
 
         for (name, pos) in player_moves {
             if let Some(player) = self.players.get_mut(&name) {
+                if !adventures::tears_of_guthix::step_allowed(player, pos) {
+                    continue;
+                }
                 player.position = pos;
                 self.send_to(&name, &packets::encode_player_pos(pos.x, pos.y, pos.plane));
             }
@@ -1576,6 +1620,9 @@ impl WorldState {
         }
         for (name, text) in chat {
             self.message(&name, &text);
+        }
+        for (name, ore) in gem_yields {
+            self.family_mining_bonus(&name, ore);
         }
         for name in panel_updates {
             self.send_item_panels(&name);
@@ -1637,6 +1684,11 @@ impl WorldState {
         action: Interaction,
         door: Option<u16>,
     ) -> bool {
+        if self.tears_locked(username) {
+            return true;
+        }
+        self.tears_moved(username);
+
         let (Some(map), Some(player)) = (&mut self.terrain, self.players.get_mut(username)) else {
             return false;
         };
@@ -1751,6 +1803,8 @@ impl WorldState {
     /// rest at the death tile under a 2-minute gravestone, clears conditions
     /// and respawns the player (#75).
     pub fn kill_player(&mut self, username: &str) {
+        self.tears_cancel(username);
+        self.family_cleanup(username);
         self.spell_hits.retain(|hit| hit.caster != username);
         self.leave_competition(username);
         self.dismiss_follower(username);
@@ -1862,6 +1916,14 @@ impl WorldState {
     /// Moves the player to a course/shortcut destination without the
     /// teleport flavour message (#66).
     fn move_player_to(&mut self, username: &str, pos: Position) {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return;
+        }
+
         if let Some(player) = self.players.get_mut(username) {
             player.walk_target = None;
             player.combat_target = None;
@@ -1944,6 +2006,14 @@ impl WorldState {
 
     /// Pickpockets an NPC (#70, upstream `ThievingListeners`).
     pub fn pickpocket(&mut self, username: &str, index: u16) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         if self.troll_pickpocket(username, index) {
             return true;
         }
@@ -2205,6 +2275,27 @@ impl WorldState {
 
     /// Starts a skilling action on the object at a tile (click).
     pub fn object_action(&mut self, username: &str, x: u16, y: u16) -> bool {
+        if let Some(p) = self
+            .players
+            .get(username)
+            .filter(|p| p.tears_session.is_some())
+        {
+            let pos = Position {
+                x,
+                y,
+                plane: p.position.plane,
+            };
+            if let Some(id) = self
+                .objects
+                .iter()
+                .find(|o| o.position == pos)
+                .map(|o| o.obj_id)
+            {
+                self.tears_object(username, id, pos);
+            }
+            return true;
+        }
+
         if let Some(p) = self.players.get_mut(username) {
             p.pending_travel = None;
             p.pending_farm = None;
@@ -2245,6 +2336,22 @@ impl WorldState {
             }
         }
         if let Some((obj_id, _)) = obj_here {
+            if self.tears_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
+            if self
+                .players
+                .get(username)
+                .is_some_and(|p| p.tears_session.is_some())
+            {
+                return true;
+            }
+            if self.kandarin_unlock_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
+            if self.family_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if self.priest_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -2405,6 +2512,9 @@ impl WorldState {
                     return true;
                 }
                 OBJECT_FURNACE => {
+                    if self.family_furnace(username) {
+                        return true;
+                    }
                     let outcome = {
                         let Some(player) = self.players.get_mut(username) else {
                             return false;
@@ -2422,6 +2532,9 @@ impl WorldState {
                     return true;
                 }
                 OBJECT_ANVIL => {
+                    if self.tears_smith(username) {
+                        return true;
+                    }
                     if self.plateau_smith_menu(username, Position { x, y, plane }) {
                         return true;
                     }
@@ -2772,7 +2885,7 @@ impl WorldState {
                         None => crate::movement::step_allowed(&OpenWorldMap, player.position, next),
                     }
                 };
-                if !ok {
+                if !ok || !adventures::tears_of_guthix::step_allowed(player, next) {
                     player.cancel_route();
                     break;
                 }
@@ -2866,7 +2979,22 @@ impl WorldState {
             // poison timer on the NPC (#75): same 30-tick severity rule
             if npc.poison_severity > 0 {
                 if npc.poison_ticks <= 1 {
-                    let dmg = crate::conditions::poison_damage(npc.poison_severity);
+                    let owner = self
+                        .players
+                        .values()
+                        .find(|p| Some(p.uid) == npc.poison_owner);
+                    let allowed = npc.npc_id != 667
+                        || owner.is_some_and(|p| {
+                            p.crest_trial.npc == Some(npc.index)
+                                && p.crest_trial.mask == 15
+                                && p.current_hp > 0
+                                && adventures::family_crest::in_cave(p.position)
+                        });
+                    let dmg = if allowed {
+                        crate::conditions::poison_damage(npc.poison_severity)
+                    } else {
+                        0
+                    };
                     npc.hp -= dmg as i16;
                     npc.poison_severity -= 1;
                     if npc.poison_severity == 0 {
@@ -2885,7 +3013,12 @@ impl WorldState {
                         *self.npc_generations.entry(npc.index).or_default() += 1;
                         npc.target = None;
                         removals.push(npc.index);
-                        poison_deaths.push((npc.npc_id, npc.position, npc.poison_owner.take()));
+                        poison_deaths.push((
+                            npc.npc_id,
+                            npc.position,
+                            npc.poison_owner.take(),
+                            npc.index,
+                        ));
                         continue;
                     }
                     updates.push((npc.view(),));
@@ -2933,7 +3066,7 @@ impl WorldState {
             }
         }
         self.emit_npc_events(&mut npc_events);
-        for (npc_id, pos, owner) in poison_deaths {
+        for (npc_id, pos, owner, index) in poison_deaths {
             if let Some(name) = owner.and_then(|id| {
                 self.players
                     .values()
@@ -2941,7 +3074,11 @@ impl WorldState {
                     .map(|p| p.username.clone())
             }) {
                 self.slayer_kill(&name, npc_id);
-                self.adventure_event(&name, Kind::Defeat, npc_id, pos, 0);
+                self.adventure_event(&name, Kind::Defeat, npc_id, pos, index);
+                self.family_defeat(&name, npc_id, pos, index);
+            }
+            if npc_id == 667 {
+                continue;
             }
             for (item_id, amount) in roll_npc_drops(npc_id) {
                 self.spawn_ground_item(item_id, amount, pos);
@@ -2994,7 +3131,9 @@ impl WorldState {
                 .as_ref()
                 .map(|h| h.target)
                 .or_else(|| self.players.get(&name).and_then(|p| p.combat_target));
-            if troll_target.is_some_and(|index| !self.troll_combat_allowed(&name, index)) {
+            if troll_target.is_some_and(|index| {
+                !self.family_can_attack(&name, index) || !self.troll_combat_allowed(&name, index)
+            }) {
                 if pending_hit.is_none() {
                     self.players.get_mut(&name).unwrap().combat_target = None;
                 }
@@ -3003,7 +3142,8 @@ impl WorldState {
             let Some(player) = self.players.get_mut(&name) else {
                 continue;
             };
-            if player.current_hp <= 0 {
+            if player.current_hp <= 0 || player.tears_session.is_some() {
+                player.combat_target = None;
                 continue;
             }
             if let Some(hit) = &pending_hit {
@@ -3214,8 +3354,11 @@ impl WorldState {
                     ranged::roll_hits(
                         player,
                         &self.item_defs,
-                        f64::from(crate::npcdata::stats(npc_id).map_or(1, |n| n.defence))
-                            * (1.0 - f64::from(drain) / 100.0),
+                        f64::from(if npc_id == 667 {
+                            173
+                        } else {
+                            crate::npcdata::stats(npc_id).map_or(1, |n| n.defence)
+                        }) * (1.0 - f64::from(drain) / 100.0),
                         max,
                         shot,
                         special,
@@ -3297,6 +3440,23 @@ impl WorldState {
                 }
                 (style, skill, cast, dmg, weapon_poison)
             };
+            let dmg = if npc_id == 667 {
+                let old = player.crest_trial.mask;
+                let hp = self.npcs.iter().find(|n| n.index == target_idx).unwrap().hp;
+                let actual = adventures::family_crest::checked_damage(
+                    &mut player.crest_trial.mask,
+                    hp,
+                    cast,
+                    matches!(style, CombatStyle::Magic(_)),
+                    dmg,
+                );
+                if old != player.crest_trial.mask {
+                    chat.push((name.clone(), "Chronozon weakens...".into()));
+                }
+                actual
+            } else {
+                dmg
+            };
             let def = npc_def(npc_id);
             // Land an explicit impact; snapshots never synthesize combat events.
             let generation = self.npc_generations.get(&target_idx).copied().unwrap_or(0);
@@ -3317,7 +3477,7 @@ impl WorldState {
                 if npc_id == 2285 && player.appearance.gender == 0 && npc.hp <= 0 {
                     npc.hp = 21;
                 }
-                if player.follower.is_some() {
+                if player.follower.is_some() && (npc_id != 667 || player.crest_trial.mask == 15) {
                     if let Some(hit) = summoning::assist(player, npc, tick, rand::random()) {
                         npc_audio::sound(&mut npc_events, hit.npc_id, hit.position, 0);
                         npc_audio::impact(
@@ -3435,8 +3595,10 @@ impl WorldState {
                 self.slayer_kill(&name, npc_id);
                 self.adventure_event(&name, Kind::Defeat, npc_id, npc_pos, target_idx);
                 // loot: bones (+ sometimes coins) land on the corpse tile
-                for (item_id, amount) in roll_npc_drops(npc_id) {
-                    self.spawn_ground_item(item_id, amount, npc_pos);
+                if !self.family_defeat(&name, npc_id, npc_pos, target_idx) {
+                    for (item_id, amount) in roll_npc_drops(npc_id) {
+                        self.spawn_ground_item(item_id, amount, npc_pos);
+                    }
                 }
                 // quest guards (#58): killing Draynor/Delrith/Melzar/Elvarg
                 // advances the journal (and Elvarg's death sails you home)
@@ -3641,6 +3803,11 @@ impl WorldState {
     /// (walls, water and corners respected from the real cache locs).
     /// Returns true when the walk is reachable.
     pub fn set_walk_target(&mut self, username: &str, x: u16, y: u16, run: bool) -> bool {
+        if self.tears_locked(username) {
+            return false;
+        }
+        self.tears_moved(username);
+
         let from = {
             let Some(player) = self.players.get_mut(username) else {
                 return false;
@@ -3720,6 +3887,17 @@ impl WorldState {
 
     /// Starts a melee fight with an NPC (click-attack).
     pub fn attack_npc(&mut self, username: &str, index: u16) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
+        if !self.family_can_attack(username, index) {
+            return false;
+        }
         if !self.priest_can_attack(username, index) {
             return false;
         }
@@ -3825,6 +4003,17 @@ impl WorldState {
     /// Picks up a ground item (click on the tile). The player must stand on
     /// or next to the item. Returns true when the item moved to the pack.
     pub fn pickup_item(&mut self, username: &str, x: u16, y: u16, item_id: u16) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
+        if let Some(result) = self.family_pickup(username, x, y, item_id) {
+            return result;
+        }
         if let Some(result) = self.heroes_pickup(username, x, y, item_id) {
             return result;
         }
@@ -4211,6 +4400,14 @@ impl WorldState {
     /// Applies an inventory/equipment action (equip / unequip / drop).
     /// Returns true when something changed.
     pub fn item_action(&mut self, username: &str, slot: u8, action: u8) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         if let Some(p) = self.players.get_mut(username) {
             p.pending_travel = None;
             p.pending_farm = None;
@@ -4522,6 +4719,14 @@ impl WorldState {
     /// unfinished potion step and the unfinished potion + secondary step.
     /// Any other pair is a no-op with the classic message.
     pub fn use_item_on_item(&mut self, username: &str, used: u8, target: u8) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         if let Some(p) = self.players.get_mut(username) {
             p.pending_travel = None;
             p.pending_farm = None;
@@ -4545,6 +4750,9 @@ impl WorldState {
                 player.skills.levels()[skill_id::HERBLORE],
             )
         };
+        if self.tears_items(username, a, b) {
+            return true;
+        }
         if self.recruitment_items(username, a, b) {
             return true;
         }
@@ -4552,6 +4760,9 @@ impl WorldState {
             return true;
         }
         if self.lost_items(username, a, b) {
+            return true;
+        }
+        if self.family_items(username, a, b) {
             return true;
         }
         if self.heroes_items(username, a, b) {
@@ -5492,7 +5703,11 @@ impl WorldState {
         }
         // burn chance: stops burning at (req + 33) cooking
         let stop_at = req + 33;
-        let burn = if level >= stop_at || capes::grants(&player.equipment, skill_id::COOKING) {
+        let burn = if let Some((low, high)) =
+            adventures::family_crest::supplies::cooking_curve(player, raw)
+        {
+            1.0 - crate::thieving::success_chance(low as f64, high as f64, level)
+        } else if level >= stop_at || capes::grants(&player.equipment, skill_id::COOKING) {
             0.0
         } else {
             ((stop_at - level) as f64 / 33.0 * 0.55).clamp(0.02, 0.55)
@@ -5527,6 +5742,14 @@ impl WorldState {
     }
 
     fn equip_item(&mut self, username: &str, slot: u8) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         // phase 1: validate against the definition + skill levels
         let (stack, def_slot, two_handed, item_name) = {
             let Some(player) = self.players.get(username) else {
@@ -5634,6 +5857,14 @@ impl WorldState {
 
     /// Takes one equipped item off into the pack.
     fn unequip_item(&mut self, username: &str, slot: u8) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         let outcome = {
             let Some(player) = self.players.get_mut(username) else {
                 return false;
@@ -5669,6 +5900,14 @@ impl WorldState {
 
     /// Drops an inventory item onto the player's tile.
     fn drop_item(&mut self, username: &str, slot: u8) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         // dropping the only light source in a dark zone is refused (#110)
         if let Some(player) = self.players.get(username) {
             if let Some(stack) = player.inventory.get(slot as usize) {
@@ -5721,6 +5960,14 @@ impl WorldState {
     /// shop opening, shearing or milking, depending on the NPC and the
     /// player's pack. Returns true when the click was handled.
     pub fn talk_to(&mut self, username: &str, index: u16) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         if self.own_follower(username, index) {
             return true;
         }
@@ -5781,6 +6028,9 @@ impl WorldState {
             return true;
         }
         if self.activity_talk(username, index, npc_id) {
+            return true;
+        }
+        if self.family_talk(username, npc_id, npc_pos, index) {
             return true;
         }
         if self.adventure_event(username, Kind::Talk, npc_id, npc_pos, index) {
@@ -6049,6 +6299,14 @@ impl WorldState {
 
     /// Advances the open dialogue by a chosen option (or click-to-continue).
     pub fn dialogue_choice(&mut self, username: &str, option: u8) {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return;
+        }
+
         if self.tutorial_choice(username, option) || self.tutorial_smith_choice(username, option) {
             return;
         }
@@ -6127,6 +6385,18 @@ impl WorldState {
         let Some((index, quest, node_id)) = state else {
             return;
         };
+        if quest == adventures::kandarin_unlocks::DIALOGUE {
+            self.kandarin_unlock_reply(username, index, node_id, option);
+            return;
+        }
+        if quest == 32 {
+            self.family_reply(username, index, node_id, option);
+            return;
+        }
+        if quest == 31 {
+            self.tears_reply(username, index, node_id, option);
+            return;
+        }
         if quest == 204 {
             self.priest_reply(username, index, node_id, option);
             return;
@@ -6543,6 +6813,14 @@ impl WorldState {
 
     /// Sends a trade request to another player.
     pub fn request_trade(&mut self, username: &str, target: &str) -> bool {
+        if [username, target].iter().any(|u| {
+            self.players
+                .get(*u)
+                .is_some_and(|p| p.tears_session.is_some())
+        }) {
+            return false;
+        }
+
         let Some(target) = self.resolve_player(target) else {
             self.message(username, "That player is not online.");
             return false;
@@ -6591,6 +6869,14 @@ impl WorldState {
 
     /// Accepts the pending request sent to this player and opens the trade.
     pub fn accept_trade_request(&mut self, username: &str) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         let Some((requester, _)) = self.trade_requests.remove(username) else {
             self.message(username, "You have no trade request.");
             return false;
@@ -6849,6 +7135,14 @@ impl WorldState {
 
     /// Handles one trade button action from the client.
     pub fn trade_action(&mut self, username: &str, action: u8, index: u8, amount: u32) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         use packets::trade_action as act;
         match action {
             act::ACCEPT_REQUEST => return self.accept_trade_request(username),
@@ -6915,6 +7209,13 @@ impl WorldState {
 
     /// Opens a shop panel for a player.
     fn open_shop(&mut self, username: &str, shop: usize, npc_index: u16) {
+        if !self.kandarin_cannon_shop_allowed(username, npc_index, shop) {
+            self.message(
+                username,
+                "Complete Dwarf Cannon and speak to Nulodion nearby.",
+            );
+            return;
+        }
         if let Some(player) = self.players.get_mut(username) {
             player.shop_open = Some(shop);
             player.dialogue = None;
@@ -6963,11 +7264,15 @@ impl WorldState {
             .map(|item| packets::ShopEntryView {
                 item_id: item.item_id,
                 amount: self.shop_stock(shop, item.item_id),
-                price: crate::shops::buy_price(
-                    self.shop_base_price(item.item_id),
-                    item.default_amount,
-                    self.shop_main_stock(shop, item.item_id),
-                ),
+                price: self
+                    .kandarin_cannon_price(shop, item.item_id)
+                    .unwrap_or_else(|| {
+                        crate::shops::buy_price(
+                            self.shop_base_price(item.item_id),
+                            item.default_amount,
+                            self.shop_main_stock(shop, item.item_id),
+                        )
+                    }),
                 name: self.item_defs.name(item.item_id).to_string(),
             })
             .collect();
@@ -7000,6 +7305,14 @@ impl WorldState {
         amount: u32,
         buy: bool,
     ) -> bool {
+        if self
+            .players
+            .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            return false;
+        }
+
         let shop = {
             let Some(player) = self.players.get(username) else {
                 return false;
@@ -7012,6 +7325,13 @@ impl WorldState {
         };
         if shop >= crate::shops::shops().len() {
             return buy && amount == 1 && self.buy_cape(username, npc_index, item);
+        }
+        if !self.kandarin_cannon_shop_allowed(username, npc_index, shop) {
+            self.message(
+                username,
+                "Complete Dwarf Cannon and speak to Nulodion nearby.",
+            );
+            return false;
         }
         if rs2009_protocol::capes::item(item).is_some() {
             self.message(
@@ -7030,7 +7350,9 @@ impl WorldState {
                 .unwrap_or_else(|| self.shop_main_stock(shop, item));
             let base = self.shop_base_price(item);
             let main = self.shop_main_stock(shop, item);
-            let price = crate::shops::buy_price(base, default_amount, main);
+            let price = self
+                .kandarin_cannon_price(shop, item)
+                .unwrap_or_else(|| crate::shops::buy_price(base, default_amount, main));
             let amount = amount.max(1).min(10);
             let stock = self.shop_stock(shop, item);
             if stock == 0 {
@@ -7261,6 +7583,18 @@ impl WorldState {
         if self
             .players
             .get(username)
+            .is_some_and(|p| p.tears_session.is_some())
+        {
+            self.message(
+                username,
+                "Finish collecting the Tears of Guthix before teleporting.",
+            );
+            return;
+        }
+
+        if self
+            .players
+            .get(username)
             .is_some_and(|p| p.tutorial_step.is_some())
         {
             self.message(
@@ -7279,6 +7613,14 @@ impl WorldState {
             return;
         }
         let pos = Position { x, y, plane };
+        if !adventures::family_crest::in_cave(pos)
+            && self
+                .players
+                .get(username)
+                .is_some_and(|p| p.crest_trial.npc.is_some() || p.crest_trial.drop.is_some())
+        {
+            self.family_cleanup(username);
+        }
         if let Some(player) = self.players.get_mut(username) {
             player.walk_target = None;
             player.combat_target = None;
@@ -7734,9 +8076,12 @@ impl WorldState {
     /// Removes a player (logout), saving first. Returns true when the player
     /// was online.
     pub fn logout_player(&mut self, username: &str) -> Result<bool, ServerError> {
+        self.tears_cancel(username);
+
         if !self.players.contains_key(username) {
             return Ok(false);
         }
+        self.family_cleanup(username);
         self.leave_competition(username);
         // Return escrow items before the save is taken.
         self.cancel_trade_for(username, "The other player left the trade.");
@@ -8482,6 +8827,24 @@ mod tests {
             let drops = roll_npc_drops(id);
             assert!(drops.contains(&(ITEM_BONES, 1)), "npc {id} drops bones");
         }
+    }
+
+    #[test]
+    fn tutorial_dough_recipe_survives_quest_recipe_dispatch() {
+        let mut world = test_world();
+        world.login_player("tutorialdough", "pw").unwrap();
+        let p = world.players.get_mut("tutorialdough").unwrap();
+        p.tutorial_step = Some(19);
+        p.position = tutorial::START;
+        p.inventory.clear();
+        assert!(p.add_item(1929, 1));
+        assert!(p.add_item(1933, 1));
+        assert!(world.use_item_on_item("tutorialdough", 0, 1));
+        let p = &world.players["tutorialdough"];
+        assert_eq!(p.inventory_count(2307), 1);
+        assert_eq!(p.inventory_count(1929), 0);
+        assert_eq!(p.inventory_count(1933), 0);
+        assert_ne!(p.tutorial_step, Some(19));
     }
 
     #[test]
