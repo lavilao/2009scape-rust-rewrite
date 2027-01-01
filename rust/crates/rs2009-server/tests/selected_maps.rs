@@ -3,7 +3,7 @@
 //! fallback footprints, not complete quest scenery or client acceptance.
 use rs2009_db::saves::Position;
 use rs2009_protocol::cache::DiskCache;
-use rs2009_server::movement::{find_path, step_allowed, TerrainMap, TileMap};
+use rs2009_server::movement::{find_path, step_allowed, wall, TerrainMap, TileMap};
 use std::path::PathBuf;
 
 #[test]
@@ -39,14 +39,32 @@ fn selected_maps_decode_and_movement_obeys_loaded_boundaries() {
         let (base_x, base_y) = ((rx * 64) as u16, (ry * 64) as u16);
         let mut walls = 0;
         let mut blocked_crossings = 0;
+        let mut wall_crossings = 0;
         let mut route = None;
         for x in 1..63u16 {
             for y in 1..63u16 {
                 let from = pos(base_x + x, base_y + y, 0);
                 let to = pos(base_x + x + 1, base_y + y, 0);
-                walls += usize::from(map.flags(from.x, from.y, 0).walls != 0);
+                let here = map.flags(from.x, from.y, 0);
+                let there = map.flags(to.x, to.y, 0);
+                walls += usize::from(here.walls != 0);
+                if !here.blocked
+                    && !there.blocked
+                    && here.walls & wall::EAST != 0
+                    && there.walls & wall::WEST != 0
+                {
+                    assert!(
+                        !step_allowed(&map, from, to),
+                        "east wall must block crossing"
+                    );
+                    assert!(
+                        !step_allowed(&map, to, from),
+                        "west wall must block crossing"
+                    );
+                    wall_crossings += 1;
+                }
                 if step_allowed(&map, from, to) {
-                    if route.is_none() {
+                    if route.is_none() && !here.blocked {
                         // A nontrivial local path entirely within this square.
                         let goal = pos(base_x + (x + 4).min(62), base_y + y, 0);
                         if let Some(path) = find_path(&map, from, goal, 4096) {
@@ -60,6 +78,10 @@ fn selected_maps_decode_and_movement_obeys_loaded_boundaries() {
                 }
             }
         }
+        assert!(
+            wall_crossings > 0,
+            "no isolated wall crossings checked for {rx},{ry}"
+        );
         assert!(walls > 0, "no loc wall bits loaded for {rx},{ry}");
         assert!(blocked_crossings > 0, "no blocked crossings for {rx},{ry}");
         let (mut from, goal, path) = route.expect("at least one local walkable route");

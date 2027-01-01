@@ -170,3 +170,14 @@ object coordinates, stairs/alcove/portal identity, approach reachability for
 every quest action, rendering, or a native client playthrough. Missing map
 squares stay blocked. Full geometry acceptance remains pending the required
 non-audio definitions and explicitly selected additional squares.
+
+## Integration review
+
+Independent review found that the first movement smoke check could count walls
+and terrain-blocked crossings separately without proving the walls blocked a
+step. The integrated test now finds reciprocal east/west wall bits between
+individually passable endpoints and asserts that both crossing directions fail.
+It also requires the selected route to start on a passable tile. The reviewed
+test passed for all three selected squares on January 1, 2027. The parent reran
+all 27 Python offline tests successfully. Object definition footprints and a
+complete graphical quest playthrough remain unverified.
