@@ -85,13 +85,39 @@ The preceding full workspace run began at d25c9f3 and passed 598 server tests,
 286 client tests, 26 TCP integrations and the save/configuration/documentation
 targets. It exited 101 on the obsolete Digsite protocol contract. The complete
 protocol library above verifies that correction. A full workspace pass for
-this newer integration batch is not claimed by this checkpoint.
+that stage of the integration batch was not yet available.
+
+## Complete workspace checkpoint at ff3b42b
+
+The subsequent complete workspace run validated source commit
+ff3b42bd19283acf3e9c77bba2744aa26d0a5189 with no source changes during the run.
+It exited successfully with WORKSPACE_EXIT=0. The command used cargo test
+--locked --workspace --no-fail-fast under the shared Cargo lock, the existing
+target directory and the established bcrypt/blowfish test optimizations.
+
+| Target | Result |
+| --- | --- |
+| Client library | 288 passed, 26 ignored |
+| TCP integration | 26 passed |
+| Configuration | 14 passed |
+| Database library and integration | 40 and 7 passed |
+| Protocol library | 189 passed, 7 ignored |
+| Native boiler anchor contract | 1 passed, 1 original-cache check ignored |
+| Server library | 617 passed, 2 ignored |
+| Documentation targets | All passed |
+
+Across every target the run passed 1,182 tests and ignored 43 optional cases.
+Its log is workspace-original-anchor.log in the validation directory. The
+explicit original-boiler reference and collision checks also passed in the
+separate batch documented in validation-rag-boiler-map.md. The historical
+failed attempts above remain recorded and are superseded by this successful
+combined run for the specified source commit.
 
 ## Remaining acceptance
 
 Rag wish-list progression and additional events are unsupported by the pinned
-main-quest implementation. Its boiler uses a stateful native menu and curated
-placement. Barbarian pages and some potion effects remain incomplete. Native
+main-quest implementation. Its boiler uses a stateful native menu at the
+verified original anchor. Barbarian pages and some potion effects remain incomplete. Native
 journal text is summarized, full original-map walking routes remain unverified
 and no captured original-client session was replayed frame-identically.
 The broad regional and exact-530 issues remain open. The integration inventory

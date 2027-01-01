@@ -78,7 +78,8 @@ library tests, 26 TCP integration tests, 598 server library tests and all save,
 configuration and documentation targets. Its protocol library had 184 passes
 and one failure from the obsolete Digsite route contract. Commit 0f95439 fixes
 that contract using the original object catalog. The run's exit code was 101.
-This records the failure and does not claim a passing complete workspace run.
+This records that historical failure. The later complete run below validates
+the integrated code successfully.
 
 Passing focused checks and delivered code do not establish complete regional
 or revision-530 acceptance. Seven broad issues remain open with source,
@@ -94,3 +95,12 @@ passed 189 protocol, eight Rag server, one client, two anchor/reference and
 one original-map approach checks. See
 [the reference checkpoint](validation-rag-boiler-map.md). This improves the
 delivered Rag integration and leaves its broader regional acceptance open.
+
+## Complete workspace verification
+
+The full workspace at ff3b42bd19283acf3e9c77bba2744aa26d0a5189 passed with
+WORKSPACE_EXIT=0, 1,182 passing tests and 43 optional cases ignored. It includes
+617 server, 288 client, 189 protocol, 47 database, 14 configuration, 26 TCP and
+one native-anchor test. All documentation targets passed. The repository
+remained unchanged throughout this run. This supersedes the earlier aggregate
+coverage for that source commit without claiming full regional acceptance.
