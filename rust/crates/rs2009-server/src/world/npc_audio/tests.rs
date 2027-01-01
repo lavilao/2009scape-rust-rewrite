@@ -690,7 +690,7 @@ fn quest_death_cleanup_preserves_single_terminal_hits_in_real_world_step() {
         match npc_id {
             1053 => assert_eq!(w.players["listener"].nature_spirit.ghasts_killed, 1),
             897 => assert_eq!(w.players["listener"].witch_house.form, 1),
-            655 => assert_eq!(w.players["listener"].stage(28), 21),
+            655 => assert_eq!(w.players["listener"].quests.get(&28), Some(&21)),
             2285 => assert!(w.players["listener"].recruitment.passed),
             _ => unreachable!(),
         }

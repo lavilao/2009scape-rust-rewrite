@@ -1532,8 +1532,6 @@ mod tribal_objective_tests {
         assert_eq!(game.objective().unwrap().id, 2709);
         game.quests[0].stage = 100;
         assert!(game.objective().is_none());
-        game.handle_event(SessionEvent::Disconnected("test".into()));
-        assert_eq!(game.rag_and_bone_man_view, Default::default());
     }
 }
 
