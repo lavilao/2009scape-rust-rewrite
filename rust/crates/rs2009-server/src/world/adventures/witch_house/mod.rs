@@ -495,6 +495,12 @@ impl WorldState {
                         }
                     }
                 }
+                // A successful transformation is not a departure: retain the
+                // old form through its final prepared impact/death. Actual
+                // departure still cleans up immediately, including a backlog.
+                if dead && !away && self.npc_death_impacts_pending(index) {
+                    continue;
+                }
                 if dead && !away {
                     self.players.get_mut(&user).unwrap().witch_house.form += 1;
                 }

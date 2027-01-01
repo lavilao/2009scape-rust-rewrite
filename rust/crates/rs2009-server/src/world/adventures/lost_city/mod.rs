@@ -504,6 +504,17 @@ impl WorldState {
                 self.players.get_mut(&user).unwrap().lost_spirit = None;
                 continue;
             };
+            // The kill hook already advances to stage 21. Keep the defeated
+            // spirit while its FIFO drains, but never hold a fled/reset actor.
+            if !n.alive()
+                && matches!(p.stage(q::ID), 20 | 21)
+                && p.current_hp > 0
+                && in_dungeon(target)
+                && chebyshev(&target, &n.position) <= 15
+                && self.npc_death_impacts_pending(index)
+            {
+                continue;
+            }
             if p.stage(q::ID) != 20
                 || p.current_hp <= 0
                 || !in_dungeon(target)

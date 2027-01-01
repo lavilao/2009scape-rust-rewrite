@@ -203,3 +203,37 @@ each test run. Durable follow-up logs:
 
 Integration must keep prepare_npc_impacts after all world tick hooks. This
 follow-up removes no quest hooks and changes no quest module.
+
+## Quest death cleanup correction (January 1, 2027)
+
+Independent review found that successful ghast, Tree Spirit, Witch experiment
+and Sir Leye cleanup could remove or replace the record before preparation.
+The missing-record stale-life guard then correctly rejected the identity, but
+that discarded legitimate terminal hits, including a lone lethal hit. The fix
+coordinates successful death cleanup with completion of the old life's FIFO.
+Ghast kill credit remains immediate and replay-safe; its orphaned dead record
+retires after preparation. Tree Spirit cleanup, Witch form advancement and Sir
+Leye's pass/cleanup wait for the FIFO to drain, then run on the next world tick.
+Explicit departure cleanup still removes its actor immediately and cancels
+stale queued presentation.
+
+Additional pinned source text (revision
+88f3482b0f86f9d8e22bab6172950c664d512d33) was read into
+~/.cache/rs2009-reference/npc-impacts, source files only:
+
+* MortMyreGhastNPC.kt: finalizeDeath calls the parent death completion before
+  transforming back and granting kill/prayer credit.
+* TreeSpiritNPC.kt (existing lost-city cache): finalizeDeath calls its parent
+  and advances the quest; inactive/distant owner clearing is a separate path.
+* SirLeyeBehavior.kt: onDeathFinished marks the trial passed. Its timeout
+  clearing is distinct from successful death completion.
+* WitchsExperimentNPC.java: startDeath schedules the next form's transformation
+  through Pulse(1); handleTickActions separately clears an inactive owner's
+  experiment. Native form replacement remains an adaptation, now coordinated
+  with old-life delivery rather than dropping its queued impacts.
+
+This correction preserves the exact mask writer, source audio selection,
+priority and serial acceptance. It does not implement the source's complete
+transformation or death-task animation timing. Successful cleanup now has a
+one-world-tick delay after the final prepared pair. Clients still reject events
+whose actor has subsequently been explicitly removed or replaced.
