@@ -4,6 +4,7 @@ pub(crate) mod family_crest;
 pub(super) mod gertrude;
 pub(crate) mod golem;
 pub(super) mod heroes;
+pub(crate) mod jungle_potion;
 pub(crate) mod kandarin_unlocks;
 pub(super) mod links;
 pub(super) mod lost_city;
@@ -30,7 +31,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
         .filter(|q| {
             !matches!(
                 q.id,
-                19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 40 | 204 | 207
+                19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 38 | 40 | 204 | 207
             )
         })
         .flat_map(|q| q.steps)
@@ -45,6 +46,7 @@ pub(super) fn sites(objects: bool) -> impl Iterator<Item = (u16, Position)> {
         .chain(lost_city::sites(objects))
         .chain(priest_in_peril::sites(objects))
         .chain(kandarin_unlocks::sites(objects))
+        .chain(jungle_potion::sites(objects))
         .chain(family_crest::sites(objects))
         .chain(golem::sites(objects))
         .chain(nature_spirit::sites(objects))
@@ -201,6 +203,7 @@ impl WorldState {
         }
         if kind == Kind::Talk
             && (self.kandarin_unlock_talk(user, id, pos, index)
+                || self.jungle_talk(user, id, pos, index)
                 || self.family_talk(user, id, pos, index)
                 || self.tears_talk(user, id, pos, index))
         {
@@ -268,7 +271,7 @@ impl WorldState {
             .filter(|q| {
                 !matches!(
                     q.id,
-                    19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 40 | 204 | 207
+                    19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 38 | 40 | 204 | 207
                 )
             })
             .filter_map(|q| {
@@ -292,7 +295,7 @@ impl WorldState {
                 for q in adventures::all().filter(|q| {
                     !matches!(
                         q.id,
-                        19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 40 | 204 | 207
+                        19 | 20 | 21 | 22 | 23 | 24 | 27 | 28 | 31 | 32 | 38 | 40 | 204 | 207
                     )
                 }) {
                     let i = p.stage(q.id) as usize;
@@ -367,7 +370,7 @@ impl WorldState {
         choice: usize,
         select: impl FnOnce(usize) -> usize,
     ) {
-        if matches!(q.id, 19 | 22 | 31 | 32 | 40 | 204 | 207) {
+        if matches!(q.id, 19 | 22 | 31 | 32 | 38 | 40 | 204 | 207) {
             return;
         }
         let p = self.players.get_mut(user).unwrap();

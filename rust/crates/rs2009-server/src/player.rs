@@ -98,6 +98,9 @@ pub struct Player {
     pub(crate) nature_spirit: rs2009_db::saves::NatureSpiritState,
     pub(crate) nature_spirit_dialogue_generation: u64,
     pub(crate) nature_spirit_ghast: Option<(u16, u64)>,
+    pub(crate) jungle_potion: rs2009_db::saves::JunglePotion,
+    pub(crate) jungle_search: Option<crate::world::adventures::jungle_potion::Search>,
+    pub(crate) jungle_dialogue_generation: u64,
     pub(crate) family_crest: rs2009_db::saves::FamilyCrest,
     pub(crate) golem: rs2009_db::saves::Golem,
     pub(crate) golem_trial: crate::world::adventures::golem::Encounter,
@@ -248,6 +251,12 @@ impl Player {
         for rotation in &mut save.golem.rotations {
             *rotation &= 1;
         }
+        if !save.jungle_potion.source_stages {
+            save.quests.retain(|&(id, stage)| id != 38 || stage == 100);
+            save.jungle_potion.source_stages = true;
+        }
+        save.quests
+            .retain(|&(id, stage)| id != 38 || matches!(stage, 0..=11 | 100));
         if !save.family_crest.source_stages {
             save.quests.retain(|&(id, stage)| id != 32 || stage == 100);
             save.family_crest.source_stages = true;
@@ -374,6 +383,9 @@ impl Player {
             gertrude: save.gertrude.clone(),
             lost_city: save.lost_city.clone(),
             priest_in_peril: save.priest_in_peril.clone(),
+            jungle_potion: save.jungle_potion.clone(),
+            jungle_search: None,
+            jungle_dialogue_generation: 0,
             family_crest: save.family_crest.clone(),
             golem: save.golem.clone(),
             golem_trial: Default::default(),
@@ -486,6 +498,7 @@ impl Player {
             gertrude: self.gertrude.clone(),
             lost_city: self.lost_city.clone(),
             priest_in_peril: self.priest_in_peril.clone(),
+            jungle_potion: self.jungle_potion.clone(),
             family_crest: self.family_crest.clone(),
             golem: self.golem.clone(),
             nature_spirit: self.nature_spirit.clone(),
@@ -628,6 +641,10 @@ impl Player {
     }
 
     pub(crate) fn cancel_route(&mut self) {
+        self.jungle_search = None;
+        if self.dialogue.is_some_and(|(_, q, _)| q == 38) {
+            self.dialogue = None;
+        }
         self.walk_path.clear();
         self.walk_target = None;
         self.on_arrival = None;

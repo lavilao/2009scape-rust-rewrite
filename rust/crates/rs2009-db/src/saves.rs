@@ -287,6 +287,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub nature_spirit: NatureSpiritState,
     #[serde(default)]
+    pub jungle_potion: JunglePotion,
+    #[serde(default)]
     pub recruitment_drive: RecruitmentDrive,
     #[serde(default)]
     pub troll_stronghold: TrollStronghold,
@@ -427,6 +429,13 @@ pub struct TearsOfGuthix {
     pub last_played: Option<u64>,
     pub previous_xp: u64,
     pub previous_qp: u16,
+}
+
+/// Marks saves using the original Jungle Potion stages (0..11/100).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct JunglePotion {
+    pub source_stages: bool,
 }
 
 /// Original Family Crest stages and the remembered gauntlet conversion.
@@ -578,6 +587,8 @@ impl Default for PlayerSave {
             family_crest: FamilyCrest::default(),
             golem: Golem::default(),
             nature_spirit: NatureSpiritState::default(),
+
+            jungle_potion: JunglePotion::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
             heroes: Heroes::default(),
@@ -1184,4 +1195,22 @@ pub struct NatureSpiritState {
     pub fungus_placed: bool,
     pub card_placed: bool,
     pub ghasts_killed: u8,
+}
+
+#[cfg(test)]
+mod jungle_potion_tests {
+    use super::*;
+    #[test]
+    fn jungle_potion_save_marker_roundtrip_and_old_json_defaults() {
+        let mut save = PlayerSave::default();
+        save.jungle_potion.source_stages = true;
+        save.quests.push((38, 8));
+        let mut value = serde_json::to_value(&save).unwrap();
+        let loaded: PlayerSave = serde_json::from_value(value.clone()).unwrap();
+        assert!(loaded.jungle_potion.source_stages);
+        assert!(loaded.quests.contains(&(38, 8)));
+        value.as_object_mut().unwrap().remove("jungle_potion");
+        let old: PlayerSave = serde_json::from_value(value).unwrap();
+        assert_eq!(old.jungle_potion, JunglePotion::default());
+    }
 }

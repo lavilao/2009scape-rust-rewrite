@@ -11,9 +11,6 @@ const GRAND_TREE: u8 = 200;
 const GNOME_VILLAGE: u8 = 201;
 
 // Keep reports and follow-up dialogue on the same NPC and tile.
-const fn trufitus(text: &'static str) -> Step {
-    talk(740, "Trufitus", 2808, 3086, text)
-}
 const fn kangai(text: &'static str) -> Step {
     talk(846, "Kangai Mau", 2787, 3184, text)
 }
@@ -54,19 +51,7 @@ const fn awowogei(text: &'static str) -> Step {
 
 #[rustfmt::skip]
 pub(super) const QUESTS: &[Adventure] = &[
-    quest(38, "Jungle Potion", 1, &[(HERBLORE, 775)], &[], &[
-        trufitus("Help me restore the village brew. Start with the vine by the marsh."),
-        inspect(61700, "Marshy jungle vine", 2762, 3074, "Clean a sprig of snake weed from between the tangled roots.").trade(&[], &[(1526, 1)]),
-        trufitus("Good. Now look for ardrigal beneath the palms by the harpies.").trade(&[(1526, 1)], &[]),
-        inspect(61701, "Palm tree", 2925, 3113, "Shake the palm and collect ardrigal before the swarm returns.").trade(&[], &[(1528, 1)]),
-        trufitus("Sito foil likes warm soil. Look near the burnt patch south of here.").trade(&[(1528, 1)], &[]),
-        inspect(61702, "Scorched earth", 2784, 3046, "Dig a sito foil root out of the warm ash and brush it clean.").trade(&[], &[(1530, 1)]),
-        trufitus("Volencia moss grows on rocks in the old mine to the east.").trade(&[(1530, 1)], &[]),
-        inspect(61703, "Mossy rock", 2854, 3035, "Peel volencia moss from the shaded side of the rock.").trade(&[], &[(1532, 1)]),
-        trufitus("Rogue's purse is last. It clings to the wall at the cave mouth.").trade(&[(1532, 1)], &[]),
-        inspect(61704, "Fungus-covered wall", 2829, 3119, "Cut a bunch of rogue's purse from the cave wall.").trade(&[], &[(1534, 1)]),
-        trufitus("Five herbs and a little patience. Come and see the colour of this brew!").trade(&[(1534, 1)], &[]),
-    ]),
+    super::jungle_potion::QUEST,
     quest(39, "Tribal Totem", 1, &[(THIEVING, 1_775)], &[], &[
         kangai("Handelmort has our totem in his Ardougne mansion. Find a way inside."),
         inspect(61705, "Mansion guide", 2643, 3323, "Lord Handelmort's middle name is Kurt. Someone underlined it twice."),
@@ -269,10 +254,10 @@ mod tests {
     fn island_scenery_puzzles_and_hand_ins_are_playable_in_journal_order() {
         let mut sites = BTreeSet::new();
         let mut tiles = BTreeSet::new();
-        for q in QUESTS {
-            if q.id == NATURE_SPIRIT {
-                continue;
-            }
+        for q in QUESTS
+            .iter()
+            .filter(|q| !matches!(q.id, 38 | NATURE_SPIRIT))
+        {
             assert!(q.steps.len() < 100);
             assert_eq!(q.steps[0].kind, Kind::Talk);
             let last = q.steps.last().unwrap();
@@ -298,15 +283,6 @@ mod tests {
             }
             assert!(pack.is_empty(), "{} has unclaimed quest items", q.name);
         }
-        let herbs: Vec<_> = route(38)
-            .steps
-            .iter()
-            .flat_map(|s| s.take.iter().copied())
-            .collect();
-        assert_eq!(
-            herbs,
-            [(1526, 1), (1528, 1), (1530, 1), (1532, 1), (1534, 1)]
-        );
         assert_eq!(route(39).steps.last().unwrap().take, &[(1857, 1)]);
     }
 
