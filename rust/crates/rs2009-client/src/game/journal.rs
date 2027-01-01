@@ -170,6 +170,41 @@ impl GameState {
             ));
             return notes;
         }
+        if view.quest == adventures::barbarian_training::ID {
+            use adventures::barbarian_training as b;
+            let v = self.barbarian_training_view;
+            let mut rows = vec![(CYAN, "Otto (2500,3488): independent lessons".into())];
+            for i in 0..7 {
+                rows.push((
+                    if v.stages[i] == 3 { GREEN } else { WHITE },
+                    format!(
+                        "{}: {}",
+                        b::NAMES[i],
+                        ["Not started", "Practising", "Return to Otto", "Complete"]
+                            [v.stages[i] as usize]
+                    ),
+                ));
+                rows.push((WHITE, b::TASKS[i].into()));
+            }
+            rows.push((
+                GOLD,
+                format!(
+                    "Pyre blessing: {} bones at four times burial XP.",
+                    v.prayer_bonus
+                ),
+            ));
+            rows.push((
+                GOLD,
+                "No fixed XP or QP reward. Rod under Otto's bed; books from Otto.".into(),
+            ));
+            if v.spear_rejected {
+                rows.push((
+                    GOLD,
+                    "Spear requirement: Tai Bwo Wannai Trio, or its prerequisite route: 15 Agility, 30 Cooking, 65 Fishing, Jungle Potion and 6 QP.".into(),
+                ));
+            }
+            return rows;
+        }
         if view.quest == adventures::tribal_totem::ID {
             let t = self.tribal_totem_view;
             let hint = match view.stage {
@@ -1184,5 +1219,46 @@ mod tribal_objective_tests {
         assert_eq!(game.objective().unwrap().id, 2709);
         game.quests[0].stage = 100;
         assert!(game.objective().is_none());
+    }
+}
+
+#[cfg(test)]
+mod barbarian_training_tests {
+    use super::*;
+    #[test]
+    fn barbarian_training_journal_snapshot_and_reset() {
+        use rs2009_protocol::adventures::barbarian_training as b;
+        let mut game = GameState::new(None, "World".into(), "player".into());
+        let v = b::View {
+            stages: [1, 2, 3, 0, 0, 3, 2],
+            prayer_bonus: 7,
+            spear_rejected: true,
+        };
+        game.handle_event(super::super::SessionEvent::BarbarianTrainingView(v));
+        let rows = game.notes(&QuestView {
+            quest: b::ID,
+            stage: 1,
+            name: "Barbarian Training".into(),
+        });
+        for hint in [
+            "Heavy rod fishing: Practising",
+            "Barehand fishing: Return to Otto",
+            "Potion mixes: Complete",
+            "Trio",
+            "7 bones",
+            "No fixed XP",
+        ] {
+            assert!(rows.iter().any(|(_, s)| s.contains(hint)), "{hint}");
+        }
+        game.handle_event(crate::game::SessionEvent::Disconnected("closed".into()));
+        assert_eq!(game.barbarian_training_view, Default::default());
+        assert_eq!(
+            super::super::item_action_for(11340),
+            rs2009_protocol::packets::item_action::READ
+        );
+        assert_eq!(
+            super::super::item_action_for(11339),
+            rs2009_protocol::packets::item_action::READ
+        );
     }
 }

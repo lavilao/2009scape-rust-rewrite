@@ -362,6 +362,10 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
         packets::OPCODE_CURSE_OF_ZAROS_VIEW => {
             packets::CurseOfZarosView::decode(payload).map(SessionEvent::CurseOfZarosView)
         }
+        rs2009_protocol::adventures::barbarian_training::OPCODE_VIEW => {
+            rs2009_protocol::adventures::barbarian_training::View::decode(payload)
+                .map(SessionEvent::BarbarianTrainingView)
+        }
         packets::OPCODE_GOLEM_VIEW => {
             packets::GolemView::decode(payload).map(SessionEvent::GolemView)
         }
