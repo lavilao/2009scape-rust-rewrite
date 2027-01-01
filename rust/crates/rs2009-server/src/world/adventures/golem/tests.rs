@@ -554,7 +554,15 @@ fn curator_keeps_digsite_reference_before_and_after_golem() {
         p.quests.insert(29, 1);
         p.position = pos;
         assert!(w.talk_to(U, index));
+        w.dialogue_choice(U, 0);
         assert_eq!(w.players[U].stage(29), 2);
         assert_eq!(w.players[U].stage(207), golem_stage);
+        if golem_stage == 3 {
+            assert!(w.talk_to(U, index));
+            assert_eq!(w.players[U].dialogue, Some((index, 207, 100)));
+            w.dialogue_choice(U, 0);
+            assert_eq!(w.players[U].inventory_count(4617), 1);
+            assert_eq!(w.players[U].stage(29), 2);
+        }
     }
 }
