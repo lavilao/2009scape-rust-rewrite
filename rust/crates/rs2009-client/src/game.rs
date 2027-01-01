@@ -2095,7 +2095,6 @@ impl GameState {
                             });
                         } else {
                             self.npc_corpses.remove(&packet.index);
-                            self.npc_hits.remove(&packet.index);
                         }
                     }
                 }
@@ -5172,6 +5171,24 @@ mod tests {
         );
         game.handle_event(SessionEvent::NpcHit(melee));
         assert_eq!(game.visible_npc_hits(7).count(), 3);
+        game.handle_event(SessionEvent::NpcSequence(
+            rs2009_protocol::packets::NpcSequence {
+                index: 7,
+                npc_id: 1,
+                generation: 8,
+                sequence: u16::MAX,
+                delay: 0,
+                x: hit.x,
+                y: hit.y,
+                plane: hit.plane,
+                death: false,
+            },
+        ));
+        assert_eq!(
+            game.visible_npc_hits(7).collect::<Vec<_>>(),
+            vec![(2, 2), (3, 1), (4, 1)],
+            "same-life animation updates retain visible impacts"
+        );
         game.npc_hits.get_mut(&7).unwrap()[0].1 =
             std::time::Instant::now() - std::time::Duration::from_millis(1201);
         assert_eq!(
