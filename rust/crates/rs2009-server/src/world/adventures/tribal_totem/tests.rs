@@ -441,7 +441,7 @@ fn tribal_totem_guide_respawns_on_connected_clients_without_expiring() {
     while rx.try_recv().is_ok() {}
     w.tick_count = 149;
     w.step_tick();
-    let expected = packets::encode_ground_item_spawn(&GroundItemView {
+    let expected = packets::encode_ground_item_spawn(&packets::GroundItemView {
         x: 2638,
         y: 3292,
         plane: 0,

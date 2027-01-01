@@ -120,3 +120,7 @@ Durable logs:
 * /home/codespace/.cache/rs2009-validation/npc530-hits-server.log
 * /home/codespace/.cache/rs2009-validation/npc530-hits-protocol-client.log
 * /home/codespace/.cache/rs2009-validation/npc530-hits-reference.log
+
+## Integration review
+
+Independent review found that the native client overwrote earlier unexpired hits when multiple packets arrived before drawing. The integration retains each packet during its 1,200 ms presentation window, flattens primary and secondary hits for both drawing paths, and clears old presentations on actor generation changes. The regression covers poison followed by a double strike, duplicate serials, expiration and actor reuse. Integrated execution is pending.

@@ -571,13 +571,15 @@ impl WorldState {
         {
             for item in ground_items() {
                 self.ground_items.push(item);
-                self.broadcast(&packets::encode_ground_item_spawn(&GroundItemView {
-                    x: item.position.x,
-                    y: item.position.y,
-                    plane: item.position.plane,
-                    item_id: item.item_id,
-                    amount: item.amount,
-                }));
+                self.broadcast(&packets::encode_ground_item_spawn(
+                    &packets::GroundItemView {
+                        x: item.position.x,
+                        y: item.position.y,
+                        plane: item.position.plane,
+                        item_id: item.item_id,
+                        amount: item.amount,
+                    },
+                ));
             }
         }
         let users: Vec<_> = self
