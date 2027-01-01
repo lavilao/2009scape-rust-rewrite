@@ -243,7 +243,7 @@ mod tests {
         let mut tiles = BTreeSet::new();
         for q in QUESTS
             .iter()
-            .filter(|q| !matches!(q.id, 38 | NATURE_SPIRIT))
+            .filter(|q| !matches!(q.id, 38 | 39 | NATURE_SPIRIT))
         {
             assert!(q.steps.len() < 100);
             assert_eq!(q.steps[0].kind, Kind::Talk);

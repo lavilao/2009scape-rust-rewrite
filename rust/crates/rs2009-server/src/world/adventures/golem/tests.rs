@@ -557,7 +557,8 @@ fn curator_keeps_digsite_reference_before_and_after_golem() {
         w.dialogue_choice(U, 0);
         assert_eq!(w.players[U].stage(29), 2);
         assert_eq!(w.players[U].stage(207), golem_stage);
-        if golem_stage == 3 {
+        // Source curator pickpocketing is available at every Golem stage.
+        {
             assert!(w.talk_to(U, index));
             assert_eq!(w.players[U].dialogue, Some((index, 207, 100)));
             w.dialogue_choice(U, 0);
