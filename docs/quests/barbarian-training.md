@@ -141,3 +141,11 @@ snapshot; ordinary harpoon/tinderbox preservation; missing-Trio fallback with
 met/unmet base skills, Jungle Potion and QP; all-seven completion; exact
 XP/materials; hand-in possession; stale/invalid/moved/dead/replaced actions;
 and capacity failure.
+
+Follow-up review fixes: font-measured detail pages expose every journal line,
+including later lessons and Prayer charges, with wheel and footer navigation.
+An untrained whirlpool dive that reduces HP to zero invokes native death at
+the dive origin (inventory loss, respawn and status cleanup); surviving dives
+retain the downstream destination. Exchanges preflight aggregate output
+quantities with checked arithmetic before taking materials, so full rune
+stacks cannot silently absorb pyre rewards. Focused tests cover these paths.

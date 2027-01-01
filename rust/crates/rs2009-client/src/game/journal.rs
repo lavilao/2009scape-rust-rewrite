@@ -58,8 +58,57 @@ impl GameState {
         }
         if !self.quests_diary.open && self.quests_diary.selection.is_none() {
             self.change_page(up);
+        } else if !self.quests_diary.open && self.quests_diary.selection.is_some() {
+            self.change_detail_page(up);
         }
         true
+    }
+    fn change_detail_page(&mut self, up: bool) {
+        let last = self.quests_diary.detail_pages.get().saturating_sub(1);
+        let current = self.quests_diary.detail_page.min(last);
+        self.quests_diary.detail_page = if up {
+            current.saturating_sub(1)
+        } else {
+            (current + 1).min(last)
+        };
+    }
+    /// Paginate the actual font-wrapped lines so long paragraphs and late
+    /// objectives are reachable without drawing over the footer or header.
+    fn detail_layout(
+        &self,
+        view: &QuestView,
+        font: &mut Font,
+        width: i32,
+        height: i32,
+    ) -> Vec<Vec<(u32, i32, String)>> {
+        let mut pages = vec![Vec::new()];
+        let mut ry = 0;
+        for (color, text) in self.notes(view) {
+            let mut line = text.as_str();
+            while !line.is_empty() {
+                let fit = font.fit_prefix(13, false, line, width);
+                let end = if fit.len() == line.len() {
+                    fit.len()
+                } else {
+                    fit.rfind(' ').filter(|&n| n > 0).unwrap_or(fit.len())
+                };
+                if end == 0 {
+                    break;
+                }
+                if ry + 16 > height {
+                    pages.push(Vec::new());
+                    ry = 0;
+                }
+                pages
+                    .last_mut()
+                    .unwrap()
+                    .push((color, ry, line[..end].to_owned()));
+                line = line[end..].trim_start();
+                ry += 16;
+            }
+            ry += 7;
+        }
+        pages
     }
     pub(super) fn objective(&self) -> Option<&'static adventures::Step> {
         let id = self.quests_diary.selection?;
@@ -91,6 +140,11 @@ impl GameState {
         if self.quests_diary.selection.is_some() {
             if dy < 26 && dx < 100 {
                 self.quests_diary.selection = None;
+                self.quests_diary.detail_page = 0;
+            } else if dy >= 276 && dx < 100 {
+                self.change_detail_page(true);
+            } else if dy >= 276 && (200..280).contains(&dx) {
+                self.change_detail_page(false);
             } else if dy >= 276 && dx >= 280 {
                 if let Some(step) = self.objective() {
                     self.atlas = Some(super::atlas::Atlas::objective(&self.player, step));
@@ -101,6 +155,8 @@ impl GameState {
         } else if (TOP..TOP + ROW * Self::QUEST_PANEL_ROWS as i32).contains(&dy) {
             let i = self.quests_diary.offset + ((dy - TOP) / ROW) as usize;
             self.quests_diary.selection = self.quests.get(i).map(|q| q.quest);
+            self.quests_diary.detail_page = 0;
+            self.quests_diary.detail_pages.set(1);
         }
     }
     fn notes(&self, view: &QuestView) -> Vec<(u32, String)> {
@@ -623,24 +679,44 @@ impl GameState {
                     "Show on map >",
                 );
             }
-            let mut ry = y + 36;
-            for (color, text) in self.notes(view) {
-                let mut line = text.as_str();
-                while !line.is_empty() && ry <= y + h - 40 {
-                    let fit = font.fit_prefix(13, false, line, w - 26);
-                    let end = if fit.len() == line.len() {
-                        fit.len()
+            let pages = self.detail_layout(view, font, w - 26, h - 76);
+            self.quests_diary.detail_pages.set(pages.len());
+            let current = self.quests_diary.detail_page.min(pages.len() - 1);
+            for (color, ry, text) in &pages[current] {
+                font.draw(screen, x + 13, y + 36 + *ry, 13, *color, false, text);
+            }
+            if pages.len() > 1 {
+                font.draw(
+                    screen,
+                    x + 10,
+                    y + h - 25,
+                    13,
+                    if current > 0 { CYAN } else { GRAY },
+                    true,
+                    "< Previous",
+                );
+                font.draw(
+                    screen,
+                    x + 108,
+                    y + h - 25,
+                    13,
+                    GOLD,
+                    true,
+                    &format!("{} / {}", current + 1, pages.len()),
+                );
+                font.draw(
+                    screen,
+                    x + 205,
+                    y + h - 25,
+                    13,
+                    if current + 1 < pages.len() {
+                        CYAN
                     } else {
-                        fit.rfind(' ').unwrap_or(fit.len())
-                    };
-                    if end == 0 {
-                        break;
-                    }
-                    font.draw(screen, x + 13, ry, 13, color, false, &line[..end]);
-                    line = line[end..].trim_start();
-                    ry += 16;
-                }
-                ry += 7;
+                        GRAY
+                    },
+                    true,
+                    "Next >",
+                );
             }
             return;
         }
@@ -1260,5 +1336,84 @@ mod barbarian_training_tests {
             super::super::item_action_for(11339),
             rs2009_protocol::packets::item_action::READ
         );
+    }
+}
+
+#[cfg(test)]
+mod barbarian_pagination_tests {
+    use super::*;
+    #[test]
+    fn barbarian_detail_layout_and_wheel_buttons_reach_all_notes_without_clipping() {
+        let mut g = GameState::new(None, "World".into(), "player".into());
+        g.quest_open = true;
+        g.quests = vec![
+            QuestView {
+                quest: 68,
+                stage: 1,
+                name: "Barbarian Training".into(),
+            },
+            QuestView {
+                quest: 21,
+                stage: 1,
+                name: "Other quest".into(),
+            },
+        ];
+        g.barbarian_training_view.prayer_bonus = 42;
+        let mut font = Font::embedded();
+        let mut screen = Screen::new(765, 503);
+        let (x, y, w, h) = GameState::quest_rect(765);
+        let pt = |dx, dy| ((x + dx) as f32, (y + dy) as f32);
+        g.quest_press(20, TOP + 1);
+        g.draw_journal(&mut screen, &mut font);
+        let pages = g.detail_layout(&g.quests[0], &mut font, w - 26, h - 76);
+        assert!(pages.len() > 1);
+        let actual = pages
+            .iter()
+            .flatten()
+            .map(|(_, _, s)| s.as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let expected = g
+            .notes(&g.quests[0])
+            .into_iter()
+            .map(|(_, s)| s)
+            .collect::<Vec<_>>()
+            .join(" ");
+        assert_eq!(
+            actual.split_whitespace().collect::<Vec<_>>(),
+            expected.split_whitespace().collect::<Vec<_>>()
+        );
+        assert!(actual.contains("Pyre ships") && actual.contains("42 bones"));
+        for page in &pages {
+            for (_, ry, line) in page {
+                assert!(*ry >= 0 && ry + 16 <= h - 76);
+                assert!(font.width(13, line) <= w - 26);
+            }
+        }
+        assert!(!g.quest_scroll(765, pt(-1, 40), false));
+        assert_eq!(g.quests_diary.detail_page, 0);
+        for _ in 1..pages.len() {
+            assert!(g.quest_scroll(765, pt(30, 40), false));
+            g.draw_journal(&mut screen, &mut font);
+        }
+        assert_eq!(g.quests_diary.detail_page, pages.len() - 1);
+        g.quest_scroll(765, pt(30, 40), false);
+        assert_eq!(g.quests_diary.detail_page, pages.len() - 1);
+        g.journal_press(765, pt(20, h - 20), false);
+        assert_eq!(g.quests_diary.detail_page, pages.len() - 2);
+        g.journal_press(765, pt(230, h - 20), false);
+        assert_eq!(g.quests_diary.detail_page, pages.len() - 1);
+        g.quest_scroll(765, pt(30, 40), true);
+        assert_eq!(g.quests_diary.detail_page, pages.len() - 2);
+        assert_eq!(g.quests_diary.offset, 0);
+        g.quest_press(30, 10);
+        g.quest_press(20, TOP + ROW + 1);
+        assert_eq!(g.quests_diary.selection, Some(21));
+        assert_eq!(g.quests_diary.detail_page, 0);
+        g.draw_journal(&mut screen, &mut font);
+        let before = g.quests_diary.detail_page;
+        g.quests_diary.open = true;
+        g.quest_scroll(765, pt(30, 40), false);
+        assert_eq!(g.quests_diary.detail_page, before);
     }
 }

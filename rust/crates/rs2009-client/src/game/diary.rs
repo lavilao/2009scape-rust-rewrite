@@ -9,6 +9,9 @@ pub(super) struct Panel {
     page: usize,
     pub(super) offset: usize,
     pub(super) selection: Option<u8>,
+    pub(super) detail_page: usize,
+    // Font wrapping is resolved during rendering; input uses that same layout.
+    pub(super) detail_pages: std::cell::Cell<usize>,
 }
 
 const WIDTH: i32 = 426;
