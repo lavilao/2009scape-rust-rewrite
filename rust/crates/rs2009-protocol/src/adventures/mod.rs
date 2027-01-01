@@ -178,6 +178,7 @@ pub mod nature_spirit;
 pub mod priest_in_peril;
 pub mod recruitment_drive;
 pub mod tears_of_guthix;
+pub mod tribal_totem;
 pub mod troll_stronghold;
 pub mod witch_house;
 pub fn all() -> impl Iterator<Item = &'static Adventure> {
@@ -245,6 +246,12 @@ fn index(objects: bool) -> SiteIndex {
         )
         .chain([&family_crest::DEMON])
         .chain(golem::ACTORS.iter().chain(golem::OBJECTS).map(|(s, _)| s))
+        .chain(
+            tribal_totem::ACTORS
+                .iter()
+                .chain(tribal_totem::OBJECTS)
+                .map(|(s, _)| s),
+        )
         .chain(
             nature_spirit::ACTORS
                 .iter()

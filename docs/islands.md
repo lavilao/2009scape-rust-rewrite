@@ -5,7 +5,7 @@ These twelve routes award 21 quest points in total, including three for Regicide
 | Quest | Start | Entry requirements | QP | Completion rewards |
 | --- | --- | --- | --- | --- |
 | [Jungle Potion](quests/jungle-potion.md) | Trufitus at 2808, 3086 | Druidic Ritual and 3 Herblore to clean herbs | 1 | 775 Herblore XP |
-| Tribal Totem | Kangai Mau at 2787, 3184 | 21 Thieving | 1 | 1,775 Thieving XP |
+| Tribal Totem | Kangai Mau at 2787, 3184 | 21 Thieving | 1 | 1,775 Thieving XP and five cooked swordfish |
 | Nature Spirit | Drezel at 3439, 3486 | Priest in Peril | 2 | 3,000 Crafting XP, 2,000 Hitpoints XP, 2,000 Defence XP and access to the southern swamp quests |
 | Creature of Fenkenstrain | Town crier at 3495, 3495 | Nature Spirit, 20 Crafting, 25 Thieving | 2 | 1,000 Thieving XP |
 | Haunted Mine | Zealot at 3442, 3238 | Nature Spirit, 15 Agility, 35 Crafting | 2 | 22,000 Strength XP and a salve amulet |
@@ -19,7 +19,7 @@ These twelve routes award 21 quest points in total, including three for Regicide
 
 ## Route notes
 
-- **Karamja**. Bring each clean herb to Trufitus before collecting the next. For Tribal Totem, use the [Brimhaven ferry](travel.md) to reach Ardougne. Read the mansion guide, redirect the parcel and watch the stairs. Return the totem to Kangai Mau.
+- **Karamja**. Bring each clean herb to Trufitus before collecting the next. For Tribal Totem, use the [Brimhaven ferry](travel.md) to reach Ardougne. Read the guide book, relabel the depot crate, request delivery and teleport with Cromperty. Solve the combination lock and investigate the trapped stairs. Return the totem to Kangai Mau. See the [source ledger](quests/tribal-totem.md).
 - **Morytania**. After Priest in Peril, cross at 3403, 3487. Follow Filliman's diary, then defeat the three marked ghasts in order. Nature Spirit opens the Mort Myre trail at 3427, 3482. The castle investigation leads from the library to the graves and back to the lightning conductor. At the mine, note the two turns in the track diagram. Defeat Treus Dayth and collect the shard before seeking Tarn. Read his diary after defeating both forms.
 - **Fremennik coast**. Earn seven votes in order. Borrow the axe and carve a lyre for Olaf. Bring the unstrung lyre and Lalli's fleece to the sea altar. Take the enchanted lyre to Olaf and the low-alcohol keg to Manni. Hunt the Draugen, trade for a flower, solve Swensen's route, face Koschei and answer Peer. At the lighthouse, read the manual before lighting the beacon and fighting both dagannoths. For Cold War, remember the sentry's signal and follow the agents from the zoo to the farm and back north.
 - **Tirannwn**. Investigate the western pass, take the trail at 2435, 3314 and follow the tracker. Bring the distilling notes to the chemist in Rimmington. Distract the camp guard before using the catapult. After Regicide, Eluned sends you to Glarial's tomb for a seed. Return it to her for enchantment before planting it at the waterfall.

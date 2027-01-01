@@ -554,6 +554,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::jungle_potion::sites(false))
         .chain(adventures::family_crest::sites(false))
         .chain(adventures::golem::sites(false))
+        .chain(adventures::tribal_totem::sites(false))
         .chain(adventures::nature_spirit::sites(false))
         .chain(adventures::tears_of_guthix::sites(false))
         .chain(adventures::kandarin_unlocks::sites(false))
@@ -1060,6 +1061,7 @@ impl WorldState {
                 items.extend(adventures::death_plateau::ground_items());
                 items.extend(adventures::tears_of_guthix::ground_items());
                 items.extend(adventures::golem::ground_items());
+                items.extend(adventures::tribal_totem::ground_items());
                 items.extend(adventures::witch_house::ground());
                 // condition slice (#75): antipoison + weapon poison on the
                 // Lumbridge Castle kitchen table so the feature is reachable
@@ -1388,6 +1390,7 @@ impl WorldState {
         self.family_tick();
         self.golem_tick();
         self.jungle_tick();
+        self.tribal_tick();
         self.witch_tick();
         self.lost_tick();
         self.recruitment_tick();
@@ -1623,6 +1626,7 @@ impl WorldState {
             if let Some(player) = self.players.get_mut(&name) {
                 if !adventures::tears_of_guthix::step_allowed(player, pos)
                     || !adventures::golem::step_allowed(player, pos)
+                    || !adventures::tribal_totem::step_allowed(player, pos)
                 {
                     continue;
                 }
@@ -1707,6 +1711,7 @@ impl WorldState {
         }
         self.tears_moved(username);
         self.golem_cleanup(username);
+        self.tribal_cleanup(username);
 
         let (Some(map), Some(player)) = (&mut self.terrain, self.players.get_mut(username)) else {
             return false;
@@ -1826,6 +1831,7 @@ impl WorldState {
         self.nature_spirit_cleanup(username);
         self.family_cleanup(username);
         self.golem_cleanup(username);
+        self.tribal_cleanup(username);
         self.spell_hits.retain(|hit| hit.caster != username);
         self.leave_competition(username);
         self.dismiss_follower(username);
@@ -2300,6 +2306,7 @@ impl WorldState {
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
+        self.tribal_cleanup(username);
         if let Some(p) = self
             .players
             .get(username)
@@ -2388,10 +2395,14 @@ impl WorldState {
             if self.kandarin_unlock_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
+            if self.tribal_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
             if self.golem_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
             self.golem_cleanup(username);
+            self.tribal_cleanup(username);
             if self.nature_spirit_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
@@ -2936,7 +2947,8 @@ impl WorldState {
                 };
                 if !ok
                     || (!adventures::tears_of_guthix::step_allowed(player, next)
-                        || !adventures::golem::step_allowed(player, next))
+                        || !adventures::golem::step_allowed(player, next)
+                        || !adventures::tribal_totem::step_allowed(player, next))
                 {
                     player.cancel_route();
                     break;
@@ -3806,7 +3818,9 @@ impl WorldState {
         self.emit_npc_events(&mut npc_events);
         for (name, pos) in player_moves {
             if let Some(player) = self.players.get_mut(&name) {
-                if !adventures::golem::step_allowed(player, pos) {
+                if !adventures::golem::step_allowed(player, pos)
+                    || !adventures::tribal_totem::step_allowed(player, pos)
+                {
                     player.combat_target = None;
                     continue;
                 }
@@ -3880,6 +3894,7 @@ impl WorldState {
         }
         self.tears_moved(username);
         self.golem_cleanup(username);
+        self.tribal_cleanup(username);
 
         let from = {
             let Some(player) = self.players.get_mut(username) else {
@@ -3964,6 +3979,7 @@ impl WorldState {
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
+        self.tribal_cleanup(username);
         if self
             .players
             .get(username)
@@ -4084,6 +4100,7 @@ impl WorldState {
     /// or next to the item. Returns true when the item moved to the pack.
     pub fn pickup_item(&mut self, username: &str, x: u16, y: u16, item_id: u16) -> bool {
         self.golem_cleanup(username);
+        self.tribal_cleanup(username);
         if self
             .players
             .get(username)
@@ -4484,6 +4501,14 @@ impl WorldState {
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
+        self.tribal_cleanup(username);
+        if matches!(
+            action,
+            packets::item_action::READ | packets::item_action::CHECK
+        ) && self.tribal_read(username, slot)
+        {
+            return true;
+        }
         if !self
             .players
             .get(username)
@@ -4497,6 +4522,7 @@ impl WorldState {
             return true;
         }
         self.golem_cleanup(username);
+        self.tribal_cleanup(username);
         if self
             .players
             .get(username)
@@ -4843,6 +4869,7 @@ impl WorldState {
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
+        self.tribal_cleanup(username);
         if self
             .players
             .get(username)
@@ -4878,6 +4905,7 @@ impl WorldState {
             return true;
         }
         self.golem_cleanup(username);
+        self.tribal_cleanup(username);
         if self.tears_items(username, a, b) {
             return true;
         }
@@ -6095,6 +6123,7 @@ impl WorldState {
         if let Some(p) = self.players.get_mut(username) {
             p.jungle_search = None;
         }
+        self.tribal_cleanup(username);
         if self
             .players
             .get(username)
@@ -6165,10 +6194,14 @@ impl WorldState {
         if self.activity_talk(username, index, npc_id) {
             return true;
         }
+        if self.tribal_talk(username, npc_id, npc_pos, index) {
+            return true;
+        }
         if self.golem_talk(username, npc_id, npc_pos, index) {
             return true;
         }
         self.golem_cleanup(username);
+        self.tribal_cleanup(username);
         if self.family_talk(username, npc_id, npc_pos, index) {
             return true;
         }
@@ -6526,6 +6559,10 @@ impl WorldState {
         };
         if quest == adventures::kandarin_unlocks::DIALOGUE {
             self.kandarin_unlock_reply(username, index, node_id, option);
+            return;
+        }
+        if quest == 39 {
+            self.tribal_reply(username, index, node_id, option);
             return;
         }
         if quest == 207 {
@@ -6886,6 +6923,16 @@ impl WorldState {
         };
         let views = player.journal();
         self.send_to(username, &packets::encode_quest_list(&views));
+        self.send_to(
+            username,
+            &rs2009_protocol::adventures::tribal_totem::View {
+                book_read: player.tribal_totem.book_read,
+                door_unlocked: player.tribal_totem.door_unlocked,
+                stairs_checked: player.tribal_totem.stairs_checked,
+                chest_open: player.tribal_totem.chest_open,
+            }
+            .encode(),
+        );
         let g = &player.golem;
         let flags = u8::from(g.letter_read)
             | u8::from(g.notes_read) << 1
@@ -7070,7 +7117,9 @@ impl WorldState {
             return false;
         }
         self.golem_cleanup(username);
+        self.tribal_cleanup(username);
         self.golem_cleanup(&requester);
+        self.tribal_cleanup(&requester);
         self.trades.push(TradeSession {
             a: requester.clone(),
             b: username.to_string(),
@@ -7785,6 +7834,7 @@ impl WorldState {
             return;
         }
         self.golem_cleanup(username);
+        self.tribal_cleanup(username);
         self.nature_spirit_cleanup(username);
         let pos = Position { x, y, plane };
         if !adventures::family_crest::in_cave(pos)
@@ -7795,6 +7845,7 @@ impl WorldState {
         {
             self.family_cleanup(username);
             self.golem_cleanup(username);
+            self.tribal_cleanup(username);
         }
         if let Some(player) = self.players.get_mut(username) {
             player.walk_target = None;
@@ -8259,6 +8310,7 @@ impl WorldState {
         self.nature_spirit_cleanup(username);
         self.family_cleanup(username);
         self.golem_cleanup(username);
+        self.tribal_cleanup(username);
         self.leave_competition(username);
         // Return escrow items before the save is taken.
         self.cancel_trade_for(username, "The other player left the trade.");

@@ -149,6 +149,33 @@ impl GameState {
             ));
             return notes;
         }
+        if view.quest == adventures::tribal_totem::ID {
+            let t = self.tribal_totem_view;
+            let hint = match view.stage {
+                0 => "Speak to Kangai Mau in Brimhaven (2787,3184). Requires 21 Thieving.",
+                10 => "Investigate crate 2708 at the Ardougne depot; apply its label to crate 2707.",
+                20 => "Ask the R.P.D.T. employee to deliver the relabelled crate.",
+                25 => "Ask Cromperty (2683,3323) to teleport you to his block.",
+                30 => "Read the guide book (ground at 2638,3292), ask Horacio about security, unlock the mansion door and investigate the trapped stairs before climbing. Search the upstairs chest.",
+                35 => "Return the carried totem to Kangai Mau. Allow space for five cooked swordfish.",
+                100 => "Quest complete. The Rantuki tribe has its totem back.",
+                _ => "Follow Kangai Mau's request to recover the totem.",
+            };
+            return vec![
+                (CYAN, hint.into()),
+                (
+                    WHITE,
+                    format!(
+                        "Guide read: {}. Door unlocked: {}. Stairs checked: {}. Chest open: {}.",
+                        t.book_read, t.door_unlocked, t.stairs_checked, t.chest_open
+                    ),
+                ),
+                (
+                    GOLD,
+                    "Reward: 1 QP, 1,775 Thieving XP and five cooked swordfish.".into(),
+                ),
+            ];
+        }
         if view.quest == adventures::golem::ID {
             let g = self.golem_view;
             let mut rows=vec![(if view.stage==100 {GREEN} else {CYAN},
@@ -981,5 +1008,44 @@ mod tests {
                 assert!(text.contains("Quest complete"));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tribal_totem_tests {
+    use super::*;
+    #[test]
+    fn tribal_totem_journal_source_stages_and_session_snapshot() {
+        let mut game = GameState::new(None, "World".into(), "player".into());
+        for (stage, text) in [
+            (0, "21 Thieving"),
+            (10, "2708"),
+            (20, "employee"),
+            (25, "Cromperty"),
+            (30, "stairs"),
+            (35, "Kangai"),
+            (100, "Quest complete"),
+        ] {
+            let v = QuestView {
+                quest: 39,
+                stage,
+                name: "Tribal Totem".into(),
+            };
+            assert!(game.notes(&v).iter().any(|(_, s)| s.contains(text)));
+        }
+        let view = rs2009_protocol::adventures::tribal_totem::View {
+            book_read: true,
+            door_unlocked: true,
+            stairs_checked: true,
+            chest_open: true,
+        };
+        game.handle_event(crate::game::SessionEvent::TribalTotemView(view));
+        assert_eq!(game.tribal_totem_view, view);
+        game.handle_event(crate::game::SessionEvent::Disconnected("closed".into()));
+        assert_eq!(game.tribal_totem_view, Default::default());
+        assert_eq!(
+            crate::game::item_action_for(1856),
+            rs2009_protocol::packets::item_action::READ
+        );
     }
 }
