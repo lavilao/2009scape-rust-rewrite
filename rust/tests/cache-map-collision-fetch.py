@@ -71,6 +71,15 @@ def source_blocks(source, manifest):
     allowed = {(r['index'], r['group']) for r in records}
     if len(allowed) != len(records) or (255, 5) not in allowed:
         raise ValueError('Invalid source group selection')
+    for name, data in indexes.items():
+        if not data or len(data) % 6:
+            raise ValueError('Source sparse index must contain complete six-byte entries')
+        index = int(name.removeprefix('main_file_cache.idx'))
+        populated = {(index, group) for group in range(len(data) // 6)
+                     if data[group * 6:group * 6 + 6] != bytes(6)}
+        expected = {pair for pair in allowed if pair[0] == index}
+        if populated != expected:
+            raise ValueError('Source sparse index differs from exact selected group whitelist')
     sectors = [s for r in records for s in r['sectors']]
     if len(set(sectors)) != len(sectors):
         raise ValueError('Overlapping source sectors')

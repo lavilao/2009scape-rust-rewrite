@@ -242,6 +242,33 @@ class FetchTests(unittest.TestCase):
                     FETCH.fetch_collision(source, selection, output)
             self.assertFalse(output.exists())
 
+    def test_source_indexes_reject_extra_groups_and_partial_entries_before_network(self):
+        for name in ('main_file_cache.idx5', FETCH.IDX255):
+            for defect in ('extra_group', 'partial_entry'):
+                with self.subTest(name=name, defect=defect), tempfile.TemporaryDirectory() as tmp:
+                    case = self.fixture(Path(tmp))
+                    source, output, selection, *_ = case
+                    path = source / name
+                    data = bytearray(path.read_bytes())
+                    if defect == 'extra_group':
+                        entry(data, 1, b'extra', 3)
+                    else:
+                        data += b'X'
+                    path.write_bytes(data)
+                    manifest_path = source / 'selected-maps-manifest.json'
+                    manifest = json.loads(manifest_path.read_bytes())
+                    # Keep the supplied provenance internally consistent to
+                    # exercise structural validation beyond a hash mismatch.
+                    manifest['output_sha256'][name] = FETCH.digest(data)
+                    manifest_path.write_text(json.dumps(manifest))
+                    export = json.loads(selection.read_bytes())
+                    export['source_manifest'] = manifest
+                    selection.write_text(json.dumps(export))
+                    with patch.object(MAPS, 'pointer', side_effect=AssertionError('network')):
+                        with self.assertRaisesRegex(ValueError, 'Source sparse index'):
+                            FETCH.fetch_collision(source, selection, output)
+                    self.assertFalse(output.exists())
+
     def test_absent_definition_revision_trailer_rejected_before_output(self):
         with tempfile.TemporaryDirectory() as tmp:
             case = self.fixture(Path(tmp), missing_trailer=True)

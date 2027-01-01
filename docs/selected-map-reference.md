@@ -356,3 +356,14 @@ missing-neighbour check. A separate bounded-read comparison verified all 97
 original map sectors byte-for-byte in the combined output, along with unchanged
 source manifest and idx5. rustfmt --check and git diff --check passed. Existing
 compiler warnings remain. No full workspace suite or client playthrough ran.
+
+## Sparse-index review follow-up
+
+Independent review reproduced acceptance of a maps-only source index with an
+unlisted nonzero entry or a partial six-byte entry when both supplied manifest
+hashes were updated consistently. Source validation now checks alignment and
+requires exactly the manifest-selected populated entries in both idx5 and
+idx255 before pointer lookup, network access or output creation. The new offline
+regression covers both indexes and both malformed cases. The reviewed offline
+batch passes 39 tests, including the original map and selected-fetch checks.
+The existing valid sparse reference artifacts are unchanged.
