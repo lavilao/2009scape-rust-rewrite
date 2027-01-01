@@ -429,11 +429,19 @@ fn command(
                 w.message(name, "Public chat requires the original cache dictionary.");
             }
         }
-        78 => {
-            w.talk_to(name, r.read_u16_le()?);
-        }
-        3 => {
-            w.attack_npc(name, r.read_u16_le()? ^ 128);
+        78 | 3 | 148 | 30 | 218 => {
+            let action = rt4::npc_options::Action::decode(op, data)?;
+            match action.option {
+                rt4::npc_options::OptionIndex::First => {
+                    w.talk_to(name, action.index);
+                }
+                rt4::npc_options::OptionIndex::Second => {
+                    w.attack_npc(name, action.index);
+                }
+                // The remaining option layouts are decoded. Their content
+                // dispatch still requires per-definition option metadata.
+                _ => (),
+            }
         }
         10 | 155 => return Ok(r.read_u32()? == (182 << 16 | 6)),
         156 | 55 | 153 | 161 | 135 => inventory::interact(w, name, op, data)?,
@@ -445,6 +453,20 @@ fn command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn npc_option_malformed_lengths_are_rejected_before_world_dispatch() {
+        let mut w = WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
+        w.login_player("npcoptions", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        assert!(w.attach_session("npcoptions", tx));
+        for op in rt4::npc_options::OPCODES {
+            for data in [&[][..], &[0][..], &[0, 1, 0][..]] {
+                assert!(command(&mut w, "npcoptions", op, data, None).is_err());
+                assert!(rx.try_recv().is_err());
+            }
+        }
+    }
 
     #[test]
     fn java_public_chat_reaches_native_sessions_without_running_commands() {

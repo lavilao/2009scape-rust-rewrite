@@ -1385,11 +1385,11 @@ pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
                     }
                 }
             }
-            _ => {
-                return Err(CacheError::CorruptPayload(format!(
-                    "unknown npc def opcode {op}"
-                )))
-            }
+            // NpcType.decode leaves unknown opcodes unconsumed beyond their
+            // opcode byte. Original NPC 1688 contains such trailing bytes.
+            // Keep this source behavior, while every known payload remains
+            // bounds checked and the outer loop still requires a terminator.
+            _ => {}
         }
     }
     Ok(def)
@@ -2065,7 +2065,7 @@ mod tests {
     #[test]
     fn npc_definition_original_field_widths_and_params_preserve_following_fields() {
         let fixtures = include_str!("../tests/fixtures/npc-definition530-reference.hex");
-        assert_eq!(fixtures.lines().count(), 11);
+        assert_eq!(fixtures.lines().count(), 12);
         for row in fixtures.lines() {
             let (name, hex) = row.split_once(' ').unwrap();
             let data = hex

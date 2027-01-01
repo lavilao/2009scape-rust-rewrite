@@ -10,6 +10,7 @@ pub mod item_use;
 pub mod login;
 pub mod look;
 pub mod masks;
+pub mod npc_options;
 pub mod npcs;
 pub mod players;
 pub mod scene;

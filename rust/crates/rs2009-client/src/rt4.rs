@@ -195,9 +195,17 @@ impl State {
             Command::Pickup { x, y, item_id } => {
                 return rt4::actions::Target { x, y, id: item_id }.encode(rt4::actions::TAKE);
             }
-            Command::NpcTalk(id) => (78, id.to_le_bytes().to_vec()),
+            Command::NpcTalk(index) => rt4::npc_options::Action {
+                option: rt4::npc_options::OptionIndex::First,
+                index,
+            }
+            .encode(),
             Command::Pickpocket(_) => return None,
-            Command::AttackNpc(id) => (3, (id ^ 128).to_le_bytes().to_vec()),
+            Command::AttackNpc(index) => rt4::npc_options::Action {
+                option: rt4::npc_options::OptionIndex::Second,
+                index,
+            }
+            .encode(),
             Command::Chat(text) => {
                 if let Some(cmd) = text.strip_prefix("::") {
                     if cmd.len() > 254 || cmd.contains('\0') {
@@ -420,6 +428,29 @@ pub(crate) async fn run(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn talk_and_attack_encode_original_npc_indices_at_all_boundaries() {
+        let state = super::State::default();
+        for index in [0u16, 127, 128, 255, 256, 0x1234, 65535] {
+            for (command, option) in [
+                (
+                    crate::game::Command::NpcTalk(index),
+                    rs2009_protocol::rt4::npc_options::OptionIndex::First,
+                ),
+                (
+                    crate::game::Command::AttackNpc(index),
+                    rs2009_protocol::rt4::npc_options::OptionIndex::Second,
+                ),
+            ] {
+                let (op, bytes) = state.encode(command).unwrap();
+                let action = rs2009_protocol::rt4::npc_options::Action::decode(op, &bytes).unwrap();
+                assert_eq!(action.option, option);
+                assert_eq!(action.index, index);
+            }
+        }
+        assert!(state.encode(crate::game::Command::Pickpocket(1)).is_none());
+    }
+
     use super::*;
 
     fn remote_sequence(id: u16, delay: u8) -> Vec<u8> {

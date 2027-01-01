@@ -81,3 +81,29 @@ fn original_base_animation_sets_and_selected_npcs_resolve_movement() {
         None
     );
 }
+
+#[test]
+#[ignore = "requires all original NPC definition metadata groups"]
+fn all_original_npc_metadata_definitions_decode_including_source_unknown_bytes() {
+    let cache = DiskCache::open(std::env::var("RS2009_NPC_ALL_CACHE").unwrap()).unwrap();
+    let table = cache.ref_table(18).unwrap();
+    assert_eq!(table.ids.len(), 68);
+    let mut count = 0;
+    for &group in &table.ids {
+        for (offset, data) in cache.group_files(18, group).unwrap() {
+            let id = group * 128 + offset;
+            let direct = rs2009_protocol::model::decode_npc_def(&data)
+                .unwrap_or_else(|e| panic!("original NPC {id} {e:?}"));
+            let loaded = cache.npc_def(id).unwrap().unwrap();
+            assert_eq!(loaded.name, direct.name);
+            assert_eq!(loaded.models, direct.models);
+            assert_eq!(loaded.base_animation_set, direct.base_animation_set);
+            count += 1;
+        }
+    }
+    assert_eq!(count, 8590);
+    let npc = cache.npc_def(1688).unwrap().unwrap();
+    assert_eq!(npc.name, "Ak-Haranu");
+    assert_eq!(npc.base_animation_set, Some(4));
+    assert_eq!(npc.models.len(), 9);
+}

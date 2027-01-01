@@ -70,3 +70,24 @@ Chicken, Cow, Greater demon, Digsite workman, Examiner and Bandit. No models
 were loaded. The selected transfer used 16,120 dat2 bytes plus index metadata.
 This establishes selected original-definition coverage, leaving graphical
 appearance and full-cache coverage pending.
+
+## Complete original NPC metadata selection
+
+A follow-up selection downloads all 68 index-18 groups and their reference
+table, using 237,640 dat2 bytes plus the two small index files. No models,
+frames or audio archives are selected. The cache contains 8,590 NPC definitions.
+The previous corrected decoder accepted 8,589 and rejected Ak-Haranu, NPC 1688.
+Its trailing opcode bytes include 138, 255, 159 and 165. The original
+NpcType.decode ignores unknown opcode bytes and continues until opcode zero.
+The shared reader now follows that source behavior. Known-field payloads
+remain bounds checked, and a missing terminator still fails.
+
+A twelfth independent Java fixture covers ignored opcode bytes followed by
+known fields. The opt-in all-metadata test checks all original groups, including
+Ak-Haranu's name, nine model identifiers and BAS reference 4. This coverage is
+limited to metadata. Model appearance, personal morph selection and graphical
+playback still require further implementation and original-asset verification.
+
+The full workspace run for a2a2bfe was interrupted during server tests by the
+session cutoff, without a final result. It is superseded by the next complete
+checkpoint when that checkpoint has an explicit successful exit.

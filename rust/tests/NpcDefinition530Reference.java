@@ -25,6 +25,7 @@ public final class NpcDefinition530Reference {
         System.out.println(name + " " + HexFormat.of().formatHex(b.toByteArray()));
     }
     public static void main(String[] args) {
+        emit("ignored-unknown-opcodes", 138, 255, 255, 159, 165, 255);
         emit("headicon", 102, 0x12, 0x34);
         emit("rotation", 103, 0x12, 0x34);
         emit("two-bytes-115", 115, 0x12, 0x34);
