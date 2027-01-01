@@ -302,6 +302,8 @@ pub struct PlayerSave {
     #[serde(default)]
     pub jungle_potion: JunglePotion,
     #[serde(default)]
+    pub curse_of_zaros: CurseOfZaros,
+    #[serde(default)]
     pub recruitment_drive: RecruitmentDrive,
     #[serde(default)]
     pub troll_stronghold: TrollStronghold,
@@ -603,6 +605,7 @@ impl Default for PlayerSave {
             nature_spirit: NatureSpiritState::default(),
 
             jungle_potion: JunglePotion::default(),
+            curse_of_zaros: CurseOfZaros::default(),
             recruitment_drive: RecruitmentDrive::default(),
             troll_stronghold: TrollStronghold::default(),
             heroes: Heroes::default(),
@@ -1250,5 +1253,43 @@ mod tribal_totem_tests {
         value.as_object_mut().unwrap().remove("tribal_totem");
         let old: PlayerSave = serde_json::from_value(value).unwrap();
         assert_eq!(old.tribal_totem, TribalTotem::default());
+    }
+}
+
+/// Source miniquest attributes; bits: Valdez, Rennard, Kharrim, Lennissa, Dhalak, Viggora.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CurseOfZaros {
+    pub source_stages: bool,
+    pub path: u8,
+    pub spoken: u8,
+    pub monastery_joined: bool,
+}
+#[cfg(test)]
+mod curse_of_zaros_tests {
+    use super::*;
+    #[test]
+    fn curse_of_zaros_save_roundtrip_and_legacy_default() {
+        let mut save = PlayerSave::default();
+        save.curse_of_zaros = CurseOfZaros {
+            source_stages: true,
+            path: 3,
+            spoken: 63,
+            monastery_joined: true,
+        };
+        let mut value = serde_json::to_value(&save).unwrap();
+        assert_eq!(
+            serde_json::from_value::<PlayerSave>(value.clone())
+                .unwrap()
+                .curse_of_zaros,
+            save.curse_of_zaros
+        );
+        value.as_object_mut().unwrap().remove("curse_of_zaros");
+        assert_eq!(
+            serde_json::from_value::<PlayerSave>(value)
+                .unwrap()
+                .curse_of_zaros,
+            CurseOfZaros::default()
+        );
     }
 }

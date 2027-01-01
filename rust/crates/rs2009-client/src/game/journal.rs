@@ -64,6 +64,12 @@ impl GameState {
     pub(super) fn objective(&self) -> Option<&'static adventures::Step> {
         let id = self.quests_diary.selection?;
         let view = self.quests.iter().find(|q| q.quest == id)?;
+        if id == adventures::curse_of_zaros::ID && view.stage != 100 {
+            return Some(adventures::curse_of_zaros::objective(
+                self.curse_of_zaros_view.path,
+                self.curse_of_zaros_view.spoken,
+            ));
+        }
         let step = if id == adventures::tribal_totem::ID {
             match view.stage {
                 0 => 0,
@@ -190,6 +196,55 @@ impl GameState {
                     "Reward: 1 QP, 1,775 Thieving XP and five cooked swordfish.".into(),
                 ),
             ];
+        }
+        if view.quest == adventures::curse_of_zaros::ID {
+            let c = self.curse_of_zaros_view;
+            let mut rows = vec![
+                (
+                    if view.stage == 100 { GREEN } else { CYAN },
+                    if view.stage == 100 {
+                        "All six tales heard. The curse remains unbroken.".into()
+                    } else if c.path == 0 {
+                        "Speak to Valdez near Glarial's tomb (2555,3444).".into()
+                    } else {
+                        format!(
+                            "Follow path {}. Each ghost gives one piece of clothing.",
+                            c.path
+                        )
+                    },
+                ),
+                (
+                    WHITE,
+                    "Wear ring of visibility and ghostspeak amulet (552 or 4250).".into(),
+                ),
+            ];
+            if c.path != 0 {
+                for i in 0..6 {
+                    let (s, z) = adventures::curse_of_zaros::actor_for(i, c.path);
+                    rows.push((
+                        if c.spoken & (1 << i) != 0 {
+                            GREEN
+                        } else {
+                            WHITE
+                        },
+                        format!(
+                            "{}: {}, {} (plane {}){}",
+                            s.label,
+                            s.x,
+                            s.y,
+                            z,
+                            if c.spoken & (1 << i) != 0 {
+                                " - heard"
+                            } else {
+                                ""
+                            }
+                        ),
+                    ));
+                }
+            }
+            rows.push((GOLD,"Six ghostly clothing pieces; 0 QP, no XP. Return to the same ghost for lost clothing.".into()));
+            rows.push((WHITE,"Path 2: join Abbot Langley's order (31 Prayer) for monastery access. Use existing Slayer Tower stairs or Edgeville dungeon entrance for Viggora.".into()));
+            return rows;
         }
         if view.quest == adventures::golem::ID {
             let g = self.golem_view;
@@ -1023,6 +1078,38 @@ mod tests {
                 assert!(text.contains("Quest complete"));
             }
         }
+    }
+    #[test]
+    fn curse_of_zaros_journal_uses_saved_path_and_independent_flags() {
+        let mut game = GameState::new(None, "World".into(), "player".into());
+        game.quests = vec![QuestView {
+            quest: 26,
+            stage: 2,
+            name: "Curse of Zaros".into(),
+        }];
+        game.quests_diary.selection = Some(26);
+        for path in 1..=3 {
+            game.curse_of_zaros_view =
+                rs2009_protocol::packets::CurseOfZarosView { path, spoken: 3 };
+            assert_eq!(
+                game.objective().unwrap().id,
+                adventures::curse_of_zaros::actor_for(2, path).0.id
+            );
+            let text = game
+                .notes(&game.quests[0])
+                .into_iter()
+                .map(|(_, s)| s)
+                .collect::<Vec<_>>()
+                .join(" ");
+            assert!(text.contains(&format!("path {}", path)));
+            assert!(text.contains("Valdez: 2555, 3444 (plane 0) - heard"));
+            assert!(text.contains("0 QP, no XP"));
+        }
+        game.quests[0].stage = 100;
+        assert!(game.objective().is_none());
+        assert!(game.notes(&game.quests[0])[0]
+            .1
+            .contains("curse remains unbroken"));
     }
 }
 

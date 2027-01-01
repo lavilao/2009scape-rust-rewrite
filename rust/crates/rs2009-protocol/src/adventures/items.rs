@@ -221,6 +221,7 @@ pub const ITEMS: &[(u16, &str, Option<u8>)] = &[
     (4081, "Salve amulet", Some(2)),
     (4212, "New crystal bow", Some(3)),
     (4224, "New crystal shield", Some(5)),
+    (4250, "Ghostspeak amulet", Some(2)),
     (4522, "Oil lamp", None),
     (4525, "Oil lamp", None),
     (4535, "Oil lantern", None),

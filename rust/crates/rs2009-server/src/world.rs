@@ -555,6 +555,7 @@ pub fn world_npc_spawns() -> Vec<NpcSpawn> {
         .chain(adventures::family_crest::sites(false))
         .chain(adventures::golem::sites(false))
         .chain(adventures::tribal_totem::sites(false))
+        .chain(adventures::curse_of_zaros::sites(false))
         .chain(adventures::nature_spirit::sites(false))
         .chain(adventures::tears_of_guthix::sites(false))
         .chain(adventures::kandarin_unlocks::sites(false))
@@ -2396,6 +2397,9 @@ impl WorldState {
                 return true;
             }
             if self.tribal_object(username, obj_id, Position { x, y, plane }) {
+                return true;
+            }
+            if self.curse_object(username, obj_id, Position { x, y, plane }) {
                 return true;
             }
             if self.golem_object(username, obj_id, Position { x, y, plane }) {
@@ -6197,6 +6201,9 @@ impl WorldState {
         if self.tribal_talk(username, npc_id, npc_pos, index) {
             return true;
         }
+        if self.curse_talk(username, npc_id, npc_pos, index) {
+            return true;
+        }
         if self.golem_talk(username, npc_id, npc_pos, index) {
             return true;
         }
@@ -6565,6 +6572,10 @@ impl WorldState {
             self.tribal_reply(username, index, node_id, option);
             return;
         }
+        if quest == 26 {
+            self.curse_reply(username, index, node_id, option);
+            return;
+        }
         if quest == 207 {
             self.golem_reply(username, index, node_id, option);
             return;
@@ -6930,6 +6941,14 @@ impl WorldState {
                 door_unlocked: player.tribal_totem.door_unlocked,
                 stairs_checked: player.tribal_totem.stairs_checked,
                 chest_open: player.tribal_totem.chest_open,
+            }
+            .encode(),
+        );
+        self.send_to(
+            username,
+            &packets::CurseOfZarosView {
+                path: player.curse_of_zaros.path,
+                spoken: player.curse_of_zaros.spoken,
             }
             .encode(),
         );

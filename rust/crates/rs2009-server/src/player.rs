@@ -102,6 +102,8 @@ pub struct Player {
     pub(crate) jungle_search: Option<crate::world::adventures::jungle_potion::Search>,
     pub(crate) jungle_dialogue_generation: u64,
     pub(crate) family_crest: rs2009_db::saves::FamilyCrest,
+    pub(crate) curse_of_zaros: rs2009_db::saves::CurseOfZaros,
+    pub(crate) curse_menu: Option<crate::world::adventures::curse_of_zaros::Menu>,
     pub(crate) golem: rs2009_db::saves::Golem,
     pub(crate) tribal_totem: rs2009_db::saves::TribalTotem,
     pub(crate) tribal_trial: crate::world::adventures::tribal_totem::Interaction,
@@ -197,6 +199,7 @@ impl Player {
         let mut save = save.clone();
         Self::migrate_nature_spirit(&mut save);
         Self::migrate_tribal_totem(&mut save);
+        Self::migrate_curse_of_zaros(&mut save);
         if !save.death_plateau.source_stages {
             save.quests.retain(|&(id, stage)| id != 20 || stage == 100);
             save.death_plateau.source_stages = true;
@@ -390,6 +393,8 @@ impl Player {
             jungle_search: None,
             jungle_dialogue_generation: 0,
             family_crest: save.family_crest.clone(),
+            curse_of_zaros: save.curse_of_zaros.clone(),
+            curse_menu: None,
             golem: save.golem.clone(),
             tribal_totem: save.tribal_totem.clone(),
             tribal_trial: Default::default(),
@@ -505,6 +510,7 @@ impl Player {
             priest_in_peril: self.priest_in_peril.clone(),
             jungle_potion: self.jungle_potion.clone(),
             family_crest: self.family_crest.clone(),
+            curse_of_zaros: self.curse_of_zaros.clone(),
             golem: self.golem.clone(),
             tribal_totem: self.tribal_totem.clone(),
             nature_spirit: self.nature_spirit.clone(),

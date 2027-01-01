@@ -8,7 +8,6 @@ const TOURIST: u8 = 208;
 const HELPER: u8 = 209;
 const SHADOW: u8 = 25;
 const TREASURE: u8 = 212;
-const CURSE: u8 = 26;
 const DEMON_SLAYER: u8 = 15;
 const DIAMONDS: Items = &[(4672, 1), (4670, 1), (4671, 1), (4673, 1)];
 
@@ -81,16 +80,7 @@ pub(super) const QUESTS: &[Adventure] = &[
         talk(61583, "Azzanadra", 3231, 2899, "Ask the freed prisoner how to use the ancient altar."),
     ]).gates(0, &[TOURIST], &[(MAGIC, 50), (THIEVING, 53), (FIREMAKING, 50)]),
 
-    quest(CURSE, "Curse of Zaros", 0, &[],
-        &[(6106, 1), (6107, 1), (6108, 1), (6109, 1), (6110, 1), (6111, 1)], &[
-        talk(61584, "Valdez", 3230, 2903, "Valdez saw a god's staff stolen. Follow its trail."),
-        talk(61585, "Rennard", 3218, 2925, "Rennard traded the staff for a promise of protection."),
-        talk(61586, "Kharrim", 3205, 2941, "Kharrim carried it to a general called Zamorak."),
-        talk(61587, "Lennissa", 3195, 2962, "Lennissa tried to warn Zaros. Who had the staff?")
-            .puzzle(&["Zamorak", "Valdez", "Zaros"], 0),
-        talk(61588, "Dhalak", 3178, 2974, "Dhalak hid the plot under a spell of silence."),
-        talk(61589, "Viggora", 3165, 2982, "Viggora tells how Zaros fell and cursed the witnesses."),
-    ]).gates(0, &[TREASURE], &[]),
+    super::curse_of_zaros::QUEST,
 ];
 
 #[cfg(test)]
@@ -157,6 +147,7 @@ mod tests {
             .collect();
         assert_eq!(stones, [(4672, 1), (4670, 1), (4671, 1), (4673, 1)]);
         assert_eq!(treasure.steps[treasure.steps.len() - 2].take, stones);
-        assert_eq!(route(26).requires, &[212]);
+        assert!(route(26).requires.is_empty());
+        assert!(route(26).items.is_empty());
     }
 }

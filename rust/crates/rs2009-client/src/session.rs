@@ -359,6 +359,9 @@ fn decode_event(opcode: u8, payload: &[u8]) -> Option<SessionEvent> {
             rs2009_protocol::adventures::tribal_totem::View::decode(payload)
                 .map(SessionEvent::TribalTotemView)
         }
+        packets::OPCODE_CURSE_OF_ZAROS_VIEW => {
+            packets::CurseOfZarosView::decode(payload).map(SessionEvent::CurseOfZarosView)
+        }
         packets::OPCODE_GOLEM_VIEW => {
             packets::GolemView::decode(payload).map(SessionEvent::GolemView)
         }
@@ -680,5 +683,21 @@ mod tests {
     #[test]
     fn unknown_opcode_is_ignored() {
         assert!(decode_event(200, &[1, 2, 3]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod curse_of_zaros_tests {
+    use super::*;
+    #[test]
+    fn curse_of_zaros_packet_dispatch() {
+        assert!(matches!(
+            decode_event(packets::OPCODE_CURSE_OF_ZAROS_VIEW, &[3, 7]),
+            Some(SessionEvent::CurseOfZarosView(packets::CurseOfZarosView {
+                path: 3,
+                spoken: 7
+            }))
+        ));
+        assert!(decode_event(packets::OPCODE_CURSE_OF_ZAROS_VIEW, &[4, 0]).is_none());
     }
 }
