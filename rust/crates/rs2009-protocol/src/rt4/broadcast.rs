@@ -90,7 +90,7 @@ impl Broadcast {
         let mut bits = PacketWriter::new();
         bits.start_bit_access();
         let local_mask = append_mask(&mut masks, local_look, line(0), codec)?;
-        if moved || local_look.is_some() {
+        if moved {
             bits.write_bits(7, 3);
             bits.write_bits(tile.y.wrapping_sub(scene.origin.1).into(), 7);
             bits.write_bits(1, 1);
@@ -274,7 +274,7 @@ mod tests {
         let mut out = Broadcast::default();
         let s = scene();
         let look = appearance("alice", CharacterDesign::default(), 3).unwrap();
-        for (moved, body) in [(false, Some(look.as_slice())), (true, None)] {
+        for (moved, body) in [(true, Some(look.as_slice())), (true, None)] {
             let bytes = out.encode(&s, moved, body, &[], None, None).unwrap();
             assert_eq!(bytes, s.player(body));
         }
@@ -288,6 +288,69 @@ mod tests {
         // Self mask, zero retained, 2047 terminator and byte alignment.
         assert_eq!(&frame[..3], &[0x80, 0x1f, 0xfc]);
         assert_eq!(&frame[3..], &[32, b'~', b'c', b'a', b'f', 233, 0]);
+    }
+
+    #[test]
+    fn local_appearance_matches_independent_java_source_frames() {
+        let fixtures = include_str!("../../tests/fixtures/local-appearance530-reference.hex");
+        assert_eq!(fixtures.lines().count(), 3);
+        for row in fixtures.lines() {
+            let (name, hex) = row.split_once(' ').unwrap();
+            let expected = hex
+                .as_bytes()
+                .chunks_exact(2)
+                .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+                .collect::<Vec<_>>();
+            let mut design = CharacterDesign::default();
+            let moved = name == "login-default";
+            if !moved {
+                design.styles[0] = 1;
+            }
+            if name == "stationary-color" {
+                design.colors[0] = 20;
+            }
+            let body = appearance("alice", design, 3).unwrap();
+            let mut writer = Broadcast::default();
+            let frame = writer
+                .encode(&scene(), moved, Some(&body), &[], None, None)
+                .unwrap();
+            assert_eq!(frame, expected, "{name}");
+            let mut reader = crate::rt4::players::Players::default();
+            let mut client_scene = scene();
+            let update = reader.update(&mut client_scene, &frame, None).unwrap();
+            assert_eq!(update.local, Some(design));
+            for end in 0..frame.len() {
+                let mut reader = crate::rt4::players::Players::default();
+                assert!(
+                    reader.update(&mut scene(), &frame[..end], None).is_err(),
+                    "{name} prefix {end}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn stationary_appearance_uses_source_mask_update_without_teleport() {
+        let mut out = Broadcast::default();
+        let mut scene = scene();
+        let original = scene;
+        let mut design = CharacterDesign::default();
+        design.styles[0] = 1;
+        let look = appearance("alice", design, 3).unwrap();
+        let bytes = out
+            .encode(&scene, false, Some(&look), &[], None, None)
+            .unwrap();
+        // PlayerRenderer.renderLocalPlayer writes updating=1, kind=0.
+        // Zero retained players and the 2047 terminator complete these bits.
+        assert_eq!(&bytes[..3], &[0x80, 0x1f, 0xfc]);
+        assert_eq!(bytes[3], 4);
+        assert_eq!(bytes[4], (look.len() as u8).wrapping_add(128));
+        assert_eq!(&bytes[5..], &look);
+        let mut reader = crate::rt4::players::Players::default();
+        let update = reader.update(&mut scene, &bytes, None).unwrap();
+        assert_eq!(update.local, Some(design));
+        assert_eq!(scene.tile, original.tile);
+        assert!(update.local_animation.is_none());
     }
 
     #[test]

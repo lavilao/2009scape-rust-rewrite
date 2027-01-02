@@ -305,6 +305,7 @@ struct View {
     scene: Scene,
     npcs: npcs::Sync,
     panels: Vec<u8>,
+    local_look: Vec<u8>,
 }
 impl View {
     fn snapshot(
@@ -334,13 +335,12 @@ impl View {
             send(out, 162, &self.scene.rebuild(keys))?;
         }
         self.scene.tile = tile;
-        let look = if let Some(login) = login {
+        if let Some(login) = login {
             interfaces(out, login)?;
-            let design = WorldState::visible_design(p).unwrap_or_default();
-            Some(scene::appearance(name, design, 3)?)
-        } else {
-            None
-        };
+        }
+        let design = WorldState::visible_design(p).unwrap_or_default();
+        let look = scene::appearance(name, design, 3)?;
+        let changed_look = login.is_some() || self.local_look != look;
         let mut nearby: Vec<_> = w
             .players
             .values()
@@ -361,13 +361,14 @@ impl View {
         nearby.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         let update = self.players.encode(
             &self.scene,
-            moved,
-            look.as_deref(),
+            moved || login.is_some(),
+            changed_look.then_some(look.as_slice()),
             &nearby,
             speech.map(|(who, text, _)| (who, text)),
             speech.and_then(|(_, _, codec)| codec),
         )?;
         send(out, 225, &update)?;
+        self.local_look = look;
         self.npcs.snapshot(w, tile, out)?;
         self.zones.update(w, name, self.scene, out)?;
         let mut panels = Vec::new();
@@ -445,6 +446,85 @@ fn command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn player_update_frame(bytes: &[u8]) -> &[u8] {
+        let mut offset = 0;
+        while offset < bytes.len() {
+            let op = bytes[offset];
+            offset += 1;
+            let len = match FROM_SERVER[usize::from(op)] {
+                -1 => {
+                    let n = usize::from(bytes[offset]);
+                    offset += 1;
+                    n
+                }
+                -2 => {
+                    let n = usize::from(u16::from_be_bytes([bytes[offset], bytes[offset + 1]]));
+                    offset += 2;
+                    n
+                }
+                n if n >= 0 => n as usize,
+                n => panic!("unexpected frame size {n} for {op}"),
+            };
+            let frame = &bytes[offset..offset + len];
+            if op == 225 {
+                return frame;
+            }
+            offset += len;
+        }
+        panic!("no player update");
+    }
+
+    #[test]
+    fn local_design_changes_refresh_once_without_teleport_or_relogin() {
+        let mut world =
+            WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
+        world.terrain = None;
+        world.login_player("designer", "pw").unwrap();
+        world.players.get_mut("designer").unwrap().tutorial_step = Some(0);
+        let mut view = View::default();
+        let mut frames = Vec::new();
+        view.snapshot(&world, "designer", None, &mut frames, None, None)
+            .unwrap();
+        let mut reader = rt4::players::Players::default();
+        let mut client_scene = view.scene;
+        assert!(reader
+            .update(&mut client_scene, player_update_frame(&frames), None)
+            .unwrap()
+            .local
+            .is_some());
+        let mut design = packets::CharacterDesign::default();
+        design.styles[0] = 1;
+        world.finish_character_design("designer", design);
+        assert_eq!(world.players["designer"].tutorial_step, Some(1));
+        let original_tile = client_scene.tile;
+        frames.clear();
+        view.snapshot(&world, "designer", None, &mut frames, None, None)
+            .unwrap();
+        let frame = player_update_frame(&frames);
+        let mut bits = PacketReader::new(frame);
+        bits.start_bit_access();
+        assert_eq!(bits.read_bits(3).unwrap(), 4);
+        let update = reader.update(&mut client_scene, frame, None).unwrap();
+        assert_eq!(update.local, Some(design));
+        assert_eq!(client_scene.tile, original_tile);
+        assert!(update.local_animation.is_none());
+        // Mouse preferences do not change encoded body appearance.
+        world
+            .players
+            .get_mut("designer")
+            .unwrap()
+            .appearance
+            .one_button_mouse = true;
+        frames.clear();
+        view.snapshot(&world, "designer", None, &mut frames, None, None)
+            .unwrap();
+        let update = reader
+            .update(&mut client_scene, player_update_frame(&frames), None)
+            .unwrap();
+        assert!(update.local.is_none());
+        assert_eq!(client_scene.tile, original_tile);
+    }
 
     #[test]
     fn npc_option_malformed_lengths_are_rejected_before_world_dispatch() {
