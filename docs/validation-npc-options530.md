@@ -39,3 +39,17 @@ pass. The separate final run checks all 40 Java NPC-option fixtures, packet
 boundary regressions, strict server dispatch and native-client talk/attack
 encoding. All 12 NPC-definition Java fixtures match. Formatting and whitespace
 checks pass. Complete-workspace acceptance is tracked in the next checkpoint.
+
+## Complete workspace checkpoint
+
+The unchanged workspace at 950718398e3a9f99db88e97be9daefd245c432e1
+passed with WORKSPACE_EXIT=0. All 1,225 tests passed, with 51 optional cases
+ignored. The totals include 636 server, 294 client, 205 protocol, 40 database,
+14 configuration, seven launcher, 26 TCP integration and three native-anchor
+tests. Every documentation target passed. Formatting and whitespace checks
+passed before the suite. Original-cache opt-in checks remain recorded separately
+above and in the NPC definition and BAS validation records.
+
+This completed run supersedes the interrupted full-workspace attempt at
+a2a2bfe707cdd6a19350daa6480b048632945a73. It verifies the integrated source
+without claiming a captured original-client session or complete game parity.

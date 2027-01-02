@@ -133,3 +133,19 @@ includes the oversized-backpack recipe correction and original NPC definition
 alignment. All documentation targets passed. A separate metadata-only original
 cache check decoded all 512 selected NPC definitions. See
 [the NPC definition checkpoint](validation-npc-definition530.md).
+
+## Complete NPC metadata and action verification
+
+The unchanged workspace at 950718398e3a9f99db88e97be9daefd245c432e1
+passed all 1,225 tests with zero failures, 51 optional cases ignored and
+WORKSPACE_EXIT=0. Every documentation target passed. It includes the original
+BAS idle/walk metadata, all five NPC option layouts and the original unknown-byte
+NPC definition behavior. Separately enabled metadata checks decode 8,590 original
+NPC definitions and 1,431 BAS entries. See the
+[NPC action checkpoint](validation-npc-options530.md).
+
+The delayed completion notification for author commit b3d9978 was checked again.
+Its persistent queues are already integrated as a94a655, and its later terminal
+quest-death cleanup is integrated as 8578c7f. The author working tree is clean.
+No duplicate cherry-pick or replacement of later parent changes was needed.
+Seven broad issues remain open with their acceptance work outstanding.
