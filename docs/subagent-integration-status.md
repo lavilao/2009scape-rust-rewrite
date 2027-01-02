@@ -160,3 +160,12 @@ fall through to combat. All documentation targets passed. Separately enabled
 original-cache client and server command tests also passed. See the
 [NPC action validation](validation-npc-options530.md). Seven broad issues remain
 open with their remaining acceptance requirements intact.
+
+## Complete local appearance checkpoint
+
+The unchanged workspace at fa0b8e698f3f53a56ddf28fd6203a44f942dd55e
+passed 1,237 tests with zero failures, 54 optional cases ignored and exit zero.
+It contains all previously integrated author work, the original NPC option
+dispatch and the local appearance refresh correction. All documentation targets
+passed. Three independent Java appearance frames also match. See the
+[appearance validation record](validation-local-appearance530.md).

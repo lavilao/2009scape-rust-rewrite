@@ -59,3 +59,12 @@ The SHA-256 of the inspected PlayerRenderer.kt is
 49e92dea48da4bf8a1de758a4593ebbc30472facf05ae1b129b979c6addf0c8d.
 The inspected PlayerFlags530.kt SHA-256 is
 0290fd92bf7f840d38156f15ed085bcf7a0fe086eb4803d2cf9d6cb8fbb5ca95.
+
+## Complete workspace checkpoint
+
+The unchanged workspace at fa0b8e698f3f53a56ddf28fd6203a44f942dd55e
+passed all 1,237 tests with zero failures, 54 optional cases ignored and
+WORKSPACE_EXIT=0. This includes 643 server, 295 client, 209 protocol,
+40 database, seven launcher, 14 configuration, 26 TCP integration and three
+native-anchor tests. Every documentation target passed. This supersedes the
+preceding 1,234-test checkpoint for the local appearance changes.
