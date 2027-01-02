@@ -107,6 +107,10 @@ pub(super) fn death(events: &mut Vec<Event>, npc: &LiveNpc, generation: u64) {
 }
 
 impl WorldState {
+    pub(crate) fn npc_generation(&self, index: u16) -> u64 {
+        self.npc_generations.get(&index).copied().unwrap_or(0)
+    }
+
     pub(super) fn emit_npc_events(&self, events: &mut Vec<Event>) {
         for event in events.drain(..) {
             match event {
@@ -119,12 +123,10 @@ impl WorldState {
                     };
                     let frame = action.frame();
                     for (name, tx) in &self.sessions {
-                        if !self.rt4_sessions.contains(name)
-                            && self.players.get(name).is_some_and(|p| {
-                                p.position.plane == position.plane
-                                    && chebyshev(&p.position, &position) <= 48
-                            })
-                        {
+                        if self.players.get(name).is_some_and(|p| {
+                            p.position.plane == position.plane
+                                && chebyshev(&p.position, &position) <= 48
+                        }) {
                             let _ = tx.send(frame.clone());
                         }
                     }

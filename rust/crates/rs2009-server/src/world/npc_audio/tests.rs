@@ -167,7 +167,19 @@ fn positional_recipients_include_rt4_but_exclude_far_and_other_plane() {
     w.emit_npc_events(&mut e);
     let f = frames(&mut rx);
     assert_eq!(sounds(&f), [511]);
-    assert_eq!(f.len(), 1, "RT4 sequence transport remains separate");
+    assert_eq!(
+        f.len(),
+        2,
+        "RT4 receives the authoritative action and sound"
+    );
+    let action = f
+        .iter()
+        .find_map(|f| (f[0] == 133).then(|| packets::NpcSequence::decode(&f[1..]).unwrap()))
+        .unwrap();
+    assert_eq!(
+        (action.index, action.generation, action.sequence),
+        (id, 0, 422)
+    );
     for p in [
         Position {
             x: pos.x + 9,
