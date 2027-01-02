@@ -169,3 +169,12 @@ It contains all previously integrated author work, the original NPC option
 dispatch and the local appearance refresh correction. All documentation targets
 passed. Three independent Java appearance frames also match. See the
 [appearance validation record](validation-local-appearance530.md).
+
+
+## Complete workspace checkpoint
+
+The unchanged workspace at b656cada3d84d94bb927419601e5f4ff1df7b3aa
+passed 1,243 tests with zero failures, 56 optional cases ignored and
+WORKSPACE_EXIT=0. All 26 TCP tests and every documentation target passed.
+This includes the original dictionary verification additions and permanent
+combat-level appearance changes. Seven broad issues remain open.

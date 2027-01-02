@@ -65,3 +65,12 @@ seven optional cases ignored. The server passed all nine skill tests, the
 Wilderness split regression, nine Summoning tests and 40 RT4 tests with two
 optional original-cache cases ignored in that filter. COMBAT_LEVEL_EXIT=0.
 Formatting and whitespace checks passed. Compiler warnings remain.
+
+
+## Complete workspace checkpoint
+
+The unchanged workspace at b656cada3d84d94bb927419601e5f4ff1df7b3aa
+passed 1,243 tests with zero failures, 56 optional cases ignored and
+WORKSPACE_EXIT=0. All 26 TCP tests and every documentation target passed.
+This includes the original dictionary verification additions and permanent
+combat-level appearance changes. Seven broad issues remain open.
