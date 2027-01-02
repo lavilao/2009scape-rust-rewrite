@@ -7,6 +7,7 @@ pub mod chat;
 pub mod login;
 pub mod look;
 pub mod masks;
+pub mod npcs;
 pub mod players;
 pub mod scene;
 pub mod sizes;
