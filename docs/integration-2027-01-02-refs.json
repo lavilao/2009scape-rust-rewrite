@@ -1,0 +1,217 @@
+[
+  {
+    "source": "refs/heads/backup/emergency-2027-01-02/t3/exact-530-npc-action-masks",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/backup/emergency-2027-01-02/t3/exact-530-npc-action-masks",
+    "sha": "7351fa2a5e22e2c52d5e0da2f62ab8fb17530edc"
+  },
+  {
+    "source": "refs/heads/backup/emergency-2027-01-02/t3/review-original-530-npc-masks",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/backup/emergency-2027-01-02/t3/review-original-530-npc-masks",
+    "sha": "60a22210e6d6868b09a8d06cdbb0f617198570c8"
+  },
+  {
+    "source": "refs/heads/backup/emergency-2027-01-02/t3/verify-golem-boundary-and-trade-fixes",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/backup/emergency-2027-01-02/t3/verify-golem-boundary-and-trade-fixes",
+    "sha": "6f7e40cf49ced1cc570b316823a6995e822c528d"
+  },
+  {
+    "source": "refs/heads/backup/emergency-2027-01-02/t3/verify-nature-spirit-shared-supply-fixes",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/backup/emergency-2027-01-02/t3/verify-nature-spirit-shared-supply-fixes",
+    "sha": "a97b3aae8fbcb8405494db959f7edd25b6b1581c"
+  },
+  {
+    "source": "refs/heads/backup/emergency-2027-01-02/t3/verify-npc-mask-review-fixes",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/backup/emergency-2027-01-02/t3/verify-npc-mask-review-fixes",
+    "sha": "63e57116b539b7d6e86992cf80e45bf1f1605eb7"
+  },
+  {
+    "source": "refs/heads/main",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/main",
+    "sha": "96b338229536ad3cacf6c566bb9b266c6bc07c61"
+  },
+  {
+    "source": "refs/heads/rust/social-channels",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/rust/social-channels",
+    "sha": "e8edbbffa785ca5fce27d1c51dbf848a34c9e646"
+  },
+  {
+    "source": "refs/heads/t3/correct-source-backed-kandarin-rewards",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/correct-source-backed-kandarin-rewards",
+    "sha": "1557f17939bda351756362947ec4ed499c8f05ca"
+  },
+  {
+    "source": "refs/heads/t3/deliver-authoritative-npc-hits-to",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/deliver-authoritative-npc-hits-to",
+    "sha": "ef0daa941df22206cb9fa93a0b4fc2738d65a25a"
+  },
+  {
+    "source": "refs/heads/t3/exact-530-npc-action-masks",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/exact-530-npc-action-masks",
+    "sha": "9563a3e262b4bf96344807050bc1a14a4e670b05"
+  },
+  {
+    "source": "refs/heads/t3/fetch-selected-non-musical-map-reference",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/fetch-selected-non-musical-map-reference",
+    "sha": "a4f4539d5e734cb874992daa6bd389d59ca963c7"
+  },
+  {
+    "source": "refs/heads/t3/finish-interrupted-original-golem-quest",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/finish-interrupted-original-golem-quest",
+    "sha": "bfcfe6b892ce489306cc69667c6bdc3e3b7fb147"
+  },
+  {
+    "source": "refs/heads/t3/finish-interrupted-original-nature",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/finish-interrupted-original-nature",
+    "sha": "32fcfa2f66dfe3ca4514d69dbe8df295c68a3789"
+  },
+  {
+    "source": "refs/heads/t3/implement-independent-barbarian-training",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/implement-independent-barbarian-training",
+    "sha": "253c8a2fb23ea45f3fceade7bb55143a3ba3c94c"
+  },
+  {
+    "source": "refs/heads/t3/implement-original-death-plateau",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/implement-original-death-plateau",
+    "sha": "dfadfbcee41b76138d01b044e37fc5015f95b9ac"
+  },
+  {
+    "source": "refs/heads/t3/implement-original-heroes-quest-branches",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/implement-original-heroes-quest-branches",
+    "sha": "e2c406cd82a826ccdb5d6b44edcdb0188b205fbb"
+  },
+  {
+    "source": "refs/heads/t3/implement-original-recruitment-drive",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/implement-original-recruitment-drive",
+    "sha": "5b9b7ef1b6ba180acd8ccecba71bbeccea4f6617"
+  },
+  {
+    "source": "refs/heads/t3/implement-original-troll-stronghold",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/implement-original-troll-stronghold",
+    "sha": "070d4bdae875cd42c24c7d7e03a4b698f5f9c308"
+  },
+  {
+    "source": "refs/heads/t3/load-selected-scenery-definitions-for",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/load-selected-scenery-definitions-for",
+    "sha": "eacd7831106b4d6e361c6e04e526781e9552f8ba"
+  },
+  {
+    "source": "refs/heads/t3/match-original-npc-impact-queue-pacing",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/match-original-npc-impact-queue-pacing",
+    "sha": "624668a0aae0b4b2c697dbeac8863cd079503675"
+  },
+  {
+    "source": "refs/heads/t3/port-original-curse-of-zaros-miniquest",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/port-original-curse-of-zaros-miniquest",
+    "sha": "094c14a1eb1940c0d40b9f2cef226c9812fce865"
+  },
+  {
+    "source": "refs/heads/t3/port-original-digsite-quest-stages-and",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/port-original-digsite-quest-stages-and",
+    "sha": "b75f464e9f9cd1c61c57e8b2a0d339f2fa7b3be0"
+  },
+  {
+    "source": "refs/heads/t3/port-original-jungle-potion-quest",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/port-original-jungle-potion-quest",
+    "sha": "620b109d581ac288f4791da4db7fd05beb4c5c90"
+  },
+  {
+    "source": "refs/heads/t3/port-original-rag-and-bone-man",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/port-original-rag-and-bone-man",
+    "sha": "09ab177c2ca30b9d3418d2a1c6d925cf49f28da6"
+  },
+  {
+    "source": "refs/heads/t3/port-original-tribal-totem-quest",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/port-original-tribal-totem-quest",
+    "sha": "b4bca470b91d0e90b4ad90bf1844ccf93712d9db"
+  },
+  {
+    "source": "refs/heads/t3/review-action-sound-scheduling-and",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-action-sound-scheduling-and",
+    "sha": "f3864c5a352125c35f9833b6505701d082fbc142"
+  },
+  {
+    "source": "refs/heads/t3/review-corrected-kandarin-rewards-and",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-corrected-kandarin-rewards-and",
+    "sha": "42ff22cddce146c145ebe730866f9cf12bcf2f0a"
+  },
+  {
+    "source": "refs/heads/t3/review-independent-barbarian-training",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-independent-barbarian-training",
+    "sha": "07443d5a491d432708d74997bc6b19efc8de7408"
+  },
+  {
+    "source": "refs/heads/t3/review-integrated-jungle-potion-route",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-integrated-jungle-potion-route",
+    "sha": "a117955dc35c546a6b36388bccdb2e5449608e89"
+  },
+  {
+    "source": "refs/heads/t3/review-integrated-nature-spirit-quest",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-integrated-nature-spirit-quest",
+    "sha": "5b9b6fb7ae90a0710b23908d829e67d02603674b"
+  },
+  {
+    "source": "refs/heads/t3/review-integrated-original-golem-quest",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-integrated-original-golem-quest",
+    "sha": "25201a9e9beedd450bcdf6246a2f641e6834cb6e"
+  },
+  {
+    "source": "refs/heads/t3/review-original-530-npc-masks",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-original-530-npc-masks",
+    "sha": "4468266fe7ac4e80135f450ccd50d31be1273125"
+  },
+  {
+    "source": "refs/heads/t3/review-original-death-plateau",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-original-death-plateau",
+    "sha": "873538c49103c01124ab5f14be4064d8aa937b9d"
+  },
+  {
+    "source": "refs/heads/t3/review-original-digsite-quest-port",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-original-digsite-quest-port",
+    "sha": "8b1a09439dbd34deeb65f9cf62188beb5a607964"
+  },
+  {
+    "source": "refs/heads/t3/review-persistent-npc-impact-tick-pacing",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-persistent-npc-impact-tick-pacing",
+    "sha": "6dbe86b676aeb4c8e9bf69e00831f8c8c324356d"
+  },
+  {
+    "source": "refs/heads/t3/review-selected-map-fetching-and",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-selected-map-fetching-and",
+    "sha": "b7e861ce1469a39c5dc8226f51f84be6aa2a138f"
+  },
+  {
+    "source": "refs/heads/t3/review-selected-scenery-definition",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/review-selected-scenery-definition",
+    "sha": "6dbe86b676aeb4c8e9bf69e00831f8c8c324356d"
+  },
+  {
+    "source": "refs/heads/t3/schedule-and-cancel-original-action",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/schedule-and-cancel-original-action",
+    "sha": "88d023120fbc445e46782f4f49f46fc241cc00bc"
+  },
+  {
+    "source": "refs/heads/t3/verify-golem-boundary-and-trade-fixes",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/verify-golem-boundary-and-trade-fixes",
+    "sha": "5b9b6fb7ae90a0710b23908d829e67d02603674b"
+  },
+  {
+    "source": "refs/heads/t3/verify-nature-spirit-shared-supply-fixes",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/verify-nature-spirit-shared-supply-fixes",
+    "sha": "5b9b6fb7ae90a0710b23908d829e67d02603674b"
+  },
+  {
+    "source": "refs/heads/t3/verify-npc-mask-review-fixes",
+    "destination": "refs/heads/backup/2009scape-2027-01-02/t3/verify-npc-mask-review-fixes",
+    "sha": "4468266fe7ac4e80135f450ccd50d31be1273125"
+  },
+  {
+    "source": "refs/tags/v0.1.0",
+    "destination": "refs/tags/backup/2009scape-2027-01-02/v0.1.0",
+    "sha": "57958194a00591dcebad7c3b33076abedb18e752"
+  },
+  {
+    "source": "refs/tags/v0.2.0",
+    "destination": "refs/tags/backup/2009scape-2027-01-02/v0.2.0",
+    "sha": "ea987bd47939e15b22ed5dd80ed771977bb756c4"
+  }
+]
