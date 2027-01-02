@@ -188,6 +188,22 @@ impl State {
             _ => return Ok(None),
         }))
     }
+    fn npc_action(
+        &self,
+        index: u16,
+        label: &str,
+        fallback: Option<rt4::npc_options::OptionIndex>,
+    ) -> Option<(u8, Vec<u8>)> {
+        let option = if let Some(cache) = &self.zones.cache {
+            let npc = self.npcs.iter().find(|n| n.index == index)?;
+            let def = cache.npc_def(npc.npc_id).ok()??;
+            npc_option(&def, label)?
+        } else {
+            fallback?
+        };
+        Some(rt4::npc_options::Action { option, index }.encode())
+    }
+
     fn encode(&self, cmd: Command) -> Option<(u8, Vec<u8>)> {
         Some(match cmd {
             Command::Walk { x, y, run } => (215, rt4::walk(x, y, run)),
@@ -195,17 +211,21 @@ impl State {
             Command::Pickup { x, y, item_id } => {
                 return rt4::actions::Target { x, y, id: item_id }.encode(rt4::actions::TAKE);
             }
-            Command::NpcTalk(index) => rt4::npc_options::Action {
-                option: rt4::npc_options::OptionIndex::First,
-                index,
+            Command::NpcTalk(index) => {
+                return self.npc_action(
+                    index,
+                    "Talk-to",
+                    Some(rt4::npc_options::OptionIndex::First),
+                )
             }
-            .encode(),
-            Command::Pickpocket(_) => return None,
-            Command::AttackNpc(index) => rt4::npc_options::Action {
-                option: rt4::npc_options::OptionIndex::Second,
-                index,
+            Command::Pickpocket(index) => return self.npc_action(index, "Pickpocket", None),
+            Command::AttackNpc(index) => {
+                return self.npc_action(
+                    index,
+                    "Attack",
+                    Some(rt4::npc_options::OptionIndex::Second),
+                )
             }
-            .encode(),
             Command::Chat(text) => {
                 if let Some(cmd) = text.strip_prefix("::") {
                     if cmd.len() > 254 || cmd.contains('\0') {
@@ -298,6 +318,14 @@ impl State {
         })
     }
 }
+fn npc_option(def: &rs2009_protocol::NpcDef, label: &str) -> Option<rt4::npc_options::OptionIndex> {
+    let slot = def
+        .options
+        .iter()
+        .position(|s| s.as_deref().is_some_and(|s| s.eq_ignore_ascii_case(label)))?;
+    rt4::npc_options::OptionIndex::from_slot(slot)
+}
+
 async fn connect(
     host: &str,
     port: u16,
@@ -428,6 +456,64 @@ pub(crate) async fn run(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn npc_commands_resolve_original_metadata_slots_without_compacting_gaps() {
+        for slot in 0..5 {
+            for label in ["Talk-to", "Attack", "Pickpocket"] {
+                let mut def = rs2009_protocol::NpcDef::default();
+                def.options[slot] = Some(label.into());
+                assert_eq!(npc_option(&def, label).unwrap().slot(), slot);
+                assert_eq!(
+                    npc_option(&def, &label.to_ascii_uppercase())
+                        .unwrap()
+                        .slot(),
+                    slot
+                );
+            }
+        }
+        assert!(npc_option(&rs2009_protocol::NpcDef::default(), "Attack").is_none());
+    }
+
+    #[test]
+    #[ignore = "requires the selected original NPC definition cache"]
+    fn original_npc_metadata_selects_pickpocket_and_rejects_absent_talk() {
+        let mut state = State::default();
+        state.zones.cache =
+            Some(DiskCache::open(std::env::var("RS2009_NPC_DEFINITION_CACHE").unwrap()).unwrap());
+        state.npcs = vec![
+            NpcView {
+                index: 0x1234,
+                npc_id: 1,
+                x: 3222,
+                y: 3218,
+                plane: 0,
+                hp_pct: 100,
+                talkable: 0,
+            },
+            NpcView {
+                index: 0x4321,
+                npc_id: 41,
+                x: 3223,
+                y: 3218,
+                plane: 0,
+                hp_pct: 100,
+                talkable: 0,
+            },
+        ];
+        let (op, data) = state.encode(Command::Pickpocket(0x1234)).unwrap();
+        let action = rt4::npc_options::Action::decode(op, &data).unwrap();
+        assert_eq!(action.option, rt4::npc_options::OptionIndex::Third);
+        assert_eq!(action.index, 0x1234);
+        assert!(state.encode(Command::NpcTalk(0x4321)).is_none());
+        assert!(state.encode(Command::Pickpocket(0x4321)).is_none());
+        assert!(state.encode(Command::AttackNpc(65535)).is_none());
+        let (op, data) = state.encode(Command::AttackNpc(0x4321)).unwrap();
+        assert_eq!(
+            rt4::npc_options::Action::decode(op, &data).unwrap().index,
+            0x4321
+        );
+    }
+
     #[test]
     fn talk_and_attack_encode_original_npc_indices_at_all_boundaries() {
         let state = super::State::default();

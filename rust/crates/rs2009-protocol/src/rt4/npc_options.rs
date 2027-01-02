@@ -14,6 +14,21 @@ pub enum OptionIndex {
 }
 
 impl OptionIndex {
+    pub fn from_slot(slot: usize) -> Option<Self> {
+        Some(match slot {
+            0 => Self::First,
+            1 => Self::Second,
+            2 => Self::Third,
+            3 => Self::Fourth,
+            4 => Self::Fifth,
+            _ => return None,
+        })
+    }
+
+    pub fn slot(self) -> usize {
+        self as usize
+    }
+
     pub fn opcode(self) -> u8 {
         OPCODES[self as usize]
     }
@@ -67,6 +82,17 @@ impl Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn npc_option_slots_preserve_original_order() {
+        for (slot, op) in OPCODES.into_iter().enumerate() {
+            let option = OptionIndex::from_slot(slot).unwrap();
+            assert_eq!(option.slot(), slot);
+            assert_eq!(option.opcode(), op);
+        }
+        assert!(OptionIndex::from_slot(5).is_none());
+        assert!(OptionIndex::from_slot(usize::MAX).is_none());
+    }
 
     #[test]
     fn all_java_npc_option_source_fixtures_match() {

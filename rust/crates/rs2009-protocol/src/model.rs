@@ -1226,6 +1226,8 @@ pub fn decode_loc_def(data: &[u8]) -> Result<LocDef, CacheError> {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct NpcDef {
     pub name: String,
+    /// Original NPC menu slots from opcodes 30 through 34.
+    pub options: [Option<String>; 5],
     /// Composite model ids (drawn together, upstream `models`).
     pub models: Vec<u16>,
     pub recolors: Vec<(u16, u16)>,
@@ -1275,7 +1277,9 @@ pub fn decode_npc_def(data: &[u8]) -> Result<NpcDef, CacheError> {
                 let _ = d.u16()?; // rotate 90 left
             }
             30..=34 => {
-                let _ = d.string()?; // options
+                let option = d.string()?;
+                def.options[usize::from(op - 30)] =
+                    (!option.eq_ignore_ascii_case("hidden")).then_some(option);
             }
             40 => {
                 let len = d.u8()? as usize;
@@ -2077,6 +2081,18 @@ mod tests {
             assert_eq!(def.name, "Aligned", "{name}");
             assert_eq!(def.combat_level, 321, "{name}");
             assert_eq!(def.models, [0x1234], "{name}");
+            if name == "options" {
+                assert_eq!(
+                    def.options.map(|s| s.as_deref().map(str::to_owned)),
+                    [
+                        Some("Talk-to".into()),
+                        Some("Attack".into()),
+                        Some("Pickpocket".into()),
+                        None,
+                        Some("Trade".into())
+                    ]
+                );
+            }
             if name == "recolors" {
                 assert_eq!(def.recolors, [(0x1234, 0x5678), (0xfffe, 0x22)]);
             }
@@ -2084,6 +2100,23 @@ mod tests {
                 assert!(decode_npc_def(&data[..end]).is_err(), "{name} prefix {end}");
             }
         }
+    }
+
+    #[test]
+    fn npc_menu_slots_keep_gaps_and_case_insensitive_hidden_values() {
+        let def = decode_npc_def(b"\x1eHidden\0\x1fHIDDEN\0\x20hIdDeN\0\x22Attack\0\0").unwrap();
+        assert_eq!(def.options, [None, None, None, None, Some("Attack".into())]);
+        let def = decode_npc_def(b"\x20Talk-to\0\x22Pickpocket\0\0").unwrap();
+        assert_eq!(
+            def.options,
+            [
+                None,
+                None,
+                Some("Talk-to".into()),
+                None,
+                Some("Pickpocket".into())
+            ]
+        );
     }
 
     #[test]

@@ -6578,8 +6578,9 @@ impl WorldState {
             self.message(username, "There's nothing more to discuss right now.");
             return true;
         }
-        // not a conversation starter: fall back to an attack
-        self.attack_npc(username, index)
+        // An unimplemented conversation must not turn a Talk-to request into
+        // combat. Attack has its own command and original NPC menu slot.
+        false
     }
 
     /// Rubs a dye (red/blue/orange) on a goblin mail in the pack —

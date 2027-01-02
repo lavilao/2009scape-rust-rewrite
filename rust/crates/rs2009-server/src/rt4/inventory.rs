@@ -71,7 +71,7 @@ mod tests {
     }
     fn send(w: &mut WorldState, action: Action) {
         let (op, bytes) = action.encode();
-        assert!(!command(w, USER, op, &bytes, None).unwrap());
+        assert!(!command(w, USER, op, &bytes, None, None).unwrap());
     }
     #[test]
     fn rt4_inventory_options_equip_drop_and_bury_reach_shared_world() {
@@ -156,7 +156,7 @@ mod tests {
         let mut w = world(1277, 1);
         for op in rs2009_protocol::rt4::inventory::OPCODES {
             for len in (0..8).chain([9, 16]) {
-                assert!(command(&mut w, USER, op, &vec![0; len], None).is_err());
+                assert!(command(&mut w, USER, op, &vec![0; len], None, None).is_err());
                 assert_eq!(
                     w.players[USER].inventory,
                     vec![ItemStack {

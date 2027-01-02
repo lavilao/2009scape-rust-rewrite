@@ -75,7 +75,7 @@ mod tests {
     }
     fn send(w: &mut WorldState, request: Remove) {
         let (op, data) = request.encode();
-        assert!(!command(w, USER, op, &data, None).unwrap());
+        assert!(!command(w, USER, op, &data, None, None).unwrap());
     }
     #[test]
     fn rt4_equipment_removal_resolves_physical_slot_independently_of_native_order() {
@@ -144,7 +144,7 @@ mod tests {
     fn rt4_equipment_bad_lengths_cannot_remove_items() {
         let mut w = world();
         for len in (0..8).chain([9, 16]) {
-            assert!(command(&mut w, USER, 81, &vec![0; len], None).is_err());
+            assert!(command(&mut w, USER, 81, &vec![0; len], None, None).is_err());
             assert_eq!(w.players[USER].equipment.len(), 2);
             assert!(w.players[USER].inventory.is_empty());
         }

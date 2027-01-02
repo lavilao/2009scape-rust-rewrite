@@ -3,6 +3,7 @@
 mod equipment;
 mod inventory;
 mod item_use;
+mod npc_options;
 mod npcs;
 mod zones;
 use crate::{net::NetError, WorldState, WorldStateHandle, GAME_TICK_MS};
@@ -193,7 +194,7 @@ pub async fn serve(
                 tokio::select! {
                     frame = &mut receive => {
                         let (op, data) = frame?;
-                        let logout = command(&mut *world.write().await, &name, op, &data, chat_codec.as_ref())?;
+                        let logout = command(&mut *world.write().await, &name, op, &data, chat_codec.as_ref(), cache.as_deref())?;
                         if logout {
                             write.write_all(&[86]).await?;
                             return Ok::<(), NetError>(());
@@ -402,6 +403,7 @@ fn command(
     op: u8,
     data: &[u8],
     chat_codec: Option<&rt4::chat::Huffman>,
+    cache: Option<&DiskCache>,
 ) -> Result<bool, NetError> {
     let mut r = PacketReader::new(data);
     match op {
@@ -431,17 +433,7 @@ fn command(
         }
         78 | 3 | 148 | 30 | 218 => {
             let action = rt4::npc_options::Action::decode(op, data)?;
-            match action.option {
-                rt4::npc_options::OptionIndex::First => {
-                    w.talk_to(name, action.index);
-                }
-                rt4::npc_options::OptionIndex::Second => {
-                    w.attack_npc(name, action.index);
-                }
-                // The remaining option layouts are decoded. Their content
-                // dispatch still requires per-definition option metadata.
-                _ => (),
-            }
+            npc_options::interact(w, name, action, cache);
         }
         10 | 155 => return Ok(r.read_u32()? == (182 << 16 | 6)),
         156 | 55 | 153 | 161 | 135 => inventory::interact(w, name, op, data)?,
@@ -462,7 +454,7 @@ mod tests {
         assert!(w.attach_session("npcoptions", tx));
         for op in rt4::npc_options::OPCODES {
             for data in [&[][..], &[0][..], &[0, 1, 0][..]] {
-                assert!(command(&mut w, "npcoptions", op, data, None).is_err());
+                assert!(command(&mut w, "npcoptions", op, data, None, None).is_err());
                 assert!(rx.try_recv().is_err());
             }
         }
@@ -480,7 +472,7 @@ mod tests {
         assert!(world.attach_session("bob", tx));
         let codec = rt4::chat::Huffman::new(&[8; 256]).unwrap();
         let packet = codec.encode_public_chat("hello", 0, 0).unwrap();
-        assert!(!command(&mut world, "alice", 237, &packet, Some(&codec)).unwrap());
+        assert!(!command(&mut world, "alice", 237, &packet, Some(&codec), None).unwrap());
         let frame = rx.try_recv().unwrap();
         assert_eq!(frame[0], packets::OPCODE_MESSAGE);
         assert_eq!(packets::decode_chat(&frame[1..]).unwrap(), "alice: hello");
@@ -491,9 +483,9 @@ mod tests {
         assert!(rx.try_recv().is_err());
         for text in ["::bank", "  ::bank"] {
             let packet = codec.encode_public_chat(text, 0, 0).unwrap();
-            assert!(command(&mut world, "alice", 237, &packet, Some(&codec)).is_err());
+            assert!(command(&mut world, "alice", 237, &packet, Some(&codec), None).is_err());
         }
-        assert!(command(&mut world, "alice", 237, &[0, 0, 81], Some(&codec)).is_err());
+        assert!(command(&mut world, "alice", 237, &[0, 0, 81], Some(&codec), None).is_err());
         assert!(rx.try_recv().is_err());
     }
 }

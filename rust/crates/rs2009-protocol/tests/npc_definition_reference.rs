@@ -97,6 +97,7 @@ fn all_original_npc_metadata_definitions_decode_including_source_unknown_bytes()
             let loaded = cache.npc_def(id).unwrap().unwrap();
             assert_eq!(loaded.name, direct.name);
             assert_eq!(loaded.models, direct.models);
+            assert_eq!(loaded.options, direct.options);
             assert_eq!(loaded.base_animation_set, direct.base_animation_set);
             count += 1;
         }
@@ -106,4 +107,24 @@ fn all_original_npc_metadata_definitions_decode_including_source_unknown_bytes()
     assert_eq!(npc.name, "Ak-Haranu");
     assert_eq!(npc.base_animation_set, Some(4));
     assert_eq!(npc.models.len(), 9);
+}
+
+#[test]
+#[ignore = "requires the selected original NPC definition cache"]
+fn original_npc_options_keep_talk_attack_and_pickpocket_in_their_menu_slots() {
+    let cache = DiskCache::open(std::env::var("RS2009_NPC_DEFINITION_CACHE").unwrap()).unwrap();
+    for id in [1, 7, 9] {
+        let def = cache.npc_def(id).unwrap().unwrap();
+        assert_eq!(
+            def.options[0].as_deref(),
+            (id == 1).then_some("Talk-to"),
+            "NPC {id}"
+        );
+        assert_eq!(def.options[1].as_deref(), Some("Attack"), "NPC {id}");
+        assert_eq!(def.options[2].as_deref(), Some("Pickpocket"), "NPC {id}");
+    }
+    let chicken = cache.npc_def(41).unwrap().unwrap();
+    assert_eq!(chicken.options[0], None);
+    assert_eq!(chicken.options[1].as_deref(), Some("Attack"));
+    assert_eq!(chicken.options[2], None);
 }

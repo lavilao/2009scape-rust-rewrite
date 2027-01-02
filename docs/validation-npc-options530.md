@@ -53,3 +53,53 @@ above and in the NPC definition and BAS validation records.
 This completed run supersedes the interrupted full-workspace attempt at
 a2a2bfe707cdd6a19350daa6480b048632945a73. It verifies the integrated source
 without claiming a captured original-client session or complete game parity.
+
+## Definition-based gameplay dispatch
+
+The shared NPC decoder now retains all five original option slots. Opcodes 30
+through 34 preserve gaps, and every case variant of Hidden becomes an empty
+slot, matching NpcType.decode. The existing independent Java options fixture
+now asserts the retained Talk-to, Attack, Pickpocket, empty and Trade slots.
+
+When an original definition cache is configured, the native RT4 client resolves
+its Talk-to, Attack and Pickpocket commands against that NPC's options. It sends
+the original menu slot and the current live NPC index. Missing definitions,
+absent actors and unavailable labels produce no action packet. The server
+resolves the live actor's definition and selected slot before calling the shared
+conversation, combat or thieving implementation. This follows the option lookup
+in PacketProcessor.processNpcAction at pinned upstream 88f3482. Authenticated
+actors must be alive, on the same floor and within the existing 15-tile player
+view range. All five strict payload decoders remain in use.
+
+This preserves the previous cache-free first/second adapter behavior. Cache-free
+pickpocket remains unavailable because its original slot cannot be established.
+With a configured cache, invalid or missing metadata fails closed. Unknown
+labels, including Trade, remain inactive. Player-specific child selection,
+other NPC actions, original dialogue interfaces and complete source content
+remain outstanding.
+
+The original cache confirms that Man 1 has Talk-to, Attack and Pickpocket in
+slots zero through two. Farmer 7 and Guard 9 have an empty first slot, followed
+by Attack and Pickpocket. Chicken 41 exposes only Attack in slot one. The client
+regression selects the third option for Man pickpocket, preserves a live index
+of 0x1234, and rejects talk and pickpocket requests for Chicken. A server check
+feeds the original Farmer third-option packet through the authenticated command
+handler and observes the existing level-10 thieving refusal without combat.
+
+The shared conversation implementation previously fell through to attacking
+when a conversation was unimplemented. This batch removes that fallback.
+Unsupported Talk-to content stays unhandled and cannot start combat. Existing
+quest, shop, bank and other implemented conversation branches remain in place.
+Regressions exercise each of the five positions for combat, banking conversation
+and deterministic thieving level refusal, plus unsupported labels, empty slots,
+absent players, absent actors, dead actors, wrong floors and distant actors.
+
+### Dispatch validation
+
+The final focused run passed all 207 protocol library tests, all four explicitly
+enabled original-metadata integration checks, ten client RT4 tests, the separate
+original-cache client action test, 38 server RT4 tests and the separate original
+Farmer command test. The 12 independent Java definition fixtures matched.
+Formatting and whitespace checks passed. The run ended with
+NPC_DISPATCH_EXIT=0. Compiler warnings remain. Full-workspace validation of this
+follow-up is recorded separately after its source commit is frozen.

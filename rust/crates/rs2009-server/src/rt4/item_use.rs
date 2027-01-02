@@ -66,18 +66,18 @@ mod tests {
         let mut w = world();
         let original = w.players[USER].inventory.clone();
         let packet = request().encode();
-        assert!(!command(&mut w, USER, 27, &packet, None).unwrap());
+        assert!(!command(&mut w, USER, 27, &packet, None, None).unwrap());
         assert_eq!(w.players[USER].inventory_count(7810), 0);
         assert_eq!(w.players[USER].inventory_count(1931), 0);
         assert_eq!(w.players[USER].inventory_count(7811), 1);
         assert_eq!(w.players[USER].inventory_count(1935), 1);
         let result = w.players[USER].inventory.clone();
-        assert!(!command(&mut w, USER, 27, &packet, None).unwrap());
+        assert!(!command(&mut w, USER, 27, &packet, None, None).unwrap());
         assert_eq!(w.players[USER].inventory, result);
         w.players.get_mut(USER).unwrap().inventory = original;
         let mut reversed = request();
         std::mem::swap(&mut reversed.used, &mut reversed.target);
-        command(&mut w, USER, 27, &reversed.encode(), None).unwrap();
+        command(&mut w, USER, 27, &reversed.encode(), None, None).unwrap();
         assert_eq!(w.players[USER].inventory, result);
     }
 
@@ -96,13 +96,13 @@ mod tests {
         request.target.item_id = 314;
         let data = request.encode();
         for total in [15, 30] {
-            command(&mut w, USER, 27, &data, None).unwrap();
+            command(&mut w, USER, 27, &data, None, None).unwrap();
             assert_eq!(w.players[USER].inventory_count(52), 30 - total);
             assert_eq!(w.players[USER].inventory_count(314), 30 - total);
             assert_eq!(w.players[USER].inventory_count(53), total);
         }
         let finished = w.players[USER].inventory.clone();
-        command(&mut w, USER, 27, &data, None).unwrap();
+        command(&mut w, USER, 27, &data, None, None).unwrap();
         assert_eq!(w.players[USER].inventory, finished);
     }
 
@@ -123,17 +123,17 @@ mod tests {
                 7 => request.used.slot = 28,
                 _ => request.target.interface_hash = u32::MAX,
             }
-            command(&mut w, USER, 27, &request.encode(), None).unwrap();
+            command(&mut w, USER, 27, &request.encode(), None, None).unwrap();
             assert_eq!(w.players[USER].inventory, original, "field {field}");
         }
         for slot in 0..2 {
             w.players.get_mut(USER).unwrap().inventory = original.clone();
             w.players.get_mut(USER).unwrap().inventory[slot].amount = 0;
             let before = w.players[USER].inventory.clone();
-            command(&mut w, USER, 27, &request().encode(), None).unwrap();
+            command(&mut w, USER, 27, &request().encode(), None, None).unwrap();
             assert_eq!(w.players[USER].inventory, before);
         }
-        command(&mut w, "absent", 27, &request().encode(), None).unwrap();
+        command(&mut w, "absent", 27, &request().encode(), None, None).unwrap();
     }
 
     #[test]
@@ -166,7 +166,7 @@ mod tests {
                     amount: 30,
                 };
                 let before = inventory.clone();
-                command(&mut w, USER, 27, &r.encode(), None).unwrap();
+                command(&mut w, USER, 27, &r.encode(), None, None).unwrap();
                 assert_eq!(
                     w.players[USER].inventory, before,
                     "slot {slot}, used {used_side}"
@@ -181,12 +181,12 @@ mod tests {
         let original = w.players[USER].inventory.clone();
         let data = request().encode();
         for length in 0..data.len() {
-            assert!(command(&mut w, USER, 27, &data[..length], None).is_err());
+            assert!(command(&mut w, USER, 27, &data[..length], None, None).is_err());
             assert_eq!(w.players[USER].inventory, original);
         }
         let mut trailing = data;
         trailing.push(0);
-        assert!(command(&mut w, USER, 27, &trailing, None).is_err());
+        assert!(command(&mut w, USER, 27, &trailing, None, None).is_err());
         assert_eq!(w.players[USER].inventory, original);
     }
 }
