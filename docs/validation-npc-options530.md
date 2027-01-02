@@ -103,3 +103,13 @@ Farmer command test. The 12 independent Java definition fixtures matched.
 Formatting and whitespace checks passed. The run ended with
 NPC_DISPATCH_EXIT=0. Compiler warnings remain. Full-workspace validation of this
 follow-up is recorded separately after its source commit is frozen.
+
+### Complete definition-dispatch checkpoint
+
+The unchanged workspace at 44971c8e78c89418b1f2568f5c96ab4ae60fde27
+passed all 1,234 tests with zero failures, 54 optional cases ignored and
+WORKSPACE_EXIT=0. This includes 642 server, 295 client, 207 protocol,
+40 database, seven launcher, 14 configuration, 26 TCP integration and three
+native-anchor tests. All documentation targets passed. It validates the removal
+of the unimplemented-talk combat fallback alongside the existing content.
+The separately enabled original-cache checks are listed above.

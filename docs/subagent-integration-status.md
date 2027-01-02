@@ -149,3 +149,14 @@ Its persistent queues are already integrated as a94a655, and its later terminal
 quest-death cleanup is integrated as 8578c7f. The author working tree is clean.
 No duplicate cherry-pick or replacement of later parent changes was needed.
 Seven broad issues remain open with their acceptance work outstanding.
+
+## Complete NPC option dispatch checkpoint
+
+The unchanged workspace at 44971c8e78c89418b1f2568f5c96ab4ae60fde27
+passed 1,234 tests with zero failures, 54 optional cases ignored and exit zero.
+The five NPC slots retain original metadata, supported conversation/combat/steal
+actions resolve through those slots, and an unsupported conversation cannot
+fall through to combat. All documentation targets passed. Separately enabled
+original-cache client and server command tests also passed. See the
+[NPC action validation](validation-npc-options530.md). Seven broad issues remain
+open with their remaining acceptance requirements intact.
