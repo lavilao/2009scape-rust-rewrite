@@ -492,3 +492,53 @@ fn old_partial_reset_once_old_complete_preserved_and_native_flags_persist() {
     assert_eq!(s.rotations, [1, 1, 0, 0]);
     assert!(s.rotations_initialized && s.door_open && s.seen_demon && s.gems_taken);
 }
+
+#[test]
+fn combat_pursuit_cannot_enter_the_sealed_golem_chamber() {
+    let mut w = world();
+    w.terrain = None;
+    let start = tile(2703, 4915);
+    w.players.get_mut(U).unwrap().position = start;
+    assert!(!w.players[U].golem.door_open);
+    let npc = w
+        .npcs
+        .iter_mut()
+        .find(|n| n.position == tile(2713, 4907))
+        .unwrap();
+    npc.wander_radius = 0;
+    npc.wander_cooldown = 200;
+    let index = npc.index;
+    assert!(w.attack_npc(U, index));
+    for _ in 0..12 {
+        w.step_tick();
+        assert!(!portal_chamber(w.players[U].position));
+    }
+    assert_eq!(w.players[U].position, start);
+    assert!(w.players[U].combat_target.is_none());
+}
+
+#[test]
+fn opening_trade_cancels_both_players_delayed_golem_gathering() {
+    let mut w = world();
+    notes(&mut w);
+    let index = actor(&mut w, 1911);
+    w.dialogue_choice(U, 0);
+    assert!(w.players[U].golem_trial.pending.is_some());
+    let peer = "golempeer";
+    w.login_player(peer, "pw").unwrap();
+    let position = w.players[U].position;
+    let p = w.players.get_mut(peer).unwrap();
+    p.position = position;
+    p.golem.notes_read = true;
+    p.tutorial_step = None;
+    assert!(w.talk_to(peer, index));
+    w.dialogue_choice(peer, 0);
+    assert!(w.players[peer].golem_trial.pending.is_some());
+    assert!(w.request_trade(U, peer));
+    assert!(w.accept_trade_request(peer));
+    assert!(w.players[U].golem_trial.pending.is_none());
+    assert!(w.players[peer].golem_trial.pending.is_none());
+    ticks(&mut w, 3);
+    assert_eq!(w.players[U].inventory_count(4621), 0);
+    assert_eq!(w.players[peer].inventory_count(4621), 0);
+}
