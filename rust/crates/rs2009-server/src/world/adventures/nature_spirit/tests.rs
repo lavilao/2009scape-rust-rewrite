@@ -506,3 +506,39 @@ fn nature_spirit_poison_death_keeps_real_index_generation_and_owner_credit() {
     assert!(w.players[U].nature_spirit_ghast.is_none());
     assert!(!w.npcs.iter().any(|n| n.index == index));
 }
+
+#[test]
+fn nature_spirit_supply_menus_preserve_normal_shop_and_furnace_operations() {
+    let mut w = world();
+    give(&mut w, 995, 100);
+    talk(&mut w, 545, 2);
+    let shop = crate::shops::shop_of_npc(545).unwrap();
+    assert_eq!(w.players[U].shop_open, Some(shop));
+    let npc = w
+        .npcs
+        .iter()
+        .find(|n| n.npc_id == 545 && n.alive())
+        .unwrap()
+        .index;
+    assert!(w.shop_action(U, npc, 1755, 1, true));
+    assert_eq!(w.players[U].inventory_count(1755), 1);
+    give(&mut w, 442, 1);
+    give(&mut w, 436, 1);
+    give(&mut w, 438, 1);
+    object(&mut w, 11009, 0);
+    w.dialogue_choice(U, 4);
+    assert_eq!(w.players[U].inventory_count(2349), 1);
+    assert_eq!(w.players[U].inventory_count(442), 1);
+    give(&mut w, 444, 1);
+    object(&mut w, 11009, 0);
+    w.dialogue_choice(U, 3);
+    assert_eq!(
+        w.players[U].dialogue.map(|(_, q, n)| (q, n)),
+        Some((32, 110))
+    );
+    w.dialogue_choice(U, 0);
+    w.step_tick();
+    w.step_tick();
+    assert_eq!(w.players[U].inventory_count(2357), 1);
+    assert_eq!(w.players[U].inventory_count(442), 1);
+}

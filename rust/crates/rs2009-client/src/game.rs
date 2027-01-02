@@ -1186,7 +1186,9 @@ pub fn is_enchanted_jewellery(item_id: u16) -> bool {
 /// A secondary right-click action for an inventory item (#107).
 /// Today only enchanted jewellery adds "Rub" (teleport).
 pub fn item_secondary_action(item_id: u16) -> Option<(u8, &'static str)> {
-    if is_enchanted_jewellery(item_id) && item_action_for(item_id) != item_action::RUB {
+    if item_id == 2963 {
+        Some((item_action::EQUIP, "Wield"))
+    } else if is_enchanted_jewellery(item_id) && item_action_for(item_id) != item_action::RUB {
         Some((item_action::RUB, "Rub"))
     } else {
         None
@@ -6954,5 +6956,9 @@ mod nature_spirit_controls {
             assert_eq!(item_action_for(id), item_action::CHECK);
             assert_eq!(item_action_label(id), label);
         }
+        assert_eq!(
+            item_secondary_action(2963),
+            Some((item_action::EQUIP, "Wield"))
+        );
     }
 }

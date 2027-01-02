@@ -179,7 +179,7 @@ impl WorldState {
             (1051,100)=>(100,"Nature Spirit","Welcome to my grotto, friend. Dip a replacement silver sickle in the altar's waters. May you continue releasing the ghasts.",&["Thank you.","Leave.","Replace a lost empty pouch."]),
             (1052,_)=>(190,"Ghast","The ghast is untouchable until revealed by a charged druid pouch.",&["Use one druid pouch charge.","Leave."]),
             (458,_)=>(192,"Father Urhney","Lost your ghostspeak amulet? I can replace it if you have finished helping the restless ghost. Check your bank first!",&["Replace my lost amulet.","Leave."]),
-            (545,_)=>(191,"Dommik","A sickle mould costs 10 coins. Use it with a silver bar at a furnace to cast a silver sickle (18 Crafting).",&["Buy a sickle mould (10 coins).","Leave."]),
+            (545,_)=>(191,"Dommik","A sickle mould costs 10 coins. Use it with a silver bar at a furnace to cast a silver sickle (18 Crafting).",&["Buy a sickle mould (10 coins).","Leave.","Browse your crafting shop."]),
             _=>{self.message(user,"Follow your Nature Spirit journal for the next step.");return true;}
         };
         if id == 1050 && (20..=55).contains(&stage) && !ghostspeak(p) {
@@ -227,6 +227,12 @@ impl WorldState {
         }
         if id == 1050 && (15..=55).contains(&node) && !ghostspeak(p) {
             self.message(user, "Wear your ghostspeak amulet first.");
+            return;
+        }
+        if choice == 2 && id == 545 && node == 191 {
+            if let Some(shop) = crate::shops::shop_of_npc(545) {
+                self.open_shop(user, shop, index);
+            }
             return;
         }
         if choice == 2 {
