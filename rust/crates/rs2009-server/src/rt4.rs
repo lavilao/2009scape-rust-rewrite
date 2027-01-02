@@ -541,6 +541,37 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires the original chat dictionary selection"]
+    fn original_chat_dictionary_decodes_source_vector_into_shared_world_chat() {
+        let cache = DiskCache::open(std::env::var("RS2009_CACHE").unwrap()).unwrap();
+        let codec = rt4::chat::Huffman::from_cache(&cache).unwrap();
+        let mut world =
+            WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
+        world.login_player("alice", "pw").unwrap();
+        world.login_player("bob", "pw").unwrap();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        assert!(world.attach_session("bob", tx));
+        let vector = [0, 0, 11, 131, 140, 112, 253, 149, 138, 128];
+        assert!(!command(&mut world, "alice", 237, &vector, Some(&codec), None).unwrap());
+        let frame = rx.try_recv().unwrap();
+        assert_eq!(frame[0], packets::OPCODE_MESSAGE);
+        assert_eq!(
+            packets::decode_chat(&frame[1..]).unwrap(),
+            "alice: hello world"
+        );
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            packets::encode_speech("alice", "hello world")
+        );
+        assert!(rx.try_recv().is_err());
+        for text in ["::bank", "  ::bank"] {
+            let packet = codec.encode_public_chat(text, 0, 0).unwrap();
+            assert!(command(&mut world, "alice", 237, &packet, Some(&codec), None).is_err());
+        }
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[test]
     fn java_public_chat_reaches_native_sessions_without_running_commands() {
         let mut world = WorldState::new(
             rs2009_config::WorldProps::default(),

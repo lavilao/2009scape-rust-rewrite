@@ -2,7 +2,7 @@
 """Fetch selected original HUD sprites and action effects using HTTP Range.
 
 Requires a trusted local Git checkout of 2009Scape, including its LFS pointers.
-Only indexes 3, 4, 8, 2, 13, 18, 20 and 255 and their selected sectors are requested. The sparse
+Only indexes 3, 4, 8, 2, 10, 13, 18, 20 and 255 and their selected sectors are requested. The sparse
 dat2 output contains holes for all other sectors. No full dat2 is downloaded.
 """
 
@@ -10,6 +10,7 @@ import argparse
 import bz2
 import gzip
 import hashlib
+import importlib.util
 import json
 import re
 import struct
@@ -72,9 +73,12 @@ def decompress(data):
     return result
 
 
-def selection(sprite_groups=None, effect_groups=None, sequence_ids=None, npc_ids=None, bas=False):
-    if sum(value is not None for value in (sprite_groups, effect_groups, sequence_ids, npc_ids)) + bool(bas) > 1:
-        raise ValueError('Select one of sprites, non-musical effects, sequences, NPC definitions or BAS metadata')
+def selection(sprite_groups=None, effect_groups=None, sequence_ids=None, npc_ids=None, bas=False, chat=False):
+    if sum(value is not None for value in (sprite_groups, effect_groups, sequence_ids, npc_ids)) + bool(bas) + bool(chat) > 1:
+        raise ValueError('Select one of sprites, non-musical effects, sequences, NPC definitions, BAS metadata or the chat dictionary')
+    if chat:
+        # Resolve the dictionary by name only after reading this reference table.
+        return [10, 255], [(255, 10)]
     if bas:
         return [2, 255], [(255, 2), (2, 32)]
     if npc_ids is not None:
@@ -101,6 +105,22 @@ def selection(sprite_groups=None, effect_groups=None, sequence_ids=None, npc_ids
     return [3, 4, 8, 13, 255], selected
 
 
+def chat_group(data):
+    spec = importlib.util.spec_from_file_location(
+        'maps_reference', Path(__file__).with_name('cache-maps-fetch.py'))
+    reference = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(reference)
+    table = reference.reference_table(data)
+    return chat_group_from_table(table, reference.name_hash('huffman'))
+
+
+def chat_group_from_table(table, name_hash):
+    matches = [entry for entry in table['groups'] if entry['name_hash'] == name_hash]
+    if len(matches) != 1 or matches[0]['files'] != 1:
+        raise ValueError('Expected one named huffman group containing one file')
+    return matches[0]['group']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('checkout', type=Path)
@@ -116,8 +136,10 @@ def main():
                         help='fetch only index-18 metadata groups containing these NPC IDs')
     specific.add_argument('--base-animation-sets', action='store_true',
                           help='fetch only index-2 group-32 BAS metadata and its reference table')
+    specific.add_argument('--chat-dictionary', action='store_true',
+                          help='fetch the named index-10 huffman group and its reference table only')
     args = parser.parse_args()
-    indexes, selected = selection(args.sprites, args.effects, args.sequences, args.npc_definitions, args.base_animation_sets)
+    indexes, selected = selection(args.sprites, args.effects, args.sequences, args.npc_definitions, args.base_animation_sets, args.chat_dictionary)
     args.output.mkdir(parents=True, exist_ok=True)
     files = ['main_file_cache.dat2'] + [f'main_file_cache.idx{i}' for i in indexes]
     pointers = {name: pointer(args.checkout, name) for name in files}
@@ -168,6 +190,8 @@ def main():
             container.extend(block[8:8 + min(size - len(container), 512)])
             sector = int.from_bytes(block[4:7], 'big')
         raw = decompress(bytes(container))
+        if args.chat_dictionary and (index, group) == (255, 10):
+            selected.append((10, chat_group(raw)))
         (args.output / f'index-{index}-group-{group}.bin').write_bytes(raw)
         if index == 4:
             effects = args.output / 'effects'

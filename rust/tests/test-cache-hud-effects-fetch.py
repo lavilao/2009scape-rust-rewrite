@@ -14,6 +14,23 @@ SPEC.loader.exec_module(FETCH)
 
 
 class SelectionTests(unittest.TestCase):
+    def test_chat_selection_starts_with_only_the_miscellaneous_reference(self):
+        self.assertEqual(FETCH.selection(chat=True), ([10, 255], [(255, 10)]))
+        for args in ({'npc_ids': [1]}, {'bas': True}, {'sprite_groups': [494]},
+                     {'effect_groups': [511]}, {'sequence_ids': [422]}):
+            with self.subTest(args=args), self.assertRaises(ValueError):
+                FETCH.selection(chat=True, **args)
+
+    def test_chat_dictionary_is_resolved_by_name_and_single_file(self):
+        table = {'groups': [{'group': 1, 'name_hash': 123, 'files': 1},
+                            {'group': 7, 'name_hash': 456, 'files': 1}]}
+        self.assertEqual(FETCH.chat_group_from_table(table, 456), 7)
+        for groups in ([], [{'group': 1, 'name_hash': 456, 'files': 2}],
+                       [{'group': 1, 'name_hash': 456, 'files': 1},
+                        {'group': 7, 'name_hash': 456, 'files': 1}]):
+            with self.subTest(groups=groups), self.assertRaises(ValueError):
+                FETCH.chat_group_from_table({'groups': groups}, 456)
+
     def test_targeted_npcs_fetch_only_definitions_and_their_reference_table(self):
         self.assertEqual(FETCH.selection(npc_ids=[1, 9, 613, 1880, 8368, 1]),
                          ([18, 255], [(255, 18), (18, 0), (18, 4), (18, 14), (18, 65)]))

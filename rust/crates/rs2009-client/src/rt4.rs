@@ -457,6 +457,31 @@ pub(crate) async fn run(
 #[cfg(test)]
 mod tests {
     #[test]
+    #[ignore = "requires the original chat dictionary selection"]
+    fn original_chat_dictionary_encodes_public_chat_through_client_commands() {
+        let cache = DiskCache::open(std::env::var("RS2009_CACHE").unwrap()).unwrap();
+        let state = State {
+            chat_codec: Some(Huffman::from_cache(&cache).unwrap()),
+            ..Default::default()
+        };
+        let (op, bytes) = state.encode(Command::Chat("hello world".into())).unwrap();
+        assert_eq!(op, 237);
+        assert_eq!(bytes, [0, 0, 11, 131, 140, 112, 253, 149, 138, 128]);
+        assert_eq!(
+            state
+                .chat_codec
+                .as_ref()
+                .unwrap()
+                .decode_public_chat(&bytes)
+                .unwrap()
+                .text,
+            "hello world"
+        );
+        let (op, _) = state.encode(Command::Chat("::bank".into())).unwrap();
+        assert_eq!(op, 44);
+    }
+
+    #[test]
     fn npc_commands_resolve_original_metadata_slots_without_compacting_gaps() {
         for slot in 0..5 {
             for label in ["Talk-to", "Attack", "Pickpocket"] {
