@@ -37,7 +37,11 @@ impl ItemIcons {
         }
     }
 
-    fn definition(&mut self, id: u16) -> Option<ItemDef> {
+    pub(crate) fn has_cache(&self) -> bool {
+        self.cache.is_some()
+    }
+
+    pub(crate) fn definition(&mut self, id: u16) -> Option<ItemDef> {
         if let Some(definition) = self.definitions.get(&id) {
             return definition.clone();
         }

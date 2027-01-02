@@ -295,6 +295,7 @@ impl App {
                         self.login.username.trim().to_string(),
                     );
                     game.mode3d = self.gpu.is_some();
+                    game.original_inventory = self.rt4.is_some();
                     game.apply_options(self.login.menu.options);
                     self.login.password.clear();
                     self.title_scene = None;

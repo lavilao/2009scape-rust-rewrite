@@ -91,7 +91,14 @@ impl State {
                     slot,
                     item_id,
                     amount,
-                    name: item_name(item_id).into(),
+                    name: self
+                        .zones
+                        .cache
+                        .as_ref()
+                        .and_then(|cache| cache.item_def(item_id).ok().flatten())
+                        .map(|def| def.name)
+                        .filter(|name| !name.is_empty() && name != "null")
+                        .unwrap_or_else(|| item_name(item_id).into()),
                 });
             }
         }
@@ -1012,5 +1019,34 @@ mod item_option_tests {
                 action: item_action::DROP
             })
             .is_none());
+    }
+    #[test]
+    #[ignore = "requires selected original item definition metadata"]
+    fn original_container_names_are_available_without_models() {
+        let cache =
+            DiskCache::open(std::env::var("RS2009_ITEM_DEFINITION_CACHE").unwrap()).unwrap();
+        let mut state = State::default();
+        state.zones.cache = Some(cache);
+        for id in [93, 94, 95] {
+            let payload = rt4::container(
+                id,
+                1,
+                &[InvItemView {
+                    slot: 0,
+                    item_id: 1277,
+                    amount: 1,
+                    name: String::new(),
+                }],
+            );
+            let event = state.receive(105, &payload).unwrap().unwrap();
+            let views = match event {
+                SessionEvent::Inventory(views)
+                | SessionEvent::Equipment(views)
+                | SessionEvent::Bank(views) => views,
+                other => panic!("unexpected event {other:?}"),
+            };
+            assert_eq!(views[0].name, "Bronze sword");
+            assert_eq!(views[0].item_id, 1277);
+        }
     }
 }

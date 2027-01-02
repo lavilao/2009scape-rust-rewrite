@@ -17,6 +17,7 @@ mod journal;
 pub(crate) mod jukebox;
 mod magic;
 mod options;
+mod original_inventory;
 mod skilling_games;
 mod social;
 
@@ -1765,6 +1766,7 @@ pub struct GameState {
     pub objects: Vec<ObjectView>,
     /// Backpack contents (slot, id, amount, name).
     pub inventory: Vec<InvItemView>,
+    pub(crate) original_inventory: bool,
     /// Item selected with "Use", waiting for its target slot (Herblore).
     pub using_item: Option<u8>,
     /// Worn equipment (slot, id, amount, name).
@@ -1866,6 +1868,7 @@ impl GameState {
             ground_items: Vec::new(),
             objects: Vec::new(),
             inventory: Vec::new(),
+            original_inventory: false,
             using_item: None,
             equipment: Vec::new(),
             bank: Vec::new(),
@@ -2630,6 +2633,10 @@ impl GameState {
                 used,
                 target: item.slot,
             });
+        }
+        if self.original_inventory && self.item_icons.has_cache() {
+            let item = item.clone();
+            return self.click_original_inventory(item, sx, sy, right_click);
         }
         // right-click: the item's real option menu (issue #92)
         if right_click {
