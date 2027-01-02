@@ -53,16 +53,59 @@ names to `lavilao/2009scape-rust-rewrite`. Independent temporary copies in
 `lavilao/df-ai` under `backup/2009scape-2027-01-02/` remain intact. These are
 separate Git histories; no df-ai project history is merged into this repository.
 
+After publication, `git ls-remote` independently verified all 43 refs in each
+repository: original non-main hashes match the saved ref inventory, and both
+main destinations contain audit commit `246e4f5abf471ed78b268e5e5a32291de5122799`.
+Five fresh temporary-index comparisons also confirmed that each emergency
+snapshot still exactly matches its original working directory, without changing
+those directories or their real indexes.
+
 Merge `837626ff763f427003271f756118da10fe381d27` has the original main
 and all 18 author tips as parents. Its tree is exactly the baseline tree
 `1e8eda3397e2f6ab6615ffe667b0d8341282cc4c`, verified with `git rev-parse`.
 All 36 original non-snapshot branch tips are now ancestors of main.
 
 `cargo fmt --all -- --check`, `git diff --check` and all 11 Java NPC reference
-fixtures passed. The complete locked workspace suite is rebuilding after the
-environment restart; its final result will be recorded separately. Seven broad
-rewrite issues retain their acceptance work; this reconciliation does not close
-them.
+fixtures passed. The complete locked workspace run finished with exit 101:
+1,250 tests passed, one failed and 61 optional tests were ignored. All
+documentation targets passed. Package results:
+
+| Target | Passed | Failed |
+| --- | ---: | ---: |
+| Client library | 298 | 0 |
+| Native TCP integration | 26 | 0 |
+| Configuration | 14 | 0 |
+| Database | 40 | 0 |
+| Launcher | 7 | 0 |
+| Protocol library | 212 | 0 |
+| Protocol native-anchor integration | 3 | 0 |
+| Server library | 650 | 1 |
+
+The failure is `world::tests::npc_death_drops_ground_items_and_frames` at
+`rust/crates/rs2009-server/src/world.rs:9260`, with assertion
+`the Man should die eventually`. This run does not establish its cause or
+repeatability. No Rust, Cargo or CI files changed from baseline main during
+this reconciliation, verified with `git diff 96b3382 HEAD -- rust .github`.
+The failure is retained explicitly; no passing whole-workspace claim is made.
+At the user's rescue cutoff, no further fix or test run was started. Seven
+broad rewrite issues retain their acceptance work and remain open.
+
+Reproduction from the repository root (Rust 1.101.0, Cargo 1.101.0):
+
+```sh
+env CARGO_TARGET_DIR=/tmp/rs2009-rescue-validation CARGO_BUILD_JOBS=2 \
+  CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 \
+  flock /tmp/rs2009-cargo-worktrees.lock \
+  cargo test --manifest-path rust/Cargo.toml --locked --workspace --no-fail-fast \
+    --config profile.dev.package.blowfish.opt-level=3 \
+    --config profile.dev.package.bcrypt.opt-level=3 \
+    --config profile.test.package.blowfish.opt-level=3 \
+    --config profile.test.package.bcrypt.opt-level=3
+```
+
+The full output is preserved in compressed form at
+`docs/validation/rescue-2027-01-02-workspace.log.gz`. This records the completed
+run, including the failure, without depending on the expiring Codespace.
 
 ## Original refs at audit time
 
