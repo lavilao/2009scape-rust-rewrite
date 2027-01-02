@@ -14,6 +14,22 @@ pub enum OptionIndex {
 }
 
 impl OptionIndex {
+    pub fn from_slot(slot: usize) -> Option<Self> {
+        [
+            Self::First,
+            Self::Second,
+            Self::Third,
+            Self::Fourth,
+            Self::Fifth,
+        ]
+        .get(slot)
+        .copied()
+    }
+
+    pub fn slot(self) -> usize {
+        self as usize
+    }
+
     pub fn opcode(self) -> u8 {
         OPCODES[self as usize]
     }
@@ -240,5 +256,72 @@ mod tests {
                 assert!(OptionIndex::from_opcode(op).is_none());
             }
         }
+    }
+}
+
+/// Existing native operations supported by the original inventory adapter.
+/// Other labels require their own content implementation.
+pub fn native_action(label: &str) -> Option<u8> {
+    use crate::packets::item_action;
+    if label.eq_ignore_ascii_case("Wear")
+        || label.eq_ignore_ascii_case("Wield")
+        || label.eq_ignore_ascii_case("Equip")
+    {
+        Some(item_action::EQUIP)
+    } else if label.eq_ignore_ascii_case("Drop") {
+        Some(item_action::DROP)
+    } else if label.eq_ignore_ascii_case("Eat") || label.eq_ignore_ascii_case("Drink") {
+        Some(item_action::EAT)
+    } else if label.eq_ignore_ascii_case("Bury") {
+        Some(item_action::BURY)
+    } else if label.eq_ignore_ascii_case("Clean") {
+        Some(item_action::CLEAN)
+    } else {
+        None
+    }
+}
+
+/// Raw lent templates need their original post-decode operation replacement.
+/// Until that is implemented they cannot provide inventory action metadata.
+pub fn definition_action(def: &crate::item::ItemDef, slot: usize) -> Option<u8> {
+    if def.lent_template.is_some() {
+        return None;
+    }
+    native_action(def.inventory_options.get(slot)?.as_deref()?)
+}
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+    use crate::{item::ItemDef, packets::item_action};
+    #[test]
+    fn supported_item_labels_resolve_every_original_slot_without_guesses() {
+        for slot in 0..5 {
+            assert_eq!(OptionIndex::from_slot(slot).unwrap().slot(), slot);
+            for (label, expected) in [
+                ("Wear", item_action::EQUIP),
+                ("Wield", item_action::EQUIP),
+                ("Equip", item_action::EQUIP),
+                ("Drop", item_action::DROP),
+                ("Eat", item_action::EAT),
+                ("Drink", item_action::EAT),
+                ("Bury", item_action::BURY),
+                ("Clean", item_action::CLEAN),
+            ] {
+                let mut def = ItemDef::default();
+                def.inventory_options = Default::default();
+                def.inventory_options[slot] = Some(label.to_lowercase());
+                assert_eq!(definition_action(&def, slot), Some(expected));
+                assert_eq!(definition_action(&def, (slot + 1) % 5), None);
+                def.lent_template = Some(799);
+                assert_eq!(definition_action(&def, slot), None);
+            }
+        }
+        assert_eq!(OptionIndex::from_slot(5), None);
+        assert_eq!(OptionIndex::from_slot(usize::MAX), None);
+        for label in ["", "Hidden", "Destroy", "Discard", "Read", "Eat later"] {
+            assert_eq!(native_action(label), None);
+        }
+        assert_eq!(definition_action(&ItemDef::default(), 5), None);
     }
 }

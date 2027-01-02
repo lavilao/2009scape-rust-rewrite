@@ -297,11 +297,18 @@ impl State {
                     .iter()
                     .find(|i| i.slot == slot && i.amount > 0)?
                     .item_id;
-                let option = match action {
-                    item_action::EQUIP => OptionIndex::Second,
-                    item_action::DROP => OptionIndex::Fifth,
-                    item_action::EAT | item_action::BURY | item_action::CLEAN => OptionIndex::First,
-                    _ => return None,
+                let option = if let Some(cache) = &self.zones.cache {
+                    let def = cache.item_def(item_id).ok()??;
+                    item_option(&def, action)?
+                } else {
+                    match action {
+                        item_action::EQUIP => OptionIndex::Second,
+                        item_action::DROP => OptionIndex::Fifth,
+                        item_action::EAT | item_action::BURY | item_action::CLEAN => {
+                            OptionIndex::First
+                        }
+                        _ => return None,
+                    }
                 };
                 Action {
                     option,
@@ -318,6 +325,14 @@ impl State {
         })
     }
 }
+fn item_option(
+    def: &rs2009_protocol::item::ItemDef,
+    action: u8,
+) -> Option<rt4::inventory::OptionIndex> {
+    let slot = (0..5).find(|&slot| rt4::inventory::definition_action(def, slot) == Some(action))?;
+    rt4::inventory::OptionIndex::from_slot(slot)
+}
+
 fn npc_option(def: &rs2009_protocol::NpcDef, label: &str) -> Option<rt4::npc_options::OptionIndex> {
     let slot = def
         .options
@@ -944,5 +959,58 @@ mod tests {
         assert!(state
             .receive(22, &[0, 149, 0, 0, 0, 93, 1, 0, 2, 255])
             .is_err());
+    }
+}
+
+#[cfg(test)]
+mod item_option_tests {
+    use super::*;
+    #[test]
+    fn inventory_commands_resolve_supported_labels_and_decline_missing_actions() {
+        for slot in 0..5 {
+            let mut def = rs2009_protocol::item::ItemDef::default();
+            def.inventory_options = Default::default();
+            def.inventory_options[slot] = Some("Eat".into());
+            assert_eq!(item_option(&def, item_action::EAT).unwrap().slot(), slot);
+            assert!(item_option(&def, item_action::EQUIP).is_none());
+            assert!(item_option(&def, item_action::DROP).is_none());
+        }
+    }
+
+    #[test]
+    #[ignore = "requires selected original item definition metadata"]
+    fn original_item_options_encode_current_client_references() {
+        let cache =
+            DiskCache::open(std::env::var("RS2009_ITEM_DEFINITION_CACHE").unwrap()).unwrap();
+        let mut state = State::default();
+        state.zones.cache = Some(cache);
+        for (id, action, option) in [
+            (526, item_action::BURY, 0),
+            (1277, item_action::EQUIP, 1),
+            (199, item_action::CLEAN, 0),
+            (379, item_action::EAT, 0),
+            (995, item_action::DROP, 4),
+        ] {
+            state.inventory = vec![InvItemView {
+                slot: 0,
+                item_id: id,
+                amount: 1,
+                name: String::new(),
+            }];
+            let (op, bytes) = state
+                .encode(Command::ItemAction { slot: 0, action })
+                .unwrap();
+            let request = rt4::inventory::Action::decode(op, &bytes).unwrap();
+            assert_eq!(request.item.item_id, id);
+            assert_eq!(request.item.slot, 0);
+            assert_eq!(request.option.slot(), option);
+        }
+        state.inventory[0].amount = 0;
+        assert!(state
+            .encode(Command::ItemAction {
+                slot: 0,
+                action: item_action::DROP
+            })
+            .is_none());
     }
 }

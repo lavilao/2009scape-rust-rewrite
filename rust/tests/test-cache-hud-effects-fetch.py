@@ -87,6 +87,23 @@ class SelectionTests(unittest.TestCase):
                 FETCH.selection(groups)
 
 
+class ItemSelectionTests(unittest.TestCase):
+    def test_item_selection_fetches_only_metadata_and_its_reference(self):
+        self.assertEqual(FETCH.selection(item_ids=[526, 1277, 199, 526]),
+                         ([19, 255], [(255, 19), (19, 2), (19, 4), (19, 0)]))
+        self.assertEqual(FETCH.selection(item_ids=[0, 65535]),
+                         ([19, 255], [(255, 19), (19, 0), (19, 255)]))
+
+    def test_item_selection_rejects_invalid_and_mixed_requests(self):
+        for ids in ([], [-1], [65536]):
+            with self.subTest(ids=ids), self.assertRaises(ValueError):
+                FETCH.selection(item_ids=ids)
+        for other in ({'npc_ids': [1]}, {'bas': True}, {'chat': True},
+                      {'sprite_groups': [494]}, {'effect_groups': [511]}, {'sequence_ids': [422]}):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                FETCH.selection(item_ids=[526], **other)
+
+
 class Response:
     def __init__(self, status, content_range, data):
         self.status = status

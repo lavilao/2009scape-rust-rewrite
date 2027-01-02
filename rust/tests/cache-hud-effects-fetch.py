@@ -2,7 +2,7 @@
 """Fetch selected original HUD sprites and action effects using HTTP Range.
 
 Requires a trusted local Git checkout of 2009Scape, including its LFS pointers.
-Only indexes 3, 4, 8, 2, 10, 13, 18, 20 and 255 and their selected sectors are requested. The sparse
+Only indexes 3, 4, 8, 2, 10, 13, 18, 19, 20 and 255 and their selected sectors are requested. The sparse
 dat2 output contains holes for all other sectors. No full dat2 is downloaded.
 """
 
@@ -73,9 +73,14 @@ def decompress(data):
     return result
 
 
-def selection(sprite_groups=None, effect_groups=None, sequence_ids=None, npc_ids=None, bas=False, chat=False):
-    if sum(value is not None for value in (sprite_groups, effect_groups, sequence_ids, npc_ids)) + bool(bas) + bool(chat) > 1:
-        raise ValueError('Select one of sprites, non-musical effects, sequences, NPC definitions, BAS metadata or the chat dictionary')
+def selection(sprite_groups=None, effect_groups=None, sequence_ids=None, npc_ids=None, bas=False, chat=False, item_ids=None):
+    if sum(value is not None for value in (sprite_groups, effect_groups, sequence_ids, npc_ids, item_ids)) + bool(bas) + bool(chat) > 1:
+        raise ValueError('Select one of sprites, non-musical effects, sequences, NPC definitions, BAS metadata, the chat dictionary or item definitions')
+    if item_ids is not None:
+        if not item_ids or any(not 0 <= item <= 65535 for item in item_ids):
+            raise ValueError('Item ID must fit an unsigned short')
+        groups = dict.fromkeys(item >> 8 for item in item_ids)
+        return [19, 255], [(255, 19)] + [(19, group) for group in groups]
     if chat:
         # Resolve the dictionary by name only after reading this reference table.
         return [10, 255], [(255, 10)]
@@ -138,8 +143,10 @@ def main():
                           help='fetch only index-2 group-32 BAS metadata and its reference table')
     specific.add_argument('--chat-dictionary', action='store_true',
                           help='fetch the named index-10 huffman group and its reference table only')
+    specific.add_argument('--item-definitions', type=int, nargs='+',
+                          help='fetch only index-19 metadata groups containing these item IDs')
     args = parser.parse_args()
-    indexes, selected = selection(args.sprites, args.effects, args.sequences, args.npc_definitions, args.base_animation_sets, args.chat_dictionary)
+    indexes, selected = selection(args.sprites, args.effects, args.sequences, args.npc_definitions, args.base_animation_sets, args.chat_dictionary, args.item_definitions)
     args.output.mkdir(parents=True, exist_ok=True)
     files = ['main_file_cache.dat2'] + [f'main_file_cache.idx{i}' for i in indexes]
     pointers = {name: pointer(args.checkout, name) for name in files}

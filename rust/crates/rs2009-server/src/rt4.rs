@@ -449,7 +449,7 @@ fn command(
             npc_options::interact(w, name, action, cache);
         }
         10 | 155 => return Ok(r.read_u32()? == (182 << 16 | 6)),
-        156 | 55 | 153 | 161 | 135 => inventory::interact(w, name, op, data)?,
+        156 | 55 | 153 | 161 | 135 => inventory::interact(w, name, op, data, cache)?,
         _ => (),
     }
     Ok(false)
