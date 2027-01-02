@@ -595,6 +595,7 @@ fn entire_source_route_with_shop_fishing_mining_supplies_and_delayed_blast_comba
             w.tick_count += 1;
             w.tick_players();
             w.tick_combat();
+            w.family_tick();
             if w.players[user].crest_trial.mask & bit != 0 {
                 break;
             }
@@ -615,6 +616,7 @@ fn entire_source_route_with_shop_fishing_mining_supplies_and_delayed_blast_comba
         w.tick_count += 1;
         w.tick_players();
         w.tick_combat();
+        w.family_tick();
         if w.players[user].stage(q::ID) == 20 {
             break;
         }
@@ -632,4 +634,36 @@ fn entire_source_route_with_shop_fishing_mining_supplies_and_delayed_blast_comba
     assert_eq!(w.players[user].count_item(778), 1);
     conversation(&mut w, user, 8171, 0);
     assert_eq!(w.players[user].quest_points, points + 1);
+}
+
+#[test]
+fn chronozon_regeneration_recovers_a_lethal_missing_blast_at_the_original_boundary() {
+    let mut w = world();
+    let user = "crest_a";
+    let p = w.players.get_mut(user).unwrap();
+    p.position = tile(3080, 9936);
+    p.quests.insert(q::ID, 19);
+    w.family_tick();
+    let index = w.players[user].crest_trial.npc.unwrap();
+    w.npcs.iter_mut().find(|n| n.index == index).unwrap().hp = 1;
+    w.players.get_mut(user).unwrap().crest_trial.mask = 7;
+    let due = w.players[user].crest_trial.next_heal;
+    w.tick_count = due - 1;
+    w.family_tick();
+    assert_eq!(w.npcs.iter().find(|n| n.index == index).unwrap().hp, 1);
+    assert_eq!(
+        w.family_impact(user, index, Some(spell("Fire Blast")), 1, true),
+        0
+    );
+    assert_eq!(w.players[user].crest_trial.mask, 7);
+    w.tick_count += 1;
+    w.family_tick();
+    assert_eq!(w.npcs.iter().find(|n| n.index == index).unwrap().hp, 2);
+    assert_eq!(w.players[user].crest_trial.next_heal, due + 101);
+    assert_eq!(
+        w.family_impact(user, index, Some(spell("Fire Blast")), 1, true),
+        1
+    );
+    assert_eq!(w.players[user].crest_trial.mask, 15);
+    assert_eq!(w.family_impact(user, index, None, 2, false), 2);
 }
