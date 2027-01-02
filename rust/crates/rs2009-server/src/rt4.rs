@@ -339,7 +339,8 @@ impl View {
             interfaces(out, login)?;
         }
         let design = WorldState::visible_design(p).unwrap_or_default();
-        let look = scene::appearance(name, design, 3)?;
+        let look =
+            scene::appearance_with_combat(name, design, WorldState::appearance_combat_levels(p))?;
         let changed_look = login.is_some() || self.local_look != look;
         let mut nearby: Vec<_> = w
             .players
@@ -359,13 +360,24 @@ impl View {
             })
             .collect();
         nearby.sort_unstable_by(|a, b| a.name.cmp(&b.name));
-        let update = self.players.encode(
+        let update = self.players.encode_with_appearance(
             &self.scene,
             moved || login.is_some(),
             changed_look.then_some(look.as_slice()),
             &nearby,
             speech.map(|(who, text, _)| (who, text)),
             speech.and_then(|(_, _, codec)| codec),
+            |nearby| {
+                let other = w
+                    .players
+                    .get(&nearby.name)
+                    .ok_or_else(|| rt4::invalid("nearby player logged out"))?;
+                scene::appearance_with_combat(
+                    &nearby.name,
+                    nearby.design,
+                    WorldState::appearance_combat_levels(other),
+                )
+            },
         )?;
         send(out, 225, &update)?;
         self.local_look = look;
@@ -473,6 +485,61 @@ mod tests {
             offset += len;
         }
         panic!("no player update");
+    }
+
+    #[test]
+    fn combat_levels_refresh_local_and_nearby_without_movement() {
+        let mut world =
+            WorldState::new(Default::default(), rs2009_db::Db::open_in_memory().unwrap());
+        world.terrain = None;
+        world.login_player("fighter", "pw").unwrap();
+        world.login_player("observer", "pw").unwrap();
+        world.players.get_mut("observer").unwrap().position = world.players["fighter"].position;
+        let mut view = View::default();
+        let mut frames = Vec::new();
+        view.snapshot(&world, "fighter", None, &mut frames, None, None)
+            .unwrap();
+        for name in ["fighter", "observer"] {
+            world.players.get_mut(name).unwrap().skills =
+                crate::skills::SkillSet::from_xp([crate::MAX_SKILL_XP; crate::SKILL_COUNT]);
+        }
+        frames.clear();
+        view.snapshot(&world, "fighter", None, &mut frames, None, None)
+            .unwrap();
+        let frame = player_update_frame(&frames);
+        let mut r = PacketReader::new(frame);
+        r.start_bit_access();
+        assert_eq!(r.read_bits(3).unwrap(), 4);
+        assert_eq!(r.read_bits(8).unwrap(), 1);
+        assert_eq!(r.read_bits(3).unwrap(), 4);
+        assert_eq!(r.read_bits(11).unwrap(), 2047);
+        let start = frame.len() - r.available_bits() / 8;
+        let mut r = PacketReader::new(&frame[start..]);
+        for _ in 0..2 {
+            let body = rt4::masks::read(&mut r, None).unwrap().appearance.unwrap();
+            assert_eq!(&body[body.len() - 4..], &[138, 138, 255, 0]);
+        }
+        assert_eq!(r.remaining(), 0);
+        for name in ["fighter", "observer"] {
+            world
+                .players
+                .get_mut(name)
+                .unwrap()
+                .skills
+                .drain_level(0, 98);
+        }
+        frames.clear();
+        view.snapshot(&world, "fighter", None, &mut frames, None, None)
+            .unwrap();
+        let frame = player_update_frame(&frames);
+        let mut r = PacketReader::new(frame);
+        r.start_bit_access();
+        assert_eq!(r.read_bits(1).unwrap(), 0);
+        assert_eq!(r.read_bits(8).unwrap(), 1);
+        assert_eq!(r.read_bits(1).unwrap(), 0);
+        let start = frame.len() - r.available_bits() / 8;
+        let r = PacketReader::new(&frame[start..]);
+        assert_eq!(r.remaining(), 0);
     }
 
     #[test]

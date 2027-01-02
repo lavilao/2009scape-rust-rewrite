@@ -39,6 +39,7 @@ pub(crate) mod hunter;
 mod jukebox;
 mod magic;
 mod npc_audio;
+mod player_appearance;
 mod region;
 mod resources;
 pub(crate) mod skilling_games;

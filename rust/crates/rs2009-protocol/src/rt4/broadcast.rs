@@ -7,7 +7,9 @@ use super::{
     login::name37,
     scene::{appearance, Scene},
 };
-use crate::{appearance::CharacterDesign, packets::NearbyPlayer, PacketWriter, ProtocolError};
+#[cfg(test)]
+use crate::appearance::CharacterDesign;
+use crate::{packets::NearbyPlayer, PacketWriter, ProtocolError};
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
@@ -17,18 +19,18 @@ struct Tracked {
     x: u16,
     y: u16,
     plane: u8,
-    design: CharacterDesign,
+    look: Vec<u8>,
 }
 
 impl Tracked {
-    fn new(id: u16, key: u64, p: &NearbyPlayer) -> Self {
+    fn new(id: u16, key: u64, p: &NearbyPlayer, look: Vec<u8>) -> Self {
         Self {
             id,
             key,
             x: p.x,
             y: p.y,
             plane: p.plane,
-            design: p.design,
+            look,
         }
     }
 }
@@ -67,6 +69,22 @@ impl Broadcast {
         nearby: &[NearbyPlayer],
         speech: Option<(&str, &str)>,
         codec: Option<&Huffman>,
+    ) -> Result<Vec<u8>, ProtocolError> {
+        self.encode_with_appearance(scene, moved, local_look, nearby, speech, codec, |p| {
+            appearance(&p.name, p.design, 3)
+        })
+    }
+
+    /// Supply the authoritative appearance without changing native snapshots.
+    pub fn encode_with_appearance(
+        &mut self,
+        scene: &Scene,
+        moved: bool,
+        local_look: Option<&[u8]>,
+        nearby: &[NearbyPlayer],
+        speech: Option<(&str, &str)>,
+        codec: Option<&Huffman>,
+        appearance_for: impl Fn(&NearbyPlayer) -> Result<Vec<u8>, ProtocolError>,
     ) -> Result<Vec<u8>, ProtocolError> {
         let tile = scene.tile;
         let mut visible = BTreeMap::new();
@@ -125,10 +143,13 @@ impl Broadcast {
                 bits.write_bits(7, 3);
                 continue;
             }
-            let look = (p.design != old.design)
-                .then(|| appearance(&p.name, p.design, 3))
-                .transpose()?;
-            let mask = append_mask(&mut masks, look.as_deref(), line(old.key), codec)?;
+            let look = appearance_for(p)?;
+            let mask = append_mask(
+                &mut masks,
+                (look != old.look).then_some(look.as_slice()),
+                line(old.key),
+                codec,
+            )?;
             if distance == 0 {
                 if mask {
                     bits.write_bits(4, 3);
@@ -148,7 +169,7 @@ impl Broadcast {
                 bits.write_bits(direction, 3);
                 bits.write_bits(mask as u32, 1);
             }
-            next.push(Tracked::new(old.id, old.key, p));
+            next.push(Tracked::new(old.id, old.key, p, look));
         }
 
         // 1 is the local server index. 2047 terminates the addition list.
@@ -164,9 +185,9 @@ impl Broadcast {
             bits.write_bits(6, 3);
             bits.write_bits(1, 1); // teleport
             bits.write_bits(p.y.wrapping_sub(tile.y).into(), 5);
-            let look = appearance(&p.name, p.design, 3)?;
+            let look = appearance_for(p)?;
             append_mask(&mut masks, Some(&look), line(key), codec)?;
-            next.push(Tracked::new(id, key, p));
+            next.push(Tracked::new(id, key, p, look));
         }
         if !masks.is_empty() {
             bits.write_bits(2047, 11);
@@ -247,6 +268,51 @@ mod tests {
             plane: 0,
             design: CharacterDesign::default(),
         }
+    }
+
+    #[test]
+    fn authoritative_combat_appearance_refreshes_a_stationary_remote_once() {
+        let mut writer = Broadcast::default();
+        let scene = scene();
+        let players = [player("bob")];
+        let encode = |writer: &mut Broadcast, levels| {
+            writer
+                .encode_with_appearance(&scene, false, None, &players, None, None, |p| {
+                    crate::rt4::scene::appearance_with_combat(&p.name, p.design, levels)
+                })
+                .unwrap()
+        };
+        let initial = encode(&mut writer, (126, 138));
+        let expected =
+            crate::rt4::scene::appearance_with_combat("bob", players[0].design, (126, 138))
+                .unwrap();
+        assert!(initial.ends_with(&expected));
+        let frame = encode(&mut writer, (138, 138));
+        let mut r = PacketReader::new(&frame);
+        r.start_bit_access();
+        assert_eq!(r.read_bits(1).unwrap(), 0);
+        assert_eq!(r.read_bits(8).unwrap(), 1);
+        assert_eq!(r.read_bits(3).unwrap(), 4);
+        assert_eq!(r.read_bits(11).unwrap(), 2047);
+        let start = frame.len() - r.available_bits() / 8;
+        let mut r = PacketReader::new(&frame[start..]);
+        let update = masks::read(&mut r, None).unwrap();
+        let look = update.appearance.unwrap();
+        assert_eq!(&look[look.len() - 4..], &[138, 138, 255, 0]);
+        assert_eq!(r.remaining(), 0);
+        let frame = encode(&mut writer, (138, 138));
+        let mut r = PacketReader::new(&frame);
+        r.start_bit_access();
+        assert_eq!(r.read_bits(1).unwrap(), 0);
+        assert_eq!(r.read_bits(8).unwrap(), 1);
+        assert_eq!(r.read_bits(1).unwrap(), 0);
+        let start = frame.len() - r.available_bits() / 8;
+        let r = PacketReader::new(&frame[start..]);
+        assert_eq!(r.remaining(), 0);
+        assert_eq!(
+            crate::packets::decode_nearby(&crate::packets::encode_nearby(&players)[1..]).unwrap(),
+            players
+        );
     }
 
     #[test]

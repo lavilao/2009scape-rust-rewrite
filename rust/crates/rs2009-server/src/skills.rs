@@ -20,12 +20,9 @@ pub fn xp_for_level(level: u8) -> u32 {
 
 /// Inverse of [`xp_for_level`] (levels above 99 report 99).
 pub fn level_for_xp(xp: u32) -> u8 {
-    for lvl in (1..=99).rev() {
-        if xp >= xp_for_level(lvl) {
-            return lvl;
-        }
-    }
-    1
+    static THRESHOLDS: std::sync::OnceLock<[u32; 99]> = std::sync::OnceLock::new();
+    let thresholds = THRESHOLDS.get_or_init(|| std::array::from_fn(|i| xp_for_level(i as u8 + 1)));
+    thresholds.partition_point(|&threshold| threshold <= xp) as u8
 }
 
 /// Revision 581 Runecrafting probabilistic multiple-rune multiplier used in
@@ -65,6 +62,25 @@ impl SkillSet {
 
     pub fn levels(&self) -> &[u8; SKILL_COUNT] {
         &self.levels
+    }
+
+    /// Skills.calculateCombatLevel from the pinned revision-530 server.
+    /// Temporary boosts and drains do not change permanent combat level.
+    pub fn combat_level(&self, include_summoning: bool) -> u8 {
+        use rs2009_protocol::packets::skill_id::{
+            ATTACK, DEFENCE, HITPOINTS, MAGIC, PRAYER, RANGED, STRENGTH, SUMMONING,
+        };
+        let level = |skill| u32::from(level_for_xp(self.xp[skill]));
+        let summon = if include_summoning {
+            level(SUMMONING)
+        } else {
+            0
+        };
+        let base = level(DEFENCE) + level(HITPOINTS) + level(PRAYER) / 2 + summon / 2;
+        let style = (level(ATTACK) + level(STRENGTH))
+            .max(level(RANGED) * 3 / 2)
+            .max(level(MAGIC) * 3 / 2);
+        ((base * 10 + style * 13) / 40) as u8
     }
 
     pub(crate) fn boost_mastery(&mut self, skill: usize) -> bool {
@@ -149,6 +165,56 @@ impl SkillGain {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn combat_levels_match_independent_original_java_vectors() {
+        use rs2009_protocol::packets::skill_id::{
+            ATTACK, DEFENCE, HITPOINTS, MAGIC, PRAYER, RANGED, STRENGTH, SUMMONING,
+        };
+        let fixtures = include_str!("../../../tests/fixtures/combat-level530-reference.txt");
+        for line in fixtures.lines() {
+            let fields: Vec<_> = line.split_whitespace().collect();
+            assert_eq!(fields.len(), 11);
+            let mut xp = [0; SKILL_COUNT];
+            for (id, value) in [
+                ATTACK, DEFENCE, STRENGTH, HITPOINTS, RANGED, PRAYER, MAGIC, SUMMONING,
+            ]
+            .into_iter()
+            .zip(&fields[1..9])
+            {
+                xp[id] = xp_for_level(value.parse().unwrap());
+            }
+            let mut skills = SkillSet::from_xp(xp);
+            let base = fields[9].parse::<u8>().unwrap();
+            let total = fields[10].parse::<u8>().unwrap();
+            assert_eq!(skills.combat_level(false), base, "{}", fields[0]);
+            assert_eq!(skills.combat_level(true), total, "{}", fields[0]);
+            for id in [ATTACK, DEFENCE, STRENGTH, RANGED, PRAYER, MAGIC, SUMMONING] {
+                skills.drain_level(id, 98);
+            }
+            assert_eq!(skills.combat_level(false), base, "drained {}", fields[0]);
+            assert_eq!(skills.combat_level(true), total, "drained {}", fields[0]);
+        }
+        let mut skills = SkillSet::from_xp([MAX_SKILL_XP; SKILL_COUNT]);
+        for id in 0..SKILL_COUNT {
+            skills.boost_mastery(id);
+        }
+        assert_eq!(skills.combat_level(false), 126);
+        assert_eq!(skills.combat_level(true), 138);
+        // XP is authoritative even when modified before the cached live levels.
+        skills.xp = SkillSet::default().xp;
+        assert_eq!(skills.combat_level(true), 3);
+    }
+
+    #[test]
+    fn cached_xp_inverse_preserves_every_level_boundary() {
+        for level in 2..=99 {
+            let threshold = xp_for_level(level);
+            assert_eq!(level_for_xp(threshold - 1), level - 1);
+            assert_eq!(level_for_xp(threshold), level);
+            assert_eq!(level_for_xp(threshold + 1), level);
+        }
+    }
 
     #[test]
     fn xp_curve_anchor_points() {

@@ -155,6 +155,16 @@ pub(super) fn step(t: &mut Tile, r: &mut PacketReader<'_>) -> Result<(), Protoco
 }
 
 pub fn appearance(name: &str, d: CharacterDesign, level: u8) -> Result<Vec<u8>, ProtocolError> {
+    appearance_with_combat(name, d, (level, level))
+}
+
+/// PlayerFlags530.Appearance sends the base and Summoning-inclusive levels
+/// separately in the Wilderness when Summoning is unused.
+pub fn appearance_with_combat(
+    name: &str,
+    d: CharacterDesign,
+    levels: (u8, u8),
+) -> Result<Vec<u8>, ProtocolError> {
     if !d.valid() {
         return Err(invalid("appearance"));
     }
@@ -183,7 +193,7 @@ pub fn appearance(name: &str, d: CharacterDesign, level: u8) -> Result<Vec<u8>, 
     w.write_bytes(&d.colors);
     w.write_u16(1);
     w.write_u64(name37(name)?);
-    w.write_bytes(&[level, level, 255, 0]);
+    w.write_bytes(&[levels.0, levels.1, 255, 0]);
     Ok(w.into_bytes())
 }
 

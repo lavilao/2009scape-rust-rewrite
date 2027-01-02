@@ -364,3 +364,31 @@ fn assist_returns_explicit_zero_and_positive_impacts() {
     assert_eq!(hit.damage, 2);
     assert!(hit.message.is_some());
 }
+
+#[test]
+fn combat_level_summoning_usage_excludes_pets_and_empty_pouches() {
+    let mut w = world(99);
+    assert!(!using_summoning(&w.players[NAME]));
+    let pos = owner(&mut w).position;
+    for (kind, expected) in [
+        (Kind::Pet(Species::Cat), false),
+        (Kind::Pet(Species::Dog), false),
+        (Kind::Spirit(&RECIPES[0]), true),
+    ] {
+        owner(&mut w).follower = Some(Follower {
+            index: 30000,
+            npc: 6829,
+            pos,
+            kind,
+            until: 100,
+            energy: 60,
+            next_cast: 0,
+            next_hit: 0,
+            strike: None,
+            viewers: HashSet::new(),
+        });
+        assert_eq!(using_summoning(&w.players[NAME]), expected);
+    }
+    owner(&mut w).follower = None;
+    assert!(!using_summoning(&w.players[NAME]));
+}

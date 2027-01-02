@@ -28,6 +28,14 @@ pub(crate) fn stackable(id: u16) -> bool {
     matches!(id, POUCH | SHARDS | GOLD | GREEN | CRIMSON | BLUE) || scroll(id)
 }
 
+/// FamiliarManager.isUsingSummoning for the supported familiar catalogue.
+pub(super) fn using_summoning(player: &Player) -> bool {
+    player.follower.as_ref().is_some_and(|f| !f.is_pet())
+        || player.inventory.iter().any(|item| {
+            item.amount > 0 && FAMILIARS.iter().any(|familiar| familiar.pouch == item.id)
+        })
+}
+
 // Supplement the ordinary drop table. A single independent roll at each kill
 // keeps charms from replacing money, quest items, hides, etc.
 pub(super) fn drops(id: u16, roll: u8, drops: &mut Vec<(u16, u32)>) {
