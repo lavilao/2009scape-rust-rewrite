@@ -1,5 +1,6 @@
 //! Loopback RT4 transport. Authentication, gameplay, ticks and persistence
 //! belong to the same WorldState as the native sessions.
+mod npcs;
 mod zones;
 use crate::{net::NetError, WorldState, WorldStateHandle, GAME_TICK_MS};
 use rs2009_db::accounts::LoginResult;
@@ -187,6 +188,7 @@ pub async fn serve(
             loop {
                 let mut out = Vec::new();
                 tokio::select! {
+                    biased;
                     frame = &mut receive => {
                         let (op, data) = frame?;
                         let logout = command(&mut *world.write().await, &name, op, &data, chat_codec.as_ref())?;
@@ -204,6 +206,10 @@ pub async fn serve(
                         } else if frame.first() == Some(&packets::OPCODE_POSITIONAL_EFFECT) {
                             if let Some(effect) = packets::PositionalEffect::decode(&frame[1..]) {
                                 zones::sound(state.scene, effect, &mut out)?;
+                            }
+                        } else if frame.first() == Some(&packets::OPCODE_NPC_SEQUENCE) {
+                            if let Some(action) = packets::NpcSequence::decode(&frame[1..]) {
+                                state.npcs.event(&*world.read().await, state.scene.tile, cache.as_deref(), action, &mut out)?;
                             }
                         } else if frame.first() == Some(&packets::OPCODE_SPELL_SEQUENCE) {
                             if let Some(action) = packets::SpellSequence::decode(&frame[1..]) {
@@ -286,7 +292,7 @@ struct View {
     zones: zones::Zones,
     players: rt4::broadcast::Broadcast,
     scene: Scene,
-    npcs: Vec<u8>,
+    npcs: npcs::Sync,
     panels: Vec<u8>,
 }
 impl View {
@@ -315,7 +321,6 @@ impl View {
             let empty = Default::default();
             let keys = cache.map(DiskCache::region_keys).unwrap_or(&empty);
             send(out, 162, &self.scene.rebuild(keys))?;
-            self.npcs.clear();
         }
         self.scene.tile = tile;
         let look = if let Some(login) = login {
@@ -352,13 +357,7 @@ impl View {
             speech.and_then(|(_, _, codec)| codec),
         )?;
         send(out, 225, &update)?;
-        let npcs = packets::decode_npc_list(&w.npc_list_frame_for(p.position)[1..])
-            .map_err(rt4::invalid)?;
-        let snapshot = scene::npc_snapshot(tile, &npcs);
-        if self.npcs != snapshot || moved {
-            send(out, 32, &snapshot)?;
-            self.npcs = snapshot;
-        }
+        self.npcs.snapshot(w, tile, out)?;
         self.zones.update(w, self.scene, out)?;
         let mut panels = Vec::new();
         for id in 0..p.skills.levels().len() {
